@@ -25,7 +25,7 @@ catalog:
   drizzle-orm: 0.45.4
   email-reply-parser: 2.3.9
   eve: 1.5.0
-  hono: 4.13.18
+  hono: 4.13.23
   imapflow: 2.9.1
   nodemailer: 10.2.1
   ollama-ai-provider-v2: 4.1.0

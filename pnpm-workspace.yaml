@@ -30,7 +30,7 @@ catalog:
   nodemailer: 10.2.1
   ollama-ai-provider-v2: 4.1.0
   oxlint: 1.89.0
-  oxlint-tsgolint: 7.0.2005
+  oxlint-tsgolint: 7.0.2009
   pg: 8.23.1
   postal-mime: 4.1.4
   prettier: 3.9.10

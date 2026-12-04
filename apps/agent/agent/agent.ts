@@ -25,7 +25,7 @@ function openAIModel() {
     // (promptCacheKey, safetyIdentifier), which this provider sends as they are and the API refuses.
     name: "openai-compatible",
     baseURL: process.env.OPENAI_BASE_URL || defaultOpenAIBaseUrl,
-    apiKey: process.env.OPENAI_API_KEY,
+    apiKey: process.env.OPENAI_API_KEY || undefined,
   });
   return openai.chatModel(process.env.OPENAI_MODEL || "gpt-4.1-mini");
 }

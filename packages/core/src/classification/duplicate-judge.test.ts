@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
-import { createOllamaDuplicateJudge } from "./duplicate-judge.ts";
+import { createDuplicateJudge } from "./duplicate-judge.ts";
 
 const candidates = [
   { reference: "REQ-0001", title: "Paiement par carte refusé", summary: "Les paiements échouent." },
@@ -26,7 +26,8 @@ function fakeOllama(match: string, probability: number) {
       ),
     );
   };
-  const judge = createOllamaDuplicateJudge({
+  const judge = createDuplicateJudge({
+    provider: "ollama",
     baseUrl: "http://127.0.0.1:11434/api",
     model: "test-model",
     timeoutMs: 1000,
@@ -35,7 +36,7 @@ function fakeOllama(match: string, probability: number) {
   return { judge, requests };
 }
 
-describe("createOllamaDuplicateJudge", () => {
+describe("createDuplicateJudge", () => {
   it("names the candidate the model chose, with its probability", async () => {
     const { judge, requests } = fakeOllama("2", 0.9);
 

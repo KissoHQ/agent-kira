@@ -1,12 +1,9 @@
 import { isAbsolute } from "node:path";
 
-import { agentPassword, ollamaApiKey, ollamaBaseUrl, timeoutSeconds } from "@request-agent/core";
+import { agentPassword, type ChatModel, loadChatModel, timeoutSeconds } from "@request-agent/core";
 import { z } from "zod";
 
 const envSchema = z.object({
-  OLLAMA_BASE_URL: ollamaBaseUrl,
-  OLLAMA_MODEL: z.string().min(1),
-  OLLAMA_API_KEY: ollamaApiKey,
   // Level of the logs of the server: info by default, so the start of each channel is shown.
   LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).default("info"),
   // Address and port of /health and /ready. Only this machine, or its own container, by default:
@@ -169,7 +166,8 @@ const widgetEnvSchema = z.object({
   ),
 });
 
-export type Env = z.infer<typeof envSchema>;
+// The chat model is checked with the rest, so the server refuses to start without it.
+export type Env = z.infer<typeof envSchema> & { chatModel: ChatModel };
 export type AgentEnv = z.infer<typeof agentEnvSchema>;
 export type WidgetEnv = z.infer<typeof widgetEnvSchema>;
 export type EmailEnv = z.infer<typeof emailEnvSchema>;
@@ -187,7 +185,7 @@ function parse<T>(schema: z.ZodType<T>, source: NodeJS.ProcessEnv): T {
 }
 
 export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
-  return parse(envSchema, source);
+  return { ...parse(envSchema, source), chatModel: loadChatModel(source) };
 }
 
 export function loadHandlingLimits(source: NodeJS.ProcessEnv = process.env): HandlingLimits {

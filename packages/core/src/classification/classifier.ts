@@ -4,7 +4,8 @@ import { z } from "zod";
 
 import { requestPriority, requestType } from "../db/schema.ts";
 import { wrapUntrusted } from "../untrusted.ts";
-import { askOllama, type OllamaOptions, valueProbability } from "./ollama.ts";
+import { askModel, type ChatModelOptions } from "./model.ts";
+import { valueProbability } from "./ollama.ts";
 import { requestPriorityDefinitions, requestTypeDefinitions } from "./taxonomy.ts";
 
 export interface Classification {
@@ -28,7 +29,7 @@ export interface ClassificationInput {
 
 export type Classifier = (input: ClassificationInput) => Promise<Classification>;
 
-export type OllamaClassifierOptions = OllamaOptions;
+export type ClassifierOptions = ChatModelOptions;
 
 // Stored text sizes, matching what the request operations accept.
 const titleLength = 200;
@@ -66,11 +67,11 @@ export const classificationPromptVersion = createHash("sha256")
   .digest("hex")
   .slice(0, 12);
 
-export function createOllamaClassifier(options: OllamaClassifierOptions): Classifier {
+export function createClassifier(options: ClassifierOptions): Classifier {
   return async ({ text, context }) => {
     const message = wrapUntrusted(text);
     const user = context === "" ? message : `${wrapUntrusted(context, "context")}\n${message}`;
-    const reply = await askOllama(options, {
+    const reply = await askModel(options, {
       system: classificationSystemPrompt,
       user,
       format: z.toJSONSchema(answerSchema),

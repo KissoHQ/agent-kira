@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   loadAppDatabaseEnv,
+  loadChatModel,
   loadServerDatabaseEnv,
   loadClassifierEnv,
   loadDatabaseEnv,
@@ -70,6 +71,48 @@ describe("loadClassifierEnv", () => {
     expect(() => loadClassifierEnv({ ...ollama, CLASSIFICATION_REVIEW_THRESHOLD: "80" })).toThrow(
       /CLASSIFICATION_REVIEW_THRESHOLD/,
     );
+  });
+});
+
+describe("loadChatModel", () => {
+  const ollama = { OLLAMA_BASE_URL: "http://127.0.0.1:11434/api", OLLAMA_MODEL: "ornith:9b" };
+  const openai = { MODEL_PROVIDER: "openai", OPENAI_API_KEY: "sk-test", OPENAI_MODEL: "gpt-test" };
+
+  it("uses Ollama when no provider is chosen, as before", () => {
+    const expected = {
+      provider: "ollama",
+      baseUrl: ollama.OLLAMA_BASE_URL,
+      model: "ornith:9b",
+      apiKey: undefined,
+    };
+    expect(loadChatModel(ollama)).toEqual(expected);
+    expect(loadChatModel({ ...ollama, MODEL_PROVIDER: "" })).toEqual(expected);
+  });
+
+  it("reads the OpenAI settings, with the official endpoint by default", () => {
+    expect(loadChatModel(openai)).toEqual({
+      provider: "openai",
+      baseUrl: "https://api.openai.com/v1",
+      model: "gpt-test",
+      apiKey: "sk-test",
+    });
+    expect(loadChatModel({ ...openai, OPENAI_BASE_URL: "https://gate.example/v1" }).baseUrl).toBe(
+      "https://gate.example/v1",
+    );
+  });
+
+  it("names what is missing, and refuses an unknown provider", () => {
+    expect(() => loadChatModel({ MODEL_PROVIDER: "openai", OPENAI_MODEL: "gpt-test" })).toThrow(
+      /OPENAI_API_KEY/,
+    );
+    expect(() => loadChatModel({ OLLAMA_BASE_URL: ollama.OLLAMA_BASE_URL })).toThrow(
+      /OLLAMA_MODEL/,
+    );
+    expect(() => loadChatModel({ ...ollama, MODEL_PROVIDER: "gate" })).toThrow(/MODEL_PROVIDER/);
+  });
+
+  it("does not need the settings of Ollama with the OpenAI API", () => {
+    expect(loadClassifierEnv(openai).chatModel.provider).toBe("openai");
   });
 });
 

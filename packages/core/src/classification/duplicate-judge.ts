@@ -1,7 +1,8 @@
 import { z } from "zod";
 
 import { wrapUntrusted } from "../untrusted.ts";
-import { askOllama, type OllamaOptions, valueProbability } from "./ollama.ts";
+import { askModel, type ChatModelOptions } from "./model.ts";
+import { valueProbability } from "./ollama.ts";
 
 export interface DuplicateCandidate {
   reference: string;
@@ -34,7 +35,7 @@ const systemPrompt = [
   "number of the matching request, or none.",
 ].join("\n");
 
-export function createOllamaDuplicateJudge(options: OllamaOptions): DuplicateJudge {
+export function createDuplicateJudge(options: ChatModelOptions): DuplicateJudge {
   return async ({ text, candidates }) => {
     if (candidates.length === 0) {
       return { reference: null, confidence: 1 };
@@ -48,7 +49,7 @@ export function createOllamaDuplicateJudge(options: OllamaOptions): DuplicateJud
     const listing = candidates
       .map((candidate, index) => `${index + 1}. ${candidate.title} — ${candidate.summary ?? ""}`)
       .join("\n");
-    const reply = await askOllama(options, {
+    const reply = await askModel(options, {
       system: systemPrompt,
       user: `${wrapUntrusted(listing, "requests")}\n${wrapUntrusted(text)}`,
       format,

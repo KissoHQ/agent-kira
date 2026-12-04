@@ -12,8 +12,8 @@ import { buildAgent, productionAgentRoot, startAgent } from "@request-agent/agen
 import {
   type Classifier,
   connectDatabase,
-  createOllamaClassifier,
-  createOllamaDuplicateJudge,
+  createClassifier,
+  createDuplicateJudge,
   createOllamaEmbedder,
   type DuplicateJudge,
   loadAppDatabaseEnv,
@@ -236,7 +236,11 @@ it("measures the agent with the real model", async () => {
   };
   const classifierEnv = loadClassifierEnv();
   const { OLLAMA_EMBEDDING_MODEL } = loadKnowledgeEnv();
-  const { OLLAMA_BASE_URL: baseUrl, OLLAMA_API_KEY: apiKey, OLLAMA_MODEL: model } = classifierEnv;
+  // The measure loads and unloads the models of Ollama between its steps: it measures Ollama only.
+  if (classifierEnv.chatModel.provider !== "ollama") {
+    throw new Error("pnpm eval:agent measures the model of Ollama: set MODEL_PROVIDER=ollama");
+  }
+  const { baseUrl, apiKey, model } = classifierEnv.chatModel;
   const samples = sampleSchema.parse(
     JSON.parse(readFileSync(new URL("agent-messages.json", import.meta.url), "utf8")),
   );
@@ -258,7 +262,13 @@ it("measures the agent with the real model", async () => {
     EMBEDDING_TIMEOUT_SECONDS: String(measureTimeoutMs / 1000),
   });
   try {
-    const ollamaOptions = { baseUrl, model, timeoutMs: measureTimeoutMs, apiKey };
+    const ollamaOptions = {
+      provider: "ollama" as const,
+      baseUrl,
+      model,
+      timeoutMs: measureTimeoutMs,
+      apiKey,
+    };
     const embedder = createOllamaEmbedder({ ...ollamaOptions, model: OLLAMA_EMBEDDING_MODEL });
     await seedDatabase(owner.db);
     for (const article of demoArticles) {
@@ -270,8 +280,8 @@ it("measures the agent with the real model", async () => {
     await unloadModel(baseUrl, apiKey, OLLAMA_EMBEDDING_MODEL);
 
     let current = newMeasure("");
-    const classify = createOllamaClassifier(ollamaOptions);
-    const judge = createOllamaDuplicateJudge(ollamaOptions);
+    const classify = createClassifier(ollamaOptions);
+    const judge = createDuplicateJudge(ollamaOptions);
     const timedClassify: Classifier = async (input) => {
       const classification = await timed(current.classificationSeconds, () => classify(input));
       current.type = classification.type;

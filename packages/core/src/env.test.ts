@@ -101,10 +101,16 @@ describe("loadChatModel", () => {
     );
   });
 
+  it("needs no key for a service of the OpenAI kind that asks for none", () => {
+    const { OPENAI_API_KEY: _key, ...withoutKey } = openai;
+    const local = { ...withoutKey, OPENAI_BASE_URL: "http://127.0.0.1:8000/v1" };
+
+    expect(loadChatModel(local)).toMatchObject({ provider: "openai", apiKey: undefined });
+    expect(loadChatModel({ ...local, OPENAI_API_KEY: "" }).apiKey).toBeUndefined();
+  });
+
   it("names what is missing, and refuses an unknown provider", () => {
-    expect(() => loadChatModel({ MODEL_PROVIDER: "openai", OPENAI_MODEL: "gpt-test" })).toThrow(
-      /OPENAI_API_KEY/,
-    );
+    expect(() => loadChatModel({ MODEL_PROVIDER: "openai" })).toThrow(/OPENAI_MODEL/);
     expect(() => loadChatModel({ OLLAMA_BASE_URL: ollama.OLLAMA_BASE_URL })).toThrow(
       /OLLAMA_MODEL/,
     );

@@ -152,22 +152,42 @@ describe("createClassifier", () => {
     });
   });
 
-  it("refuses an OpenAI answer without token probabilities, and a call without a key", async () => {
+  it("refuses an OpenAI answer without token probabilities", async () => {
     const openai = fakeOllama({ choices: [{ message: { content: JSON.stringify(answer) } }] });
-    const options = {
-      provider: "openai" as const,
-      baseUrl: "https://api.openai.com/v1",
-      model: "gpt-test",
-      timeoutMs: 1000,
-      fetch: openai.send,
-    };
 
     await expect(
-      createClassifier({ ...options, apiKey: "sk-test" })({ text: "Bonjour", context: "" }),
+      createClassifier({
+        provider: "openai",
+        baseUrl: "https://api.openai.com/v1",
+        model: "gpt-test",
+        timeoutMs: 1000,
+        apiKey: "sk-test",
+        fetch: openai.send,
+      })({ text: "Bonjour", context: "" }),
     ).rejects.toThrow(/no token probabilities/);
-    await expect(createClassifier(options)({ text: "Bonjour", context: "" })).rejects.toThrow(
-      /needs a key/,
-    );
+  });
+
+  it("sends the key of a service of the OpenAI kind only when there is one", async () => {
+    const authorizations: (string | null)[] = [];
+    const send: typeof fetch = (_url, init) => {
+      authorizations.push(new Headers(init?.headers).get("authorization"));
+      return Promise.resolve(new Response("{}", { status: 500 }));
+    };
+    const options = {
+      provider: "openai" as const,
+      baseUrl: "http://127.0.0.1:8000/v1",
+      model: "gpt-test",
+      timeoutMs: 1000,
+      fetch: send,
+    };
+
+    await createClassifier(options)({ text: "Bonjour", context: "" }).catch(() => undefined);
+    await createClassifier({ ...options, apiKey: "sk-test" })({
+      text: "Bonjour",
+      context: "",
+    }).catch(() => undefined);
+
+    expect(authorizations).toEqual([null, "Bearer sk-test"]);
   });
 
   it("wraps the message and its context so their text cannot pass for instructions", async () => {

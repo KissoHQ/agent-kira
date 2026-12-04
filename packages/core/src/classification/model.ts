@@ -10,7 +10,7 @@ export interface ChatModelOptions {
   baseUrl: string;
   model: string;
   timeoutMs: number;
-  // Required by the OpenAI API. For Ollama, the key of an authenticating proxy in front of it.
+  // Sent only when set: a service of the OpenAI kind may ask for none, as Ollama does on this machine.
   apiKey?: string;
   fetch?: typeof fetch;
 }
@@ -22,8 +22,5 @@ export async function askModel(
   if (options.provider === "ollama") {
     return askOllama(options, request);
   }
-  if (options.apiKey === undefined) {
-    throw new Error("The OpenAI API needs a key");
-  }
-  return askOpenAI({ ...options, apiKey: options.apiKey }, request);
+  return askOpenAI(options, request);
 }

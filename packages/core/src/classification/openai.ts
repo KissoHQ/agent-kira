@@ -1,13 +1,14 @@
 import { z } from "zod";
 
-import type { Logprobs } from "./ollama.ts";
+import { ollamaHeaders, type Logprobs } from "./ollama.ts";
 
 export interface OpenAIOptions {
   // OpenAI API endpoint, such as https://api.openai.com/v1, or any API that follows it.
   baseUrl: string;
   model: string;
   timeoutMs: number;
-  apiKey: string;
+  // Left out for a server that asks for none, such as one on the network of the company.
+  apiKey?: string;
   fetch?: typeof fetch;
 }
 
@@ -38,7 +39,7 @@ export async function askOpenAI(
   const send = options.fetch ?? fetch;
   const response = await send(`${options.baseUrl.replace(/\/$/, "")}/chat/completions`, {
     method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${options.apiKey}` },
+    headers: ollamaHeaders(options.apiKey),
     signal: AbortSignal.timeout(options.timeoutMs),
     body: JSON.stringify({
       model: options.model,

@@ -82,7 +82,11 @@ const chatModelEnvSchema = z.discriminatedUnion("MODEL_PROVIDER", [
       (value) => (value === "" ? undefined : value),
       z.url({ protocol: /^https?$/ }).default(defaultOpenAIBaseUrl),
     ),
-    OPENAI_API_KEY: z.string().min(1),
+    // Empty when compose.production.yaml passes a setting left out of .env: no key.
+    OPENAI_API_KEY: z.preprocess(
+      (value) => (value === "" ? undefined : value),
+      z.string().min(1).optional(),
+    ),
     OPENAI_MODEL: z.string().min(1),
   }),
 ]);

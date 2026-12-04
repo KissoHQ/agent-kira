@@ -15,6 +15,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@ai-sdk/openai-compatible": "catalog:",
     "@request-agent/core": "workspace:*",
     "ai": "catalog:",
     "eve": "catalog:",

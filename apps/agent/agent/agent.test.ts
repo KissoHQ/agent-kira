@@ -1,11 +1,22 @@
 import { modelContextTokens } from "@request-agent/core";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import agent from "./agent.ts";
+// The agent reads MODEL_PROVIDER when its file loads, and the tests read the .env of the project:
+// each test sets the provider, then loads the file again.
+async function loadAgent(provider: "ollama" | "openai") {
+  vi.stubEnv("MODEL_PROVIDER", provider);
+  vi.resetModules();
+  const loaded = await import("./agent.ts");
+  return loaded.default;
+}
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 describe("the agent", () => {
-  it("turns off the thinking mode of the model and asks for the context window of the classifier", () => {
-    expect(agent).toMatchObject({
+  it("turns off the thinking mode of Ollama and asks for the context window of the classifier", async () => {
+    expect(await loadAgent("ollama")).toMatchObject({
       modelContextWindowTokens: modelContextTokens,
       modelOptions: {
         providerOptions: {
@@ -15,8 +26,18 @@ describe("the agent", () => {
     });
   });
 
-  it("has none of the tools of eve, and has eve delete each session when it ends", () => {
+  it("uses the model of the OpenAI API, without the options of Ollama", async () => {
+    vi.stubEnv("OPENAI_MODEL", "gpt-4.1-mini");
+    const agent = await loadAgent("openai");
     expect(agent).toMatchObject({
+      model: { provider: "openai-compatible.chat", modelId: "gpt-4.1-mini" },
+      modelContextWindowTokens: modelContextTokens,
+      modelOptions: {},
+    });
+  });
+
+  it("has none of the tools of eve, and has eve delete each session when it ends", async () => {
+    expect(await loadAgent("ollama")).toMatchObject({
       defaultTools: false,
       experimental: { workflow: { retention: 0 } },
     });

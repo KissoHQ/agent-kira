@@ -98,6 +98,9 @@ describe("openAIHasModel", () => {
       url: "https://api.openai.com/v1/models/gpt-test",
       authorization: "Bearer sk-test",
     });
+    const { apiKey: _key, ...withoutKey } = options;
+    expect(await openAIHasModel({ ...withoutKey, fetch: answer(200) })).toBe(true);
+    expect(asked[1]?.authorization).toBeNull();
     expect(await openAIHasModel({ ...options, fetch: answer(401) })).toBe(false);
     expect(
       await openAIHasModel({ ...options, fetch: () => Promise.reject(new Error("down")) }),

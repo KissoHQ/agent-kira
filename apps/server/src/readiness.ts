@@ -93,7 +93,7 @@ export async function ollamaHasModel(options: {
 export async function openAIHasModel(options: {
   baseUrl: string;
   model: string;
-  apiKey: string;
+  apiKey?: string;
   fetch?: typeof fetch;
 }): Promise<boolean> {
   const send = options.fetch ?? fetch;
@@ -101,7 +101,7 @@ export async function openAIHasModel(options: {
     const response = await send(
       `${options.baseUrl.replace(/\/$/, "")}/models/${encodeURIComponent(options.model)}`,
       {
-        headers: { authorization: `Bearer ${options.apiKey}` },
+        headers: options.apiKey === undefined ? {} : { authorization: `Bearer ${options.apiKey}` },
         signal: AbortSignal.timeout(modelCheckTimeoutMs),
       },
     );

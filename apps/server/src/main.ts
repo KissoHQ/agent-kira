@@ -55,7 +55,7 @@ const readiness = createReadiness({
   database: cachedCheck(() => pingDatabase(handler().db), readinessCheckPeriodMs),
   model: cachedCheck(() => {
     const { provider, baseUrl, model, apiKey } = env.chatModel;
-    return provider === "openai" && apiKey !== undefined
+    return provider === "openai"
       ? openAIHasModel({ baseUrl, model, apiKey })
       : ollamaHasModel({ baseUrl, model, headers: ollamaHeaders(apiKey) });
   }, readinessCheckPeriodMs),

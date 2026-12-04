@@ -66,13 +66,15 @@ describe("loadEnv", () => {
     expect(() => loadEnv({ OLLAMA_BASE_URL: validEnv.OLLAMA_BASE_URL })).toThrow(/OLLAMA_MODEL/);
   });
 
-  it("runs without Ollama when the OpenAI API is chosen, and needs its key", () => {
+  it("runs without Ollama when a service of the OpenAI kind is chosen, with or without a key", () => {
     const openai = { MODEL_PROVIDER: "openai", OPENAI_MODEL: "gpt-test" };
     expect(loadEnv({ ...openai, OPENAI_API_KEY: "sk-test" }).chatModel).toMatchObject({
       provider: "openai",
       model: "gpt-test",
+      apiKey: "sk-test",
     });
-    expect(() => loadEnv(openai)).toThrow(/OPENAI_API_KEY/);
+    expect(loadEnv(openai).chatModel).toMatchObject({ provider: "openai", apiKey: undefined });
+    expect(() => loadEnv({ MODEL_PROVIDER: "openai" })).toThrow(/OPENAI_MODEL/);
   });
 });
 

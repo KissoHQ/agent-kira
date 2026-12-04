@@ -99,7 +99,10 @@ cp .env.example .env
 | `SERVER_DATABASE_URL`                                                      | Connection used by the server and the agent, with the `request_agent_server` role, which has fewer rights still                                 | `postgresql://request_agent_server:change-me-three@127.0.0.1:5433/request_agent` |
 | `TEST_DATABASE_URL`                                                        | Connection to the test database. Its name must end with `_test`                                                                                 | `postgresql://request_agent:change-me@127.0.0.1:5433/request_agent_test`         |
 | `OLLAMA_BASE_URL`                                                          | Ollama API endpoint. Must end with `/api`                                                                                                       | `http://127.0.0.1:11434/api`                                                     |
-| `OLLAMA_MODEL`                                                             | Model used by the classifier and the agent. It must be pulled first                                                                             | `ornith:9b`                                                                      |
+| `MODEL_PROVIDER`                                                           | Optional. Where the chat model of the classifier and the agent runs: `ollama`, or `openai` for the OpenAI API                                   | `ollama` (default)                                                               |
+| `OLLAMA_MODEL`                                                             | Model used by the classifier and the agent with Ollama. It must be pulled first                                                                 | `ornith:9b`                                                                      |
+| `OPENAI_API_KEY`, `OPENAI_MODEL`                                           | With `MODEL_PROVIDER=openai`: secret key of the OpenAI API, and its chat model                                                                  | `sk-…`, `gpt-4.1-mini`                                                           |
+| `OPENAI_BASE_URL`                                                          | Optional. Address of the OpenAI API. Another address must also return the token probabilities (`logprobs`)                                      | `https://api.openai.com/v1` (default)                                            |
 | `OLLAMA_EMBEDDING_MODEL`                                                   | Optional. Model of the knowledge base, with vectors of 1024 numbers. It must be pulled first                                                    | `qwen3-embedding:0.6b` (default)                                                 |
 | `AGENT_PASSWORD`                                                           | Password the server gives to call the agent, which runs in its own process. At least 32 characters                                              | output of `openssl rand -hex 32`                                                 |
 | `AGENT_URL`                                                                | Optional. Address of the agent, as the server reaches it                                                                                        | `http://127.0.0.1:4120` (default)                                                |
@@ -192,6 +195,7 @@ These variables differ from a local install. Everything else comes from `.env.ex
 | ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
 | `DATABASE_URL`, `APP_DATABASE_URL`, `SERVER_DATABASE_URL`                 | Host `postgres:5432`, the database service of the Compose file, such as `postgresql://request_agent_app:…@postgres:5432/request_agent` |
 | `OLLAMA_BASE_URL`, `OLLAMA_API_KEY`                                       | Address of Ollama as the containers reach it, and the key of the proxy in front of it, if any                                          |
+| `MODEL_PROVIDER`, `OPENAI_*`                                              | `openai` and the key and model of the OpenAI API, to run the chat model there instead of in Ollama                                     |
 | `AGENT_PASSWORD`                                                          | A new random value, such as the output of `openssl rand -hex 32`, never the one of a local install                                     |
 | `WEB_PUBLIC_ORIGIN`, `WEB_TRUST_PROXY`                                    | Address of the interface, such as `https://kira.example.com`, and `true`                                                               |
 | `WIDGET_ALLOWED_ORIGINS`, `WIDGET_IDENTITY_SECRETS`, `WIDGET_TRUST_PROXY` | Origins and secrets of the applications that embed the widget, and `true`                                                              |
@@ -519,9 +523,11 @@ agent-kira/
 │       │   │   └── demo-articles.ts  Fictitious help articles of the demonstration projects
 │       │   ├── classification/
 │       │   │   ├── taxonomy.ts     Definitions of the request types and priorities
-│       │   │   ├── classifier.ts   Classification call to Ollama, with its confidence
+│       │   │   ├── classifier.ts   Classification call to the model, with its confidence
 │       │   │   ├── duplicate-judge.ts  Asks the model which request repeats a message
-│       │   │   └── ollama.ts       Structured call to Ollama and token probabilities
+│       │   │   ├── model.ts        Sends the call to Ollama or to the OpenAI API
+│       │   │   ├── ollama.ts       Structured call to Ollama and token probabilities
+│       │   │   └── openai.ts       Structured call to the OpenAI API and token probabilities
 │       │   ├── staff/
 │       │   │   ├── password.ts     Argon2id password hashes
 │       │   │   ├── accounts.ts     Accounts of the team and sign-in

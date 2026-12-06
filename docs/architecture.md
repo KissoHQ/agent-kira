@@ -10,7 +10,7 @@ flowchart LR
         Slack["Slack<br/>Socket Mode"]
         Mail["Mail server<br/>IMAP and SMTP"]
         Apps["Client applications<br/>widget script"]
-        Ollama["Ollama<br/>ornith:9b, qwen3-embedding:0.6b<br/>or the OpenAI API for the chat model"]
+        Ollama["Ollama<br/>ornith:9b, qwen3-embedding:0.6b<br/>or an API of the OpenAI kind for the chat and the embedding models"]
     end
     subgraph server["apps/server: server"]
         SlackAdapter["Slack adapter"]

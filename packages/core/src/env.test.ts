@@ -6,7 +6,7 @@ import {
   loadServerDatabaseEnv,
   loadClassifierEnv,
   loadDatabaseEnv,
-  loadKnowledgeEnv,
+  loadEmbeddingModel,
   loadTestDatabaseEnv,
 } from "./env.ts";
 
@@ -122,17 +122,43 @@ describe("loadChatModel", () => {
   });
 });
 
-describe("loadKnowledgeEnv", () => {
-  const base = { OLLAMA_BASE_URL: "http://127.0.0.1:11434/api" };
+describe("loadEmbeddingModel", () => {
+  const ollama = { OLLAMA_BASE_URL: "http://127.0.0.1:11434/api" };
 
-  it("uses the embedding model chosen in decision 010 by default", () => {
-    expect(loadKnowledgeEnv(base).OLLAMA_EMBEDDING_MODEL).toBe("qwen3-embedding:0.6b");
+  it("uses the Ollama model chosen in decision 010 by default", () => {
+    expect(loadEmbeddingModel(ollama)).toEqual({
+      provider: "ollama",
+      baseUrl: ollama.OLLAMA_BASE_URL,
+      model: "qwen3-embedding:0.6b",
+      apiKey: undefined,
+    });
   });
 
-  it("reads another embedding model", () => {
+  it("reads another Ollama embedding model", () => {
+    expect(loadEmbeddingModel({ ...ollama, OLLAMA_EMBEDDING_MODEL: "bge-m3" }).model).toBe(
+      "bge-m3",
+    );
+  });
+
+  it("reads a service of the OpenAI kind without the settings of Ollama, and with no key", () => {
     expect(
-      loadKnowledgeEnv({ ...base, OLLAMA_EMBEDDING_MODEL: "bge-m3" }).OLLAMA_EMBEDDING_MODEL,
-    ).toBe("bge-m3");
+      loadEmbeddingModel({
+        EMBEDDING_PROVIDER: "openai",
+        EMBEDDING_BASE_URL: "http://127.0.0.1:8000/v1",
+        EMBEDDING_MODEL: "text-embedding-3-small",
+        EMBEDDING_API_KEY: "",
+      }),
+    ).toEqual({
+      provider: "openai",
+      baseUrl: "http://127.0.0.1:8000/v1",
+      model: "text-embedding-3-small",
+      apiKey: undefined,
+    });
+  });
+
+  it("asks for the model of a service of the OpenAI kind, and refuses an unknown provider", () => {
+    expect(() => loadEmbeddingModel({ EMBEDDING_PROVIDER: "openai" })).toThrow(/EMBEDDING_MODEL/);
+    expect(() => loadEmbeddingModel({ EMBEDDING_PROVIDER: "other" })).toThrow(/EMBEDDING_PROVIDER/);
   });
 });
 

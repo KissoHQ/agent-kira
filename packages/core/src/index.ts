@@ -32,12 +32,12 @@ export {
   ollamaApiKey,
   ollamaBaseUrl,
   loadDatabaseEnv,
-  loadKnowledgeEnv,
+  loadEmbeddingModel,
   type AppDatabaseEnv,
   type ChatModel,
   type ClassifierEnv,
   type DatabaseEnv,
-  type KnowledgeEnv,
+  type EmbeddingModel,
 } from "./env.ts";
 export {
   articleInput,
@@ -48,9 +48,12 @@ export {
   type KnowledgeHit,
 } from "./knowledge/articles.ts";
 export {
+  createEmbedder,
   createOllamaEmbedder,
+  createOpenAIEmbedder,
   type Embedder,
   type OllamaEmbedderOptions,
+  type OpenAIEmbedderOptions,
 } from "./knowledge/embedder.ts";
 export {
   classifyTurn,

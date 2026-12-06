@@ -101,14 +101,40 @@ export interface ChatModel {
 // Model that turns help articles and questions into vectors, chosen in decision 010.
 const defaultEmbeddingModel = "qwen3-embedding:0.6b";
 
-const knowledgeEnvSchema = z.object({
-  OLLAMA_BASE_URL: ollamaBaseUrl,
-  OLLAMA_API_KEY: ollamaApiKey,
-  OLLAMA_EMBEDDING_MODEL: z.string().min(1).default(defaultEmbeddingModel),
-});
+// Where the vectors come from, chosen apart from the chat model: a service may offer one and not
+// the other. Ollama by default; "openai" is any API that follows the OpenAI embeddings one.
+const embeddingModelEnvSchema = z.discriminatedUnion("EMBEDDING_PROVIDER", [
+  z.object({
+    EMBEDDING_PROVIDER: z.literal("ollama"),
+    OLLAMA_BASE_URL: ollamaBaseUrl,
+    OLLAMA_API_KEY: ollamaApiKey,
+    OLLAMA_EMBEDDING_MODEL: z.preprocess(
+      (value) => (value === "" ? undefined : value),
+      z.string().min(1).default(defaultEmbeddingModel),
+    ),
+  }),
+  z.object({
+    EMBEDDING_PROVIDER: z.literal("openai"),
+    EMBEDDING_BASE_URL: z.preprocess(
+      (value) => (value === "" ? undefined : value),
+      z.url({ protocol: /^https?$/ }).default(defaultOpenAIBaseUrl),
+    ),
+    EMBEDDING_API_KEY: z.preprocess(
+      (value) => (value === "" ? undefined : value),
+      z.string().min(1).optional(),
+    ),
+    EMBEDDING_MODEL: z.string().min(1),
+  }),
+]);
+
+export interface EmbeddingModel {
+  provider: ModelProvider;
+  baseUrl: string;
+  model: string;
+  apiKey: string | undefined;
+}
 
 export type ClassifierEnv = z.infer<typeof classifierEnvSchema> & { chatModel: ChatModel };
-export type KnowledgeEnv = z.infer<typeof knowledgeEnvSchema>;
 export type DatabaseEnv = z.infer<typeof databaseEnvSchema>;
 export type AppDatabaseEnv = z.infer<typeof appDatabaseEnvSchema>;
 export type ServerDatabaseEnv = z.infer<typeof serverDatabaseEnvSchema>;
@@ -164,6 +190,24 @@ export function loadClassifierEnv(source: NodeJS.ProcessEnv = process.env): Clas
   return { ...parseEnv(classifierEnvSchema, source), chatModel: loadChatModel(source) };
 }
 
-export function loadKnowledgeEnv(source: NodeJS.ProcessEnv = process.env): KnowledgeEnv {
-  return parseEnv(knowledgeEnvSchema, source);
+export function loadEmbeddingModel(source: NodeJS.ProcessEnv = process.env): EmbeddingModel {
+  // Ollama when EMBEDDING_PROVIDER is not set, as before another service could be chosen.
+  const provider =
+    source.EMBEDDING_PROVIDER === undefined || source.EMBEDDING_PROVIDER === ""
+      ? "ollama"
+      : source.EMBEDDING_PROVIDER;
+  const env = parseEnv(embeddingModelEnvSchema, { ...source, EMBEDDING_PROVIDER: provider });
+  return env.EMBEDDING_PROVIDER === "ollama"
+    ? {
+        provider: "ollama",
+        baseUrl: env.OLLAMA_BASE_URL,
+        model: env.OLLAMA_EMBEDDING_MODEL,
+        apiKey: env.OLLAMA_API_KEY,
+      }
+    : {
+        provider: "openai",
+        baseUrl: env.EMBEDDING_BASE_URL,
+        model: env.EMBEDDING_MODEL,
+        apiKey: env.EMBEDDING_API_KEY,
+      };
 }

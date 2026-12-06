@@ -5,7 +5,7 @@
 # SERVER_DATABASE_URL name that host. The widget of the server and the web interface are reached
 # through the network of Docker only, by a reverse proxy that serves them over HTTPS: Traefik with
 # Dokploy, or compose.host-proxy.yaml for a proxy installed on the server itself. The agent is
-# reached by the server only, as agent:4120. Ollama runs elsewhere, at OLLAMA_BASE_URL. Each
+# reached by the server only, as agent:4120. The models run elsewhere, at the services named in .env (Ollama, or an API of the OpenAI kind). Each
 # service runs once: the server and the web interface keep counts in memory, and the agent keeps
 # its sessions in its own volume.
 name: kira
@@ -81,14 +81,18 @@ services:
       context: .
       target: agent
     environment:
-      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:?OLLAMA_BASE_URL must be set in .env}
-      OLLAMA_MODEL: ${OLLAMA_MODEL:?OLLAMA_MODEL must be set in .env}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-}
       OLLAMA_API_KEY: ${OLLAMA_API_KEY:-}
       MODEL_PROVIDER: ${MODEL_PROVIDER:-}
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_MODEL: ${OPENAI_MODEL:-}
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-}
       OLLAMA_EMBEDDING_MODEL: ${OLLAMA_EMBEDDING_MODEL:-}
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-}
       EMBEDDING_TIMEOUT_SECONDS: ${EMBEDDING_TIMEOUT_SECONDS:-}
       SERVER_DATABASE_URL: ${SERVER_DATABASE_URL:?SERVER_DATABASE_URL must be set in .env}
       AGENT_PASSWORD: ${AGENT_PASSWORD:?AGENT_PASSWORD must be set in .env}

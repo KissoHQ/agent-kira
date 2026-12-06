@@ -9,10 +9,10 @@ import { parseArgs } from "node:util";
 import { z } from "zod";
 
 import { connectDatabase } from "../src/db/client.ts";
-import { loadAppDatabaseEnv, loadKnowledgeEnv } from "../src/env.ts";
+import { loadAppDatabaseEnv, loadEmbeddingModel } from "../src/env.ts";
 import { type ArticleInput, articleInput, saveArticle } from "../src/knowledge/articles.ts";
 import { demoArticles } from "../src/knowledge/demo-articles.ts";
-import { createOllamaEmbedder } from "../src/knowledge/embedder.ts";
+import { createEmbedder } from "../src/knowledge/embedder.ts";
 
 // Longest wait for the vector of one article: about 0.3 s on a CPU once the model is loaded.
 const embeddingTimeoutMs = 60_000;
@@ -62,13 +62,7 @@ if (values.demo === (folder !== undefined)) {
   process.exit(1);
 }
 
-const env = loadKnowledgeEnv();
-const embedder = createOllamaEmbedder({
-  baseUrl: env.OLLAMA_BASE_URL,
-  model: env.OLLAMA_EMBEDDING_MODEL,
-  timeoutMs: embeddingTimeoutMs,
-  apiKey: env.OLLAMA_API_KEY,
-});
+const embedder = createEmbedder(loadEmbeddingModel(), { timeoutMs: embeddingTimeoutMs });
 const { db, close } = connectDatabase(loadAppDatabaseEnv().APP_DATABASE_URL);
 try {
   // pnpm runs the script in packages/core: a relative folder is read from where it was typed.

@@ -14,11 +14,11 @@ import {
   connectDatabase,
   createClassifier,
   createDuplicateJudge,
-  createOllamaEmbedder,
+  createEmbedder,
   type DuplicateJudge,
   loadAppDatabaseEnv,
   loadClassifierEnv,
-  loadKnowledgeEnv,
+  loadEmbeddingModel,
   loadServerDatabaseEnv,
   maxAgentSteps,
   maxAnswerRetries,
@@ -235,7 +235,7 @@ it("measures the agent with the real model", async () => {
     embeddingTimeoutMs: embeddingEnvSchema.parse(process.env).EMBEDDING_TIMEOUT_SECONDS * 1000,
   };
   const classifierEnv = loadClassifierEnv();
-  const { OLLAMA_EMBEDDING_MODEL } = loadKnowledgeEnv();
+  const embeddingModel = loadEmbeddingModel();
   // The measure loads and unloads the models of Ollama between its steps: it measures Ollama only.
   if (classifierEnv.chatModel.provider !== "ollama") {
     throw new Error("pnpm eval:agent measures the model of Ollama: set MODEL_PROVIDER=ollama");
@@ -269,7 +269,7 @@ it("measures the agent with the real model", async () => {
       timeoutMs: measureTimeoutMs,
       apiKey,
     };
-    const embedder = createOllamaEmbedder({ ...ollamaOptions, model: OLLAMA_EMBEDDING_MODEL });
+    const embedder = createEmbedder(embeddingModel, { timeoutMs: measureTimeoutMs });
     await seedDatabase(owner.db);
     for (const article of demoArticles) {
       // One article at a time, as `pnpm kb:import` does.
@@ -277,7 +277,9 @@ it("measures the agent with the real model", async () => {
       await saveArticle(owner.db, embedder, article);
     }
     await unloadModel(baseUrl, apiKey, model);
-    await unloadModel(baseUrl, apiKey, OLLAMA_EMBEDDING_MODEL);
+    if (embeddingModel.provider === "ollama") {
+      await unloadModel(embeddingModel.baseUrl, embeddingModel.apiKey, embeddingModel.model);
+    }
 
     let current = newMeasure("");
     const classify = createClassifier(ollamaOptions);

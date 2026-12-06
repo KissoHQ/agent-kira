@@ -1,9 +1,4 @@
-import {
-  connectDatabase,
-  createOllamaEmbedder,
-  type Database,
-  type Embedder,
-} from "@request-agent/core";
+import { connectDatabase, createEmbedder, type Database, type Embedder } from "@request-agent/core";
 
 import { agentEnv } from "./env.ts";
 
@@ -23,12 +18,7 @@ export function agentResources(): Resources {
         console.error(`Database connection lost: ${error.message}`);
       },
     });
-    const embedder = createOllamaEmbedder({
-      baseUrl: env.ollamaBaseUrl,
-      model: env.embeddingModel,
-      timeoutMs: env.embeddingTimeoutMs,
-      apiKey: env.ollamaApiKey,
-    });
+    const embedder = createEmbedder(env.embeddingModel, { timeoutMs: env.embeddingTimeoutMs });
     resources = { db, embedder };
   }
   return resources;

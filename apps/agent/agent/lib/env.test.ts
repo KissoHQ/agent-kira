@@ -11,9 +11,12 @@ const valid = {
 describe("parseAgentEnv", () => {
   it("reads the settings of the agent, with the defaults of the search of the articles", () => {
     expect(parseAgentEnv(valid)).toEqual({
-      ollamaBaseUrl: valid.OLLAMA_BASE_URL,
-      ollamaApiKey: undefined,
-      embeddingModel: "qwen3-embedding:0.6b",
+      embeddingModel: {
+        provider: "ollama",
+        baseUrl: valid.OLLAMA_BASE_URL,
+        model: "qwen3-embedding:0.6b",
+        apiKey: undefined,
+      },
       embeddingTimeoutMs: 60_000,
       password: valid.AGENT_PASSWORD,
       databaseUrl: valid.SERVER_DATABASE_URL,
@@ -23,7 +26,22 @@ describe("parseAgentEnv", () => {
   it("takes empty values as the defaults", () => {
     expect(
       parseAgentEnv({ ...valid, OLLAMA_EMBEDDING_MODEL: "", EMBEDDING_TIMEOUT_SECONDS: "" }),
-    ).toMatchObject({ embeddingModel: "qwen3-embedding:0.6b", embeddingTimeoutMs: 60_000 });
+    ).toMatchObject({
+      embeddingModel: { model: "qwen3-embedding:0.6b" },
+      embeddingTimeoutMs: 60_000,
+    });
+  });
+
+  it("needs no Ollama when the embeddings come from a service of the OpenAI kind", () => {
+    const { OLLAMA_BASE_URL: _ollama, ...withoutOllama } = valid;
+
+    expect(
+      parseAgentEnv({
+        ...withoutOllama,
+        EMBEDDING_PROVIDER: "openai",
+        EMBEDDING_MODEL: "text-embedding-3-small",
+      }).embeddingModel,
+    ).toMatchObject({ provider: "openai", model: "text-embedding-3-small" });
   });
 
   it("refuses a short password, and a database role other than the one of the server", () => {

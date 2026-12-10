@@ -80,27 +80,32 @@ describe("ollamaHasModel", () => {
 });
 
 describe("openAIHasModel", () => {
-  it("asks the API for the model with the key, and is false on an error or no answer", async () => {
+  it("asks the list of models with the key, finds the model in it, and is false otherwise", async () => {
     const asked: { url: string; authorization: string | null }[] = [];
+    const listed = { object: "list", data: [{ id: "gpt-other" }, { id: "gpt-test" }] };
     const answer =
-      (status: number): typeof fetch =>
+      (status: number, body: unknown = listed): typeof fetch =>
       (url, init) => {
         asked.push({
           url: url instanceof Request ? url.url : url.toString(),
           authorization: new Headers(init?.headers).get("authorization"),
         });
-        return Promise.resolve(new Response("{}", { status }));
+        return Promise.resolve(new Response(JSON.stringify(body), { status }));
       };
     const options = { baseUrl: "https://api.openai.com/v1/", model: "gpt-test", apiKey: "sk-test" };
 
     expect(await openAIHasModel({ ...options, fetch: answer(200) })).toBe(true);
     expect(asked[0]).toEqual({
-      url: "https://api.openai.com/v1/models/gpt-test",
+      url: "https://api.openai.com/v1/models",
       authorization: "Bearer sk-test",
     });
     const { apiKey: _key, ...withoutKey } = options;
     expect(await openAIHasModel({ ...withoutKey, fetch: answer(200) })).toBe(true);
     expect(asked[1]?.authorization).toBeNull();
+    expect(
+      await openAIHasModel({ ...options, fetch: answer(200, { data: [{ id: "gpt-other" }] }) }),
+    ).toBe(false);
+    expect(await openAIHasModel({ ...options, fetch: answer(200, {}) })).toBe(false);
     expect(await openAIHasModel({ ...options, fetch: answer(401) })).toBe(false);
     expect(
       await openAIHasModel({ ...options, fetch: () => Promise.reject(new Error("down")) }),

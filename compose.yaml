@@ -29,7 +29,7 @@ services:
     # Local mail server (SMTP and IMAP) standing for the agent's mailbox, so the email channel runs
     # and is tested without any real account. Mail stays in memory and is lost on restart.
     # The image contains no tool to probe the ports, so it has no health check: clients retry.
-    image: greenmail/standalone:2.1.15@sha256:309ba544ea482e5d4265d09921cdab07c8dad2cc4481d715c9b8ff5d3f0a149f
+    image: greenmail/standalone:2.1.17@sha256:5ea864820ea8f3ab478c816690ca5c7aded46f57d063100daf28a74ec785f103
     environment:
       # Two mailboxes: the agent's, and a separate one emptied by the tests. The agent's has its own
       # LOCAL_MAIL_ settings, never the EMAIL_ ones, which may hold the password of a real mailbox.

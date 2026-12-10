@@ -8,32 +8,36 @@ export {
 export * from "./db/schema.ts";
 export {
   classificationPromptVersion,
-  createOllamaClassifier,
+  createClassifier,
   type Classification,
   type ClassificationInput,
   type Classifier,
 } from "./classification/classifier.ts";
 export {
-  createOllamaDuplicateJudge,
+  createDuplicateJudge,
   type DuplicateCandidate,
   type DuplicateJudge,
   type DuplicateJudgement,
 } from "./classification/duplicate-judge.ts";
+export { type ChatModelOptions, type ModelProvider } from "./classification/model.ts";
+export { defaultOpenAIBaseUrl } from "./classification/openai.ts";
 export { requestPriorityDefinitions, requestTypeDefinitions } from "./classification/taxonomy.ts";
 export {
   agentPassword,
   timeoutSeconds,
   loadAppDatabaseEnv,
   loadServerDatabaseEnv,
+  loadChatModel,
   loadClassifierEnv,
   ollamaApiKey,
   ollamaBaseUrl,
   loadDatabaseEnv,
-  loadKnowledgeEnv,
+  loadEmbeddingModel,
   type AppDatabaseEnv,
+  type ChatModel,
   type ClassifierEnv,
   type DatabaseEnv,
-  type KnowledgeEnv,
+  type EmbeddingModel,
 } from "./env.ts";
 export {
   articleInput,
@@ -44,9 +48,12 @@ export {
   type KnowledgeHit,
 } from "./knowledge/articles.ts";
 export {
+  createEmbedder,
   createOllamaEmbedder,
+  createOpenAIEmbedder,
   type Embedder,
   type OllamaEmbedderOptions,
+  type OpenAIEmbedderOptions,
 } from "./knowledge/embedder.ts";
 export {
   classifyTurn,

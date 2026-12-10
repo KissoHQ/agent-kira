@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 
 import { z } from "zod";
 
-import { createOllamaClassifier } from "../src/classification/classifier.ts";
+import { createClassifier } from "../src/classification/classifier.ts";
 import { requestType } from "../src/db/schema.ts";
 import { loadClassifierEnv } from "../src/env.ts";
 
@@ -82,12 +82,7 @@ function report(set: string, outcomes: Outcome[], threshold: number): void {
 }
 
 const env = loadClassifierEnv();
-const classify = createOllamaClassifier({
-  baseUrl: env.OLLAMA_BASE_URL,
-  model: env.OLLAMA_MODEL,
-  timeoutMs: 600_000,
-  apiKey: env.OLLAMA_API_KEY,
-});
+const classify = createClassifier({ ...env.chatModel, timeoutMs: 600_000 });
 const sets = process.argv.slice(2).length > 0 ? process.argv.slice(2) : ["dev", "holdout"];
 
 for (const set of sets) {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
-import { classificationPromptVersion, createOllamaClassifier } from "./classifier.ts";
+import { classificationPromptVersion, createClassifier } from "./classifier.ts";
 import { modelContextTokens, valueProbability } from "./ollama.ts";
 
 // Splits an answer into tokens the way a model would return them, with one probability per token.
@@ -28,7 +28,8 @@ function fakeOllama(body: unknown, status = 200) {
 }
 
 function classifierFor(send: typeof fetch) {
-  return createOllamaClassifier({
+  return createClassifier({
+    provider: "ollama",
     baseUrl: "http://127.0.0.1:11434/api",
     model: "test-model",
     timeoutMs: 1000,
@@ -75,7 +76,7 @@ describe("valueProbability", () => {
   });
 });
 
-describe("createOllamaClassifier", () => {
+describe("createClassifier", () => {
   it("asks for a structured answer without thinking, in the shared context window, and reads the confidence from probabilities", async () => {
     const content = JSON.stringify(answer);
     const ollama = fakeOllama({
@@ -111,6 +112,82 @@ describe("createOllamaClassifier", () => {
       type: "object",
       required: expect.arrayContaining(["type"]),
     });
+  });
+
+  it("asks the OpenAI API for a JSON answer with the probabilities of its tokens", async () => {
+    const content = JSON.stringify(answer);
+    const openai = fakeOllama({
+      choices: [
+        {
+          message: { content },
+          logprobs: {
+            content: tokens([
+              ['{"type":"', 1],
+              ["BUG", 0.6],
+              [content.slice('{"type":"BUG'.length), 1],
+            ]),
+          },
+        },
+      ],
+    });
+    const classify = createClassifier({
+      provider: "openai",
+      baseUrl: "https://api.openai.com/v1/",
+      model: "gpt-test",
+      timeoutMs: 1000,
+      apiKey: "sk-test",
+      fetch: openai.send,
+    });
+
+    const classification = await classify({ text: "Erreur 500 à la connexion", context: "" });
+
+    expect(classification).toMatchObject({ type: "BUG", confidence: expect.closeTo(0.6) });
+    const [request] = openai.requests;
+    expect(request?.url).toBe("https://api.openai.com/v1/chat/completions");
+    expect(request?.body).toMatchObject({
+      model: "gpt-test",
+      temperature: 0,
+      logprobs: true,
+      response_format: { type: "json_schema", json_schema: { name: "answer", strict: false } },
+    });
+  });
+
+  it("refuses an OpenAI answer without token probabilities", async () => {
+    const openai = fakeOllama({ choices: [{ message: { content: JSON.stringify(answer) } }] });
+
+    await expect(
+      createClassifier({
+        provider: "openai",
+        baseUrl: "https://api.openai.com/v1",
+        model: "gpt-test",
+        timeoutMs: 1000,
+        apiKey: "sk-test",
+        fetch: openai.send,
+      })({ text: "Bonjour", context: "" }),
+    ).rejects.toThrow(/no token probabilities/);
+  });
+
+  it("sends the key of a service of the OpenAI kind only when there is one", async () => {
+    const authorizations: (string | null)[] = [];
+    const send: typeof fetch = (_url, init) => {
+      authorizations.push(new Headers(init?.headers).get("authorization"));
+      return Promise.resolve(new Response("{}", { status: 500 }));
+    };
+    const options = {
+      provider: "openai" as const,
+      baseUrl: "http://127.0.0.1:8000/v1",
+      model: "gpt-test",
+      timeoutMs: 1000,
+      fetch: send,
+    };
+
+    await createClassifier(options)({ text: "Bonjour", context: "" }).catch(() => undefined);
+    await createClassifier({ ...options, apiKey: "sk-test" })({
+      text: "Bonjour",
+      context: "",
+    }).catch(() => undefined);
+
+    expect(authorizations).toEqual([null, "Bearer sk-test"]);
   });
 
   it("wraps the message and its context so their text cannot pass for instructions", async () => {

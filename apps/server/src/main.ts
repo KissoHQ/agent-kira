@@ -11,7 +11,7 @@ import { type ChannelHandler, createChannelHandler } from "./channel-handler.ts"
 import { loadAgentEnv, loadEnv } from "./config.ts";
 import { startEmailIfConfigured } from "./email/start.ts";
 import { createLogger, errorMessage } from "./logger.ts";
-import { createHealthApp, createReadiness, ollamaHasModel } from "./readiness.ts";
+import { createHealthApp, createReadiness, ollamaHasModel, openAIHasModel } from "./readiness.ts";
 import { startSlackIfConfigured } from "./slack/start.ts";
 import { startWidgetIfConfigured } from "./widget/start.ts";
 
@@ -53,15 +53,12 @@ const handler = () => {
 // Each check runs at most once per period, however often /ready is asked.
 const readiness = createReadiness({
   database: cachedCheck(() => pingDatabase(handler().db), readinessCheckPeriodMs),
-  model: cachedCheck(
-    () =>
-      ollamaHasModel({
-        baseUrl: env.OLLAMA_BASE_URL,
-        model: env.OLLAMA_MODEL,
-        headers: ollamaHeaders(env.OLLAMA_API_KEY),
-      }),
-    readinessCheckPeriodMs,
-  ),
+  model: cachedCheck(() => {
+    const { provider, baseUrl, model, apiKey } = env.chatModel;
+    return provider === "openai"
+      ? openAIHasModel({ baseUrl, model, apiKey })
+      : ollamaHasModel({ baseUrl, model, headers: ollamaHeaders(apiKey) });
+  }, readinessCheckPeriodMs),
   agent: cachedCheck(() => agent.ready(), readinessCheckPeriodMs),
 });
 

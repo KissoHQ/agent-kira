@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 
 import { z } from "zod";
 
-import { createOllamaDuplicateJudge } from "../src/classification/duplicate-judge.ts";
+import { createDuplicateJudge } from "../src/classification/duplicate-judge.ts";
 import { loadClassifierEnv } from "../src/env.ts";
 
 const samplesSchema = z.array(
@@ -19,12 +19,7 @@ const samplesSchema = z.array(
 );
 
 const env = loadClassifierEnv();
-const judge = createOllamaDuplicateJudge({
-  baseUrl: env.OLLAMA_BASE_URL,
-  model: env.OLLAMA_MODEL,
-  timeoutMs: 600_000,
-  apiKey: env.OLLAMA_API_KEY,
-});
+const judge = createDuplicateJudge({ ...env.chatModel, timeoutMs: 600_000 });
 const samples = samplesSchema.parse(
   JSON.parse(readFileSync(new URL("../eval/duplicates.json", import.meta.url), "utf8")),
 );

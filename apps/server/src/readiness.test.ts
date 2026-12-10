@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { createHealthApp, createReadiness, ollamaHasModel } from "./readiness.ts";
+import { createHealthApp, createReadiness, ollamaHasModel, openAIHasModel } from "./readiness.ts";
 
 const up = () => Promise.resolve(true);
 const down = () => Promise.resolve(false);
@@ -75,6 +75,35 @@ describe("ollamaHasModel", () => {
         ...options,
         fetch: () => Promise.resolve(new Response("", { status: 404 })),
       }),
+    ).toBe(false);
+  });
+});
+
+describe("openAIHasModel", () => {
+  it("asks the API for the model with the key, and is false on an error or no answer", async () => {
+    const asked: { url: string; authorization: string | null }[] = [];
+    const answer =
+      (status: number): typeof fetch =>
+      (url, init) => {
+        asked.push({
+          url: url instanceof Request ? url.url : url.toString(),
+          authorization: new Headers(init?.headers).get("authorization"),
+        });
+        return Promise.resolve(new Response("{}", { status }));
+      };
+    const options = { baseUrl: "https://api.openai.com/v1/", model: "gpt-test", apiKey: "sk-test" };
+
+    expect(await openAIHasModel({ ...options, fetch: answer(200) })).toBe(true);
+    expect(asked[0]).toEqual({
+      url: "https://api.openai.com/v1/models/gpt-test",
+      authorization: "Bearer sk-test",
+    });
+    const { apiKey: _key, ...withoutKey } = options;
+    expect(await openAIHasModel({ ...withoutKey, fetch: answer(200) })).toBe(true);
+    expect(asked[1]?.authorization).toBeNull();
+    expect(await openAIHasModel({ ...options, fetch: answer(401) })).toBe(false);
+    expect(
+      await openAIHasModel({ ...options, fetch: () => Promise.reject(new Error("down")) }),
     ).toBe(false);
   });
 });

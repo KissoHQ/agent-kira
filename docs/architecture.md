@@ -10,7 +10,7 @@ flowchart LR
         Slack["Slack<br/>Socket Mode"]
         Mail["Mail server<br/>IMAP and SMTP"]
         Apps["Client applications<br/>widget script"]
-        Ollama["Ollama<br/>ornith:9b, qwen3-embedding:0.6b"]
+        Ollama["Ollama<br/>ornith:9b, qwen3-embedding:0.6b<br/>or an API of the OpenAI kind for the chat and the embedding models"]
     end
     subgraph server["apps/server: server"]
         SlackAdapter["Slack adapter"]
@@ -59,12 +59,12 @@ flowchart LR
     Staff --> DB
 ```
 
-| Package         | Role                                                                                                                                                                       | Depends on                 |
-| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
-| `packages/core` | Data model, migrations, request operations and the access rule, classification and duplicate calls to Ollama, knowledge base, team accounts. Knows no channel and no agent | PostgreSQL, Ollama         |
-| `apps/server`   | Server: the Slack, Email and widget adapters, the classification, the check of the answers, the retries and the recovery of unhandled messages                             | `packages/core`, the agent |
-| `apps/agent`    | Agent built with eve, in its own process: its instructions, its tools and the internal route the server calls with the password of the agent                               | `packages/core`, Ollama    |
-| `apps/web`      | Web interface of the team: pages rendered on the server, sign-in, review actions                                                                                           | `packages/core`            |
+| Package         | Role                                                                                                                                                                                         | Depends on                 |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
+| `packages/core` | Data model, migrations, request operations and the access rule, classification and duplicate calls to Ollama or the OpenAI API, knowledge base, team accounts. Knows no channel and no agent | PostgreSQL, Ollama         |
+| `apps/server`   | Server: the Slack, Email and widget adapters, the classification, the check of the answers, the retries and the recovery of unhandled messages                                               | `packages/core`, the agent |
+| `apps/agent`    | Agent built with eve, in its own process: its instructions, its tools and the internal route the server calls with the password of the agent                                                 | `packages/core`, Ollama    |
+| `apps/web`      | Web interface of the team: pages rendered on the server, sign-in, review actions                                                                                                             | `packages/core`            |
 
 Dependencies only point to the business core: the adapters, the agent and the web interface can change without touching it, and the core is tested alone against a real database. The server and the agent are two processes: eve runs an agent as its own server, and the server reaches it over HTTP, on the internal network only ([decision 012](decisions/012-eve-agent.md)). What they send each other is defined once, in `packages/core/src/agent/protocol.ts`, and checked on both sides.
 
@@ -77,7 +77,7 @@ sequenceDiagram
     participant H as Message handler
     participant G as Agent (eve)
     participant K as Business core
-    participant M as Model (Ollama)
+    participant M as Model (Ollama or OpenAI API)
 
     C->>A: new message
     A->>K: store it once, with its conversation (storeInboundMessage)

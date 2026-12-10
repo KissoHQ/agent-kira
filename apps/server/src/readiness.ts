@@ -8,7 +8,7 @@ export type ChannelState = "off" | "starting" | "on" | "error";
 export interface ReadinessChecks {
   // Whether the database answers.
   database: () => Promise<boolean>;
-  // Whether Ollama answers and has the model of the agent.
+  // Whether the model answers: Ollama with the model of the agent, or the OpenAI API with the key.
   model: () => Promise<boolean>;
   // Whether the agent, in its own process, answers and reaches the database.
   agent: () => Promise<boolean>;
@@ -51,7 +51,7 @@ export function createReadiness(checks: ReadinessChecks) {
 
 export type Readiness = ReturnType<typeof createReadiness>;
 
-// Longest wait for Ollama to list its models.
+// Longest wait for Ollama or the OpenAI API to answer about the model.
 const modelCheckTimeoutMs = 5000;
 
 // Whether Ollama answers its documented /api/tags and lists the model, with or without the
@@ -83,6 +83,29 @@ export async function ollamaHasModel(options: {
         "name" in entry &&
         (entry.name === options.model || entry.name === `${options.model}:latest`),
     );
+  } catch {
+    return false;
+  }
+}
+
+// Whether the OpenAI API accepts the key and serves the model, with its documented
+// GET /models/{model}.
+export async function openAIHasModel(options: {
+  baseUrl: string;
+  model: string;
+  apiKey?: string;
+  fetch?: typeof fetch;
+}): Promise<boolean> {
+  const send = options.fetch ?? fetch;
+  try {
+    const response = await send(
+      `${options.baseUrl.replace(/\/$/, "")}/models/${encodeURIComponent(options.model)}`,
+      {
+        headers: options.apiKey === undefined ? {} : { authorization: `Bearer ${options.apiKey}` },
+        signal: AbortSignal.timeout(modelCheckTimeoutMs),
+      },
+    );
+    return response.ok;
   } catch {
     return false;
   }

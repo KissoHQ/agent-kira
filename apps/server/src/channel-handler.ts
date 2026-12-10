@@ -1,7 +1,7 @@
 import {
   connectDatabase,
-  createOllamaClassifier,
-  createOllamaDuplicateJudge,
+  createClassifier,
+  createDuplicateJudge,
   type Database,
   loadClassifierEnv,
   loadServerDatabaseEnv,
@@ -31,20 +31,15 @@ export function createChannelHandler(
   agent: AgentClient,
   events: ChannelHandlerEvents,
 ): ChannelHandler {
-  // The limits first: a wrong one is named, even when the settings of Ollama are missing too.
+  // The limits first: a wrong one is named, even when the settings of the model are missing too.
   const limits = loadHandlingLimits();
   const classifierEnv = loadClassifierEnv();
   const { db } = connectDatabase(loadServerDatabaseEnv().SERVER_DATABASE_URL, {
     onError: events.onDatabaseError,
   });
-  const ollama = {
-    baseUrl: classifierEnv.OLLAMA_BASE_URL,
-    model: classifierEnv.OLLAMA_MODEL,
-    timeoutMs: limits.classificationTimeoutMs,
-    apiKey: classifierEnv.OLLAMA_API_KEY,
-  };
-  const classify = createOllamaClassifier(ollama);
-  const judgeDuplicate = createOllamaDuplicateJudge(ollama);
+  const model = { ...classifierEnv.chatModel, timeoutMs: limits.classificationTimeoutMs };
+  const classify = createClassifier(model);
+  const judgeDuplicate = createDuplicateJudge(model);
   return {
     db,
     handle: (input) =>

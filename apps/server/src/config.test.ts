@@ -25,18 +25,22 @@ describe("loadEnv", () => {
         LOG_LEVEL: "warn",
       }),
     ).toEqual({
-      ...validEnv,
       SERVER_HOST: "0.0.0.0",
       SERVER_PORT: 4200,
-      OLLAMA_API_KEY: "key",
       LOG_LEVEL: "warn",
+      chatModel: {
+        provider: "ollama",
+        baseUrl: validEnv.OLLAMA_BASE_URL,
+        model: validEnv.OLLAMA_MODEL,
+        apiKey: "key",
+      },
     });
   });
 
   it("logs at the info level and sends no key to Ollama by default", () => {
     expect(loadEnv({ ...validEnv, OLLAMA_API_KEY: "" })).toMatchObject({
       LOG_LEVEL: "info",
-      OLLAMA_API_KEY: undefined,
+      chatModel: { apiKey: undefined },
     });
   });
 
@@ -60,6 +64,17 @@ describe("loadEnv", () => {
 
   it("rejects a missing model", () => {
     expect(() => loadEnv({ OLLAMA_BASE_URL: validEnv.OLLAMA_BASE_URL })).toThrow(/OLLAMA_MODEL/);
+  });
+
+  it("runs without Ollama when a service of the OpenAI kind is chosen, with or without a key", () => {
+    const openai = { MODEL_PROVIDER: "openai", OPENAI_MODEL: "gpt-test" };
+    expect(loadEnv({ ...openai, OPENAI_API_KEY: "sk-test" }).chatModel).toMatchObject({
+      provider: "openai",
+      model: "gpt-test",
+      apiKey: "sk-test",
+    });
+    expect(loadEnv(openai).chatModel).toMatchObject({ provider: "openai", apiKey: undefined });
+    expect(() => loadEnv({ MODEL_PROVIDER: "openai" })).toThrow(/OPENAI_MODEL/);
   });
 });
 

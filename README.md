@@ -98,9 +98,14 @@ cp .env.example .env
 | `APP_DATABASE_URL`                                                         | Connection used by the application, with the restricted `request_agent_app` role                                                                | `postgresql://request_agent_app:change-me-too@127.0.0.1:5433/request_agent`      |
 | `SERVER_DATABASE_URL`                                                      | Connection used by the server and the agent, with the `request_agent_server` role, which has fewer rights still                                 | `postgresql://request_agent_server:change-me-three@127.0.0.1:5433/request_agent` |
 | `TEST_DATABASE_URL`                                                        | Connection to the test database. Its name must end with `_test`                                                                                 | `postgresql://request_agent:change-me@127.0.0.1:5433/request_agent_test`         |
-| `OLLAMA_BASE_URL`                                                          | Ollama API endpoint. Must end with `/api`                                                                                                       | `http://127.0.0.1:11434/api`                                                     |
-| `OLLAMA_MODEL`                                                             | Model used by the classifier and the agent. It must be pulled first                                                                             | `ornith:9b`                                                                      |
-| `OLLAMA_EMBEDDING_MODEL`                                                   | Optional. Model of the knowledge base, with vectors of 1024 numbers. It must be pulled first                                                    | `qwen3-embedding:0.6b` (default)                                                 |
+| `OLLAMA_BASE_URL`                                                          | Ollama API endpoint, needed only when the chat or the embedding model is on Ollama. Must end with `/api`                                        | `http://127.0.0.1:11434/api`                                                     |
+| `MODEL_PROVIDER`                                                           | Optional. Where the chat model of the classifier and the agent runs: `ollama`, or `openai` for any API that follows the OpenAI one              | `ollama` (default)                                                               |
+| `OLLAMA_MODEL`                                                             | Model used by the classifier and the agent with Ollama. It must be pulled first                                                                 | `ornith:9b`                                                                      |
+| `OPENAI_API_KEY`, `OPENAI_MODEL`                                           | With `MODEL_PROVIDER=openai`: model of the service and, if it asks for one, its secret key                                                      | `sk-…`, `gpt-4.1-mini`                                                           |
+| `OPENAI_BASE_URL`                                                          | Optional. Address of the service. It must return the token probabilities (`logprobs`)                                                           | `https://api.openai.com/v1` (default)                                            |
+| `OLLAMA_EMBEDDING_MODEL`                                                   | Optional. Ollama model of the knowledge base, with vectors of 1024 numbers. It must be pulled first                                             | `qwen3-embedding:0.6b` (default)                                                 |
+| `EMBEDDING_PROVIDER`                                                       | Optional. Where the embedding model runs: `ollama`, or `openai` for any API that follows the OpenAI embeddings one                              | `ollama` (default)                                                               |
+| `EMBEDDING_MODEL`, `EMBEDDING_BASE_URL`, `EMBEDDING_API_KEY`               | With `EMBEDDING_PROVIDER=openai`: model (it must return 1024 numbers), address and, if the service asks for one, key                            | `text-embedding-3-small`                                                         |
 | `AGENT_PASSWORD`                                                           | Password the server gives to call the agent, which runs in its own process. At least 32 characters                                              | output of `openssl rand -hex 32`                                                 |
 | `AGENT_URL`                                                                | Optional. Address of the agent, as the server reaches it                                                                                        | `http://127.0.0.1:4120` (default)                                                |
 | `SERVER_HOST`, `SERVER_PORT`                                               | Optional. Address and port of `/health` and `/ready` of the server. Keep them on this machine                                                   | `127.0.0.1`, `4111` (default)                                                    |
@@ -182,7 +187,7 @@ The web interface (port 4112) and the widget (port 4113) open no port of the ser
 
 - two domain names, such as `kira.example.com` for the web interface and `widget.example.com` for the widget, each with a DNS `A` record to the address of the server, created before the HTTPS certificates are requested;
 - ports 80 and 443 of the server open from the Internet, for the reverse proxy and its certificates;
-- Ollama, reachable from the server at `OLLAMA_BASE_URL`, with the models of [Installation](#installation).
+- the model services: Ollama reachable at `OLLAMA_BASE_URL` with the models of [Installation](#installation), or an API of the OpenAI kind for the chat model (`MODEL_PROVIDER=openai`) and the embeddings (`EMBEDDING_PROVIDER=openai`). Neither needs the other, and Ollama is not needed when both are on an API.
 
 ### Settings
 
@@ -192,6 +197,7 @@ These variables differ from a local install. Everything else comes from `.env.ex
 | ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
 | `DATABASE_URL`, `APP_DATABASE_URL`, `SERVER_DATABASE_URL`                 | Host `postgres:5432`, the database service of the Compose file, such as `postgresql://request_agent_app:…@postgres:5432/request_agent` |
 | `OLLAMA_BASE_URL`, `OLLAMA_API_KEY`                                       | Address of Ollama as the containers reach it, and the key of the proxy in front of it, if any                                          |
+| `MODEL_PROVIDER`, `OPENAI_*`, `EMBEDDING_*`                               | `openai` and the address, model and key (if any) of the service, to run the chat or the embedding model there instead of in Ollama     |
 | `AGENT_PASSWORD`                                                          | A new random value, such as the output of `openssl rand -hex 32`, never the one of a local install                                     |
 | `WEB_PUBLIC_ORIGIN`, `WEB_TRUST_PROXY`                                    | Address of the interface, such as `https://kira.example.com`, and `true`                                                               |
 | `WIDGET_ALLOWED_ORIGINS`, `WIDGET_IDENTITY_SECRETS`, `WIDGET_TRUST_PROXY` | Origins and secrets of the applications that embed the widget, and `true`                                                              |
@@ -240,7 +246,7 @@ docker compose -f compose.production.yaml run --rm -it tools node packages/core/
 
 ### Checking
 
-`/ready` checks the database, and for the server the model in Ollama, the agent and the start of each channel, and answers 503 with what is missing. Its checks run at most once every 5 seconds:
+`/ready` checks the database, and for the server the chat model, the agent and the start of each channel, and answers 503 with what is missing. Its checks run at most once every 5 seconds:
 
 ```bash
 docker compose -f compose.production.yaml ps
@@ -519,9 +525,11 @@ agent-kira/
 │       │   │   └── demo-articles.ts  Fictitious help articles of the demonstration projects
 │       │   ├── classification/
 │       │   │   ├── taxonomy.ts     Definitions of the request types and priorities
-│       │   │   ├── classifier.ts   Classification call to Ollama, with its confidence
+│       │   │   ├── classifier.ts   Classification call to the model, with its confidence
 │       │   │   ├── duplicate-judge.ts  Asks the model which request repeats a message
-│       │   │   └── ollama.ts       Structured call to Ollama and token probabilities
+│       │   │   ├── model.ts        Sends the call to Ollama or to the OpenAI API
+│       │   │   ├── ollama.ts       Structured call to Ollama and token probabilities
+│       │   │   └── openai.ts       Structured call to the OpenAI API and token probabilities
 │       │   ├── staff/
 │       │   │   ├── password.ts     Argon2id password hashes
 │       │   │   ├── accounts.ts     Accounts of the team and sign-in

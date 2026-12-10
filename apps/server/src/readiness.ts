@@ -8,7 +8,8 @@ export type ChannelState = "off" | "starting" | "on" | "error";
 export interface ReadinessChecks {
   // Whether the database answers.
   database: () => Promise<boolean>;
-  // Whether the model answers: Ollama with the model of the agent, or the OpenAI API with the key.
+  // Whether the model answers: Ollama with the model of the agent, or a service of the OpenAI kind
+  // that accepts the key and lists the model.
   model: () => Promise<boolean>;
   // Whether the agent, in its own process, answers and reaches the database.
   agent: () => Promise<boolean>;
@@ -88,8 +89,8 @@ export async function ollamaHasModel(options: {
   }
 }
 
-// Whether the OpenAI API accepts the key and serves the model, with its documented
-// GET /models/{model}.
+// Whether the service accepts the key and lists the model in GET /models. Services of the OpenAI
+// kind serve that list, but not all of them serve GET /models/{model}: Gate answers it with 404.
 export async function openAIHasModel(options: {
   baseUrl: string;
   model: string;
@@ -98,14 +99,22 @@ export async function openAIHasModel(options: {
 }): Promise<boolean> {
   const send = options.fetch ?? fetch;
   try {
-    const response = await send(
-      `${options.baseUrl.replace(/\/$/, "")}/models/${encodeURIComponent(options.model)}`,
-      {
-        headers: options.apiKey === undefined ? {} : { authorization: `Bearer ${options.apiKey}` },
-        signal: AbortSignal.timeout(modelCheckTimeoutMs),
-      },
+    const response = await send(`${options.baseUrl.replace(/\/$/, "")}/models`, {
+      headers: options.apiKey === undefined ? {} : { authorization: `Bearer ${options.apiKey}` },
+      signal: AbortSignal.timeout(modelCheckTimeoutMs),
+    });
+    if (!response.ok) {
+      return false;
+    }
+    const body: unknown = await response.json();
+    const models =
+      typeof body === "object" && body !== null && "data" in body && Array.isArray(body.data)
+        ? body.data
+        : [];
+    return models.some(
+      (entry: unknown) =>
+        typeof entry === "object" && entry !== null && "id" in entry && entry.id === options.model,
     );
-    return response.ok;
   } catch {
     return false;
   }

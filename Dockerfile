@@ -6,7 +6,7 @@
 # node user, on the Node.js version the project requires, pinned by digest. The code belongs to root
 # and is only readable by node, so a compromised process cannot rewrite it.
 
-FROM node:26.12.1-bookworm-slim@sha256:88e480776c6149ff1d098cd304f44bf18057fb5d284a3329b78162d29821e28c AS node
+FROM node:26.15.0-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f AS node
 
 # pnpm, at the version of package.json, only in the build stages: the final images run node alone.
 FROM node AS pnpm

@@ -29,10 +29,11 @@ The P0 and P1 scope of the brief is in place: the Slack and Email channels, the 
 flowchart LR
     Slack["Slack<br/>Socket Mode"] --> Handler["Message handler<br/>apps/server"]
     Email["Email<br/>IMAP and SMTP"] --> Handler
+    Widget["Web widget<br/>in the client applications"] --> Handler
     Handler --> Classifier["Classifier<br/>packages/core"]
-    Classifier --> Ollama
+    Classifier --> Model["Language model<br/>Ollama, or an API of the OpenAI kind"]
     Handler --> Agent["Request agent<br/>apps/agent, built with eve"]
-    Agent --> Ollama["Ollama<br/>local model"]
+    Agent --> Model
     Agent --> Tools["Request tools<br/>built for each message"]
     Tools --> Core["Business core<br/>packages/core"]
     Web["Web interface<br/>apps/web"] --> Core
@@ -216,6 +217,8 @@ These variables differ from a local install. Everything else comes from `.env.ex
    - service `web`, container port `4112`, host `kira.example.com`, HTTPS on, certificate `letsencrypt`;
    - service `server`, container port `4113`, host `widget.example.com`, HTTPS on, certificate `letsencrypt`.
 4. Deploy. Dokploy runs `docker compose -p <app name> -f compose.production.yaml up -d --build`: the migrations run first. Every later deployment, including one for a domain change, does the same.
+
+The daily purge (see [Personal data](#personal-data)) is scheduled in the **Schedules** tab of the service, as a job on the service `web`: cron expression `0 3 * * *`, command `node packages/core/scripts/purge.ts`. Dokploy runs the command with `docker exec` in the running container, which has the settings of `.env` and the volume of the files of the widget.
 
 Traefik sends no one to a container whose health check fails. The health check of the server therefore reads `/health`, which says the process answers: the widget keeps receiving messages while Ollama is down, and the team answers them. `/ready` tells what is missing (see [Checking](#checking)).
 

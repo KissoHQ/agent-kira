@@ -43,3 +43,6 @@ overrides:
   # drizzle-kit declares @esbuild-kit/esm-loader but never loads it. Its esbuild 0.18 is flagged by
   # GHSA-67mh-4wv8-2f99, so it gets the version drizzle-kit itself runs.
   "@esbuild-kit/core-utils>esbuild": 0.25.12
+  # vitest and eve accept any vite 8. Versions before 8.3.7 are flagged by GHSA-p4f5-76q4-ffq7; 8.3.8
+  # keeps the rolldown 1.2 they were tested with.
+  "vite@<8.3.7": 8.3.8

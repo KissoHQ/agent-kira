@@ -171,6 +171,15 @@ Latest results, with `ornith:9b` and a threshold of 0.8:
 | Working messages (dev)     | 83 %       | 0.95             | 31 of 40               | 30 of 31         | 6 of 7                  |
 | Control messages (holdout) | 83 %       | 0.83             | 29 of 40               | 28 of 29         | 6 of 7                  |
 
+The same command with `gpt-4.1-mini`, through the API of OpenAI (`MODEL_PROVIDER=openai`), measured on 2026-12-18 with a threshold of 0.8. Two runs gave 90 and 91 % of right types; the first run is detailed here:
+
+| Set                        | Right type | Confidence AUROC | Handled without review | Right among them | Mistakes sent to review |
+| -------------------------- | ---------- | ---------------- | ---------------------- | ---------------- | ----------------------- |
+| Working messages (dev)     | 90 %       | 0.75             | 40 of 40               | 36 of 40         | 0 of 4                  |
+| Control messages (holdout) | 90 %       | 0.89             | 39 of 40               | 35 of 39         | 0 of 4                  |
+
+A classification takes about 1 second instead of about 1 minute. But this model gives a confidence of 0.98 to 1.00 to most of its mistakes, so the threshold of 0.8 sends almost none of them to review: 0 of 8 in the first run, 1 of 7 in the second. Raising the threshold does not fix it: at 0.9999, 3 of the 7 mistakes of the second run are sent to review, with 10 right answers. 6 of the 7 mistakes are follow-ups taken for new requests, and 8 of the 10 follow-ups of the sets come without the earlier messages of their conversation. The other reasons for a review do not depend on the confidence and still apply: unknown project, unverified sender, possible duplicate.
+
 Most mistakes are follow-ups taken for new requests: without the earlier messages of the conversation, "still broken this morning" reads like a new bug. In the agent, the classifier sees the earlier messages of the conversation, which the evaluation messages mostly lack. A classification takes about 1 minute per message on the development machine (median 58 s, measured while another model was running on the same CPU; about 20 s without it).
 
 ## Limits

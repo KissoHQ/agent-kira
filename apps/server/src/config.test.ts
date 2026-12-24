@@ -173,6 +173,8 @@ describe("loadEmailEnv", () => {
     EMAIL_SECURE: "false",
   };
 
+  const trusted = (name: string) => loadEmailEnv({ ...local, EMAIL_TRUSTED_AUTHSERV_ID: name });
+
   it("is undefined when no mailbox is configured", () => {
     expect(loadEmailEnv({})).toBeUndefined();
   });
@@ -202,6 +204,14 @@ describe("loadEmailEnv", () => {
 
   it("rejects an invalid address", () => {
     expect(() => loadEmailEnv({ ...local, EMAIL_ADDRESS: "agent" })).toThrow(/EMAIL_ADDRESS/);
+  });
+
+  it("reads the name of the trusted mail server, and nothing else", () => {
+    expect(trusted("mx.google.com")?.EMAIL_TRUSTED_AUTHSERV_ID).toBe("mx.google.com");
+    expect(trusted("")?.EMAIL_TRUSTED_AUTHSERV_ID).toBeUndefined();
+    for (const wrong of ["mx.google.com; dmarc=pass", '"mx.google.com"', "mx.google.com 1"]) {
+      expect(() => trusted(wrong)).toThrow(/EMAIL_TRUSTED_AUTHSERV_ID/);
+    }
   });
 
   it("refuses to connect without TLS to a mail server on another machine", () => {

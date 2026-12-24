@@ -77,7 +77,11 @@ const emailEnvSchema = z
     EMAIL_SECURE: z.stringbool().default(true),
     EMAIL_TRUSTED_AUTHSERV_ID: z.preprocess(
       (value) => (value === "" ? undefined : value),
-      z.string().optional(),
+      // Compared with the name of the server alone: with anything else, nobody would be verified.
+      z
+        .string()
+        .regex(/^[^\s;()"\\=]+$/, "must be the name of the server alone, such as mx.google.com")
+        .optional(),
     ),
     EMAIL_TRUST_LOCAL_SENDERS: z.stringbool().default(false),
   })

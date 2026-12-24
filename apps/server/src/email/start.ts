@@ -1,7 +1,12 @@
-import { getMailboxCursor, type MailboxCursor, saveMailboxCursor } from "@request-agent/core";
+import {
+  describeError,
+  getMailboxCursor,
+  type MailboxCursor,
+  saveMailboxCursor,
+} from "@request-agent/core";
 
 import type { ChannelHandler } from "../channel-handler.ts";
-import { errorMessage, type Logger } from "../logger.ts";
+import type { Logger } from "../logger.ts";
 import { loadEmailEnv } from "../config.ts";
 import { startEmailAdapter } from "./adapter.ts";
 import { imapMailbox, smtpSender } from "./connect.ts";
@@ -32,7 +37,7 @@ export async function startEmailIfConfigured(
   };
   const errorLogger = {
     error: (message: string, error: unknown) => {
-      logger.error(message, { error: errorMessage(error) });
+      logger.error(message, { error: describeError(error) });
     },
   };
   const { db, handle } = handler();

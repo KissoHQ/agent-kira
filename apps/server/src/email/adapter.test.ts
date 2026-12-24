@@ -338,7 +338,7 @@ describe("startEmailAdapter", () => {
 
     expect(mail.handled.map((input) => input.trust)).toEqual(["VERIFIED"]);
     expect(mail.infos.slice(1)).toEqual([
-      "The sender of <later@acme.example> could not be checked: the signature of acme.example gave temperror DNS failure: ESERVFAIL",
+      "The sender of email 1 could not be checked: the signature of acme.example gave temperror DNS failure: ESERVFAIL",
     ]);
   });
 
@@ -466,7 +466,7 @@ describe("startEmailAdapter", () => {
 
     expect(mail.handled.map((input) => input.trust)).toEqual(["UNVERIFIED"]);
     expect(mail.infos.slice(1)).toEqual([
-      "The sender of <unsigned@acme.example> is not verified: acme.example did not sign it",
+      "The sender of email 1 is not verified: acme.example did not sign it",
     ]);
   });
 

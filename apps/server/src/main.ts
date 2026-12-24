@@ -1,6 +1,7 @@
 import { serve } from "@hono/node-server";
 import {
   cachedCheck,
+  describeError,
   ollamaHeaders,
   pingDatabase,
   readinessCheckPeriodMs,
@@ -10,7 +11,7 @@ import { createAgentClient } from "./agent/client.ts";
 import { type ChannelHandler, createChannelHandler } from "./channel-handler.ts";
 import { loadAgentEnv, loadEnv } from "./config.ts";
 import { startEmailIfConfigured } from "./email/start.ts";
-import { createLogger, errorMessage } from "./logger.ts";
+import { createLogger } from "./logger.ts";
 import { createHealthApp, createReadiness, ollamaHasModel, openAIHasModel } from "./readiness.ts";
 import { startSlackIfConfigured } from "./slack/start.ts";
 import { startWidgetIfConfigured } from "./widget/start.ts";
@@ -28,7 +29,7 @@ let channelHandler: ChannelHandler | undefined;
 const handler = () => {
   channelHandler ??= createChannelHandler(agent, {
     onDatabaseError: (error) => {
-      logger.error("Database connection lost", { error: error.message });
+      logger.error("Database connection lost", { error: describeError(error) });
     },
     onLimitCut: (run) => {
       // Expected for a message that makes the agent loop. Frequent cuts mean the limits do not fit
@@ -43,7 +44,7 @@ const handler = () => {
     onSessionNotEnded: (messageId, error) => {
       logger.warn("The agent could not end the session of a handled message", {
         messageId,
-        error: errorMessage(error),
+        error: describeError(error),
       });
     },
   });
@@ -69,7 +70,7 @@ const health = serve(
   },
 );
 health.once("error", (error) => {
-  logger.error("The health checks could not listen", { error: errorMessage(error) });
+  logger.error("The health checks could not listen", { error: describeError(error) });
   process.exitCode = 1;
 });
 
@@ -81,7 +82,7 @@ async function startChannel(name: string, start: typeof startSlackIfConfigured):
     readiness.setChannel(name, (await start(handler, logger)) ? "on" : "off");
   } catch (error) {
     readiness.setChannel(name, "error");
-    logger.error(`${name} could not be started`, { error: errorMessage(error) });
+    logger.error(`${name} could not be started`, { error: describeError(error) });
   }
 }
 

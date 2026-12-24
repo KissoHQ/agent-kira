@@ -1,5 +1,7 @@
+import { describeError } from "@request-agent/core";
+
 import type { ChannelHandler } from "../channel-handler.ts";
-import { errorMessage, type Logger } from "../logger.ts";
+import type { Logger } from "../logger.ts";
 import { loadSlackTokens } from "../config.ts";
 import { retryUntilDone } from "../retry.ts";
 import { startSlackAdapter } from "./adapter.ts";
@@ -20,7 +22,7 @@ export async function startSlackIfConfigured(
   // Slack may be unreachable when the server starts, such as after a restart of the machine: the
   // channel keeps trying instead of staying off until the next restart.
   const onFailure = (step: string) => (error: unknown, attempt: number) => {
-    logger.error(`Slack could not ${step}, attempt ${attempt}`, { error: errorMessage(error) });
+    logger.error(`Slack could not ${step}, attempt ${attempt}`, { error: describeError(error) });
   };
   const slack = await retryUntilDone(() => connectSlack(tokens), {
     onFailure: onFailure("check the bot token"),
@@ -40,7 +42,7 @@ export async function startSlackIfConfigured(
         logger.info(message);
       },
       error: (message, error) => {
-        logger.error(message, { error: errorMessage(error) });
+        logger.error(message, { error: describeError(error) });
       },
     },
   });

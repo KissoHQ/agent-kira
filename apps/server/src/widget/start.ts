@@ -2,8 +2,10 @@ import type { Server } from "node:net";
 
 import { serve } from "@hono/node-server";
 
+import { describeError } from "@request-agent/core";
+
 import type { ChannelHandler } from "../channel-handler.ts";
-import { errorMessage, type Logger } from "../logger.ts";
+import type { Logger } from "../logger.ts";
 import { loadWidgetEnv } from "../config.ts";
 import { createWidgetApp } from "./adapter.ts";
 
@@ -61,7 +63,7 @@ export async function startWidgetIfConfigured(
         logger.info(message);
       },
       error: (message, error) => {
-        logger.error(message, { error: errorMessage(error) });
+        logger.error(message, { error: describeError(error) });
       },
     },
   });

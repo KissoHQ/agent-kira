@@ -225,26 +225,29 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
   // emails to one address. Undefined when nothing is sent.
   function answerText(
     email: StoredEmail,
+    messageId: string,
     trust: Trust,
     reply: string,
     reference: string | undefined,
   ): string | undefined {
     if (email.sender?.forged === true) {
-      logger.info(`No answer to ${email.messageId}: DMARC failed for the domain of its sender`);
+      logger.info(`No answer to message ${messageId}: DMARC failed for the domain of its sender`);
       return undefined;
     }
     const replies = trust === "VERIFIED" ? verifiedReplies : unverifiedReplies;
     if (!replies.take(email.from).allowed) {
-      logger.info(`No answer to ${email.messageId}: its sender reached the limit of answers`);
+      logger.info(`No answer to message ${messageId}: its sender reached the limit of answers`);
       return undefined;
     }
     return trust === "VERIFIED" ? reply : acknowledgementOf(reference);
   }
 
-  // Undefined when the sender cannot be checked now: the check is made again later.
+  // Undefined when the sender cannot be checked now: the check is made again later. The log names the
+  // email by its number, and not by its Message-ID, which its sender chose.
   async function checkNow(
     email: HandledEmail,
     mail: Pick<ReceivedEmail, "source" | "receivedAt" | "openWhole">,
+    logName: string,
   ): Promise<SenderCheck | undefined> {
     try {
       const ownAddresses = [options.address, ...(await dedicatedAddresses(db, "EMAIL"))];
@@ -254,11 +257,11 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
       );
       if (because !== undefined) {
         const outcome = sender === undefined ? "could not be checked" : "is not verified";
-        logger.info(`The sender of ${email.messageId} ${outcome}: ${because}`);
+        logger.info(`The sender of ${logName} ${outcome}: ${because}`);
       }
       return sender;
     } catch (error) {
-      logger.error(`The sender of ${email.messageId} could not be checked`, error);
+      logger.error(`The sender of ${logName} could not be checked`, error);
       return undefined;
     }
   }
@@ -267,7 +270,11 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
   async function identify(email: StoredEmail, messageId: string): Promise<Identity | undefined> {
     if (email.sender === undefined) {
       const source = Buffer.from((await emailSourceOf(db, messageId)) ?? "", "base64");
-      email.sender = await checkNow(email, { source, receivedAt: email.receivedAt });
+      email.sender = await checkNow(
+        email,
+        { source, receivedAt: email.receivedAt },
+        `message ${messageId}`,
+      );
     }
     const trust = email.sender?.trust;
     return trust === undefined
@@ -291,7 +298,7 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
       recipients.find((address) => address !== ownAddress) ?? ownAddress,
     answer: async ({ message: email, messageId, trust, reply }) => {
       const reference = trust === "VERIFIED" ? undefined : await requestReferenceOf(db, messageId);
-      const text = answerText(email, trust, reply, reference);
+      const text = answerText(email, messageId, trust, reply, reference);
       return text === undefined
         ? undefined
         : {
@@ -321,7 +328,7 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
     let sender = isUnreadable ? notVerified : undefined;
     // An automatic email is not handled.
     if (!isUnreadable && !automatic) {
-      sender = await checkNow(email, mail);
+      sender = await checkNow(email, mail, `email ${mail.uid}`);
       // Only the beginning of an email that is cut is stored: its signature cannot be checked later.
       sender ??= mail.isCut ? notVerified : undefined;
     }

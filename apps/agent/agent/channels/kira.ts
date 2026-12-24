@@ -3,6 +3,7 @@ import {
   type AgentTurnReply,
   type AgentTurnRequest,
   agentTurnRequestSchema,
+  describeError,
   pingDatabase,
 } from "@request-agent/core";
 import { DELETE, defineChannel, GET, POST, type RouteHandlerArgs } from "eve/channels";
@@ -113,7 +114,7 @@ async function runTurn(
   }
   if (result.status === "failed") {
     // The server retries the message later, as for any failure of the model.
-    return { error: `The turn failed: ${result.error.message}` };
+    return { error: `The turn failed: ${describeError(new Error(result.error.message))}` };
   }
   const view = await sessionView(args.attachSession(result.sessionId));
   return {
@@ -135,8 +136,7 @@ function streamedReply(reply: Promise<AgentTurnReply>): Response {
       try {
         controller.enqueue(encoder.encode(JSON.stringify(await reply)));
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        controller.enqueue(encoder.encode(JSON.stringify({ error: message })));
+        controller.enqueue(encoder.encode(JSON.stringify({ error: describeError(error) })));
       } finally {
         clearInterval(heartbeat);
         controller.close();

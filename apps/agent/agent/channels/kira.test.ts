@@ -102,6 +102,20 @@ describe("the route of the agent", () => {
     expect(agent.calls()).toHaveLength(0);
   });
 
+  it("tells the model that a tool failed, without the query and its values", async () => {
+    const request = await turnFor(bruno);
+    const messageId = "not-an-identifier";
+
+    await handle({ ...request, turn: { ...request.turn, messageId } }, [
+      { toolCalls: [{ tool: "create_request", input: {} }] },
+      { text: "Votre message est transmis." },
+    ]);
+
+    const told = JSON.stringify(agent.calls().at(-1)?.toolResults);
+    expect(told).toContain("The database query failed: a value was refused (22P02)");
+    expect(told).not.toMatch(/select|not-an-identifier/);
+  });
+
   it("answers no other route of eve", async () => {
     const paths = ["/", "/eve/v1/health", "/eve/v1/session"];
 

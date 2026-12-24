@@ -252,4 +252,5 @@ export {
   type AgentTurnRequest,
   type AgentTurnResult,
 } from "./agent/protocol.ts";
+export { describeError, describeFailure } from "./describe-error.ts";
 export { isToolOutcome, type ToolOutcome } from "./agent/tool-outcome.ts";

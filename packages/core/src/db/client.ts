@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { Pool, type PoolClient } from "pg";
 
+import { describeError } from "../describe-error.ts";
 import * as schema from "./schema.ts";
 
 export type Database = NodePgDatabase<typeof schema>;
@@ -51,7 +52,7 @@ export function connectDatabase(
   const onError =
     options.onError ??
     ((error) => {
-      console.error(`Database connection lost: ${error.message}`);
+      console.error(`Database connection lost: ${describeError(error)}`);
     });
   const pool = new Pool({
     connectionString: databaseUrl,

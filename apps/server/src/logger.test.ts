@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { createLogger, errorMessage, type LogLevel } from "./logger.ts";
+import { createLogger, type LogLevel } from "./logger.ts";
 
 function capture(minimum: LogLevel) {
   const lines: { level: LogLevel; line: string }[] = [];
@@ -34,11 +34,14 @@ describe("createLogger", () => {
 
     expect(lines.map(({ level }) => level)).toEqual(["warn", "error"]);
   });
-});
 
-describe("errorMessage", () => {
-  it("gives the message of an error, or the value itself", () => {
-    expect(errorMessage(new Error("down"))).toBe("down");
-    expect(errorMessage("refused")).toBe("refused");
+  it("keeps on one line, without commands for the terminal, a text that an email brought", () => {
+    const { logger, lines } = capture("info");
+
+    logger.error("Email \u001B[2Jreceived\r\n2026-01-01 INFO forged", { file: "a\u009Bb\u2028c" });
+
+    expect(lines[0]?.line).toMatch(
+      /ERROR \(KIRA\): Email  \[2Jreceived 2026-01-01 INFO forged \{"file":"a b c"\}$/,
+    );
   });
 });

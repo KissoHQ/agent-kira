@@ -473,8 +473,9 @@ agent-kira/
 │           ├── readiness.ts        /health and /ready: database, model, agent and channels
 │           ├── scenarios.test.ts   Email → Agent → Request and Slack → Agent → Request, end to end
 │           ├── email/
-│           │   ├── parse.ts        Reads an email in a thread of its own, with a time limit
-│           │   ├── parse-worker.ts  That thread: sender, thread, new text, attachments
+│           │   ├── parse.ts        Reads an email in a process of its own, with a time limit
+│           │   ├── parse-process.ts  That process: sender, thread, new text, attachments
+│           │   ├── process.ts      Starts and stops such a process
 │           │   ├── policy.ts       Verified senders and automatic emails
 │           │   ├── adapter.ts      Stores, queues and answers emails
 │           │   ├── connect.ts      IMAP and SMTP clients
@@ -591,7 +592,7 @@ All dependency versions are declared once in the `catalog` of `pnpm-workspace.ya
 - When Slack or the mail server is unreachable at startup, the server tries again after 10 seconds, then waits longer each time, up to every 5 minutes.
 - Duplicates are found among requests sharing words or spelling with the message: a rewording with no word in common, such as "CB" for "carte bancaire", is missed.
 - Email attachments are described (name, type, size) in the interface but cannot be downloaded: their content is only kept inside the stored source of the email. Files sent through the widget are stored and can be downloaded by the team.
-- An email larger than 25 MB is read and stored up to that size: its text is handled, but the files at its end are missing or incomplete, as the interface tells. The original stays in the mailbox. Emails are read one at a time, apart from the rest of the server, which keeps answering. One made to be slow is given up after 20 seconds: it stays unread in the mailbox, the log says so, and it is read again with the next emails. When only its quoted history cannot be found within 2 seconds, it is handled with its whole text.
+- An email larger than 25 MB is read and stored up to that size: its text is handled, but the files at its end are missing or incomplete, as the interface tells. The original stays in the mailbox. Emails are read one at a time, apart from the rest of the server, which keeps answering. One that takes more than 20 seconds or 128 MB of memory to read, or has more than 50 parts inside each other, is given up: it stays unread in the mailbox, the log says so, and it is read again with the next emails. Forwarded emails inside each other are read up to 3 levels: the next one is listed as a file. When only its quoted history cannot be found within 2 seconds, it is handled with its whole text.
 - The text of a message is kept up to 10,000 characters and its subject up to 500, so the model and the search always read a bounded text. A longer text ends with " […]" in the interface. The original message stays whole in the stored source, up to 25 MB for an email.
 - The widget must be reachable from the browsers of the applications. It listens on this machine only by default: a reverse proxy serves `WIDGET_PORT` over HTTPS.
 - A support question answered from a help article gets no request: if the model wrongly judges that an article answers it, the team does not see it. The articles themselves are written and kept up to date by the team.

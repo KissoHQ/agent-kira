@@ -1,18 +1,12 @@
 import { describe, expect, it } from "vitest";
 
 import { rawEmail } from "../../test/emails.ts";
-import { parseEmail } from "./parse.ts";
+import { defaultReadingLimits, parseEmail } from "./parse.ts";
 
-// An email whose many parts and lines take seconds to read: each line is compared with each part.
-function slowEmail(): Uint8Array {
-  const levels = Array.from(
-    { length: 49 },
-    (_, i) => `Content-Type: multipart/mixed; boundary=b${i}\r\n\r\n--b${i}\r\n`,
-  );
-  return new TextEncoder().encode(
-    `From: alice.martin@acme.example\r\n${levels.join("")}\r\n${"--b\r\n".repeat(1_500_000)}`,
-  );
-}
+// An email of the largest size read, made of short lines: it takes seconds to read.
+const slowEmail = new TextEncoder().encode(
+  `From: alice.martin@acme.example\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n\r\n${"--c\r\n".repeat(5_000_000)}`,
+);
 
 // An email made of parts inside each other.
 function nested(levels: number): Uint8Array {
@@ -103,8 +97,8 @@ describe("parseEmail", () => {
     };
     const heartbeat = setInterval(measure, 10);
 
-    await expect(parseEmail(slowEmail(), { readMs: 500 })).rejects.toThrow(
-      "could not be read within 500 ms",
+    await expect(parseEmail(slowEmail, { readMs: 200 })).rejects.toThrow(
+      "could not be read within 200 ms",
     );
     measure();
     clearInterval(heartbeat);
@@ -115,7 +109,7 @@ describe("parseEmail", () => {
 
   it("reads one email at a time, since a large one takes much memory", async () => {
     const order: string[] = [];
-    const slow = parseEmail(slowEmail(), { readMs: 500 }).catch(() => order.push("slow"));
+    const slow = parseEmail(slowEmail, { readMs: 200 }).catch(() => order.push("slow"));
     const next = parseEmail(await rawEmail({})).then(() => order.push("next"));
 
     await Promise.all([slow, next]);
@@ -128,7 +122,10 @@ describe("parseEmail", () => {
       `From: alice.martin@acme.example\r\n\r\n${"a\r\n".repeat(1_000_000)}`,
     );
 
-    await expect(parseEmail(lines, { memoryMb: 16 })).rejects.toThrow(/memory limit/);
+    expect((await parseEmail(await rawEmail({}), { memoryMb: 16 })).from).toBe(
+      "alice.martin@acme.example",
+    );
+    await expect(parseEmail(lines, { memoryMb: 16 })).rejects.toThrow(/its process stopped/);
     expect((await parseEmail(await rawEmail({}))).from).toBe("alice.martin@acme.example");
   });
 
@@ -141,6 +138,92 @@ describe("parseEmail", () => {
     const email = await parseEmail(source, { quoteMs: 1 });
 
     expect(email.text).toMatch(/^Le panier se vide\.\s+> Merci$/);
+    expect(email.historyKeptBecause).toBe("not found within 1 ms");
+  });
+
+  it("removes the quoted history below many blank lines", async () => {
+    const email = await parseEmail(
+      await rawEmail({
+        text: `C'est sur le SHOP.${"\n".repeat(50_000)}Le mar. 28 oct. 2026 à 10:00, Request agent <agent@requests.example> a écrit :\n> Quel projet ?`,
+      }),
+    );
+
+    expect(email.text).toBe("C'est sur le SHOP.");
+    expect(email.historyKeptBecause).toBeUndefined();
+  });
+
+  it("keeps the email when the search of the quoted history fails, in a process without secrets", async () => {
+    const reader = new URL("../../test/broken-reader.ts", import.meta.url);
+
+    const email = await parseEmail(new Uint8Array(1), {}, reader);
+
+    expect(email).toMatchObject({
+      from: "alice.martin@acme.example",
+      text: "{}",
+      historyKeptBecause: "the search failed",
+    });
+  });
+
+  it("limits each email by default, and still reads one of 25 MB with its files", async () => {
+    // What keeps the server under its memory: a change needs a new measure (see decision 006).
+    expect(defaultReadingLimits).toEqual({ readMs: 20_000, quoteMs: 2000, memoryMb: 128 });
+    const source = await rawEmail({
+      attachments: [{ filename: "video.mp4", content: Buffer.alloc(18 * 1024 * 1024, 1) }],
+    });
+
+    const email = await parseEmail(source.subarray(0, 25 * 1024 * 1024));
+
+    expect(source.byteLength).toBeGreaterThan(24 * 1024 * 1024);
+    expect(email.text).toBe("Le bouton de validation ne fonctionne plus.");
+    expect(email.attachments).toMatchObject([
+      { filename: "video.mp4", sizeBytes: 18 * 1024 * 1024 },
+    ]);
+  });
+
+  it("reads forwarded emails up to 3 inside each other, and keeps the next one as a file", async () => {
+    const forwarded = (levels: number): string =>
+      levels === 0
+        ? "Subject: Fin\r\n\r\nLe panier se vide."
+        : `Content-Type: message/rfc822\r\n\r\n${forwarded(levels - 1)}`;
+    const read = (levels: number) =>
+      parseEmail(
+        new TextEncoder().encode(`From: alice.martin@acme.example\r\n${forwarded(levels)}`),
+      );
+
+    expect((await read(3)).text).toContain("Le panier se vide.");
+    const deeper = await read(4);
+    expect(deeper.text).not.toContain("Le panier se vide.");
+    expect(deeper.attachments).toMatchObject([{ contentType: "message/rfc822" }]);
+  });
+
+  it.each([
+    ["client@x.example <Form@site.example>", "form@site.example"],
+    ["Jean@Acme.example <jean@acme.example>", "jean@acme.example"],
+    ["client@x.example via Formulaire <form@site.example>", "form@site.example"],
+    ["Dupont, Jean <jean@acme.example>", "jean@acme.example"],
+  ])(
+    "reads the sender of a contact form or a mail client that writes %s",
+    async (from, address) => {
+      const source = new TextEncoder().encode(
+        `From: ${from}\r\nTo: Support@Shop.example <support@shop.example>, agent@requests.example\r\n\r\nBonjour`,
+      );
+
+      expect(await parseEmail(source)).toMatchObject({
+        from: address,
+        recipients: ["support@shop.example", "agent@requests.example"],
+      });
+    },
+  );
+
+  it.each([
+    "<alice@acme.example> <mallory@evil.example>",
+    "=?UTF-8?Q?Alice_<alice@acme.example>?=",
+    "alice@acme.example (x) y <mallory@evil.example>",
+    "Alice <alice@acme.example> <mallory@evil.example>",
+  ])("refuses to guess the sender in %s", async (from) => {
+    const source = new TextEncoder().encode(`From: ${from}\r\n\r\nBonjour`);
+
+    await expect(parseEmail(source)).rejects.toThrow(/no sender/);
   });
 
   it("reads parts inside each other up to 50 levels, and refuses an email with more", async () => {

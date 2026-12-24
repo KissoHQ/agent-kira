@@ -1,21 +1,20 @@
 import { createHash } from "node:crypto";
-import { parentPort, workerData } from "node:worker_threads";
 
 import EmailReplyParser from "email-reply-parser";
 import PostalMime from "postal-mime";
 import { z } from "zod";
 
-import type { ParsedEmail, ReadingStep } from "./parse.ts";
+import { messageIds, type ParsedEmail, type ReadingStep } from "./parse.ts";
 
-// Runs in a thread of its own, started by parseEmail for one email: reading an email written to be
-// slow keeps this thread busy, never the server, and the thread is stopped when it takes too long.
+// Runs in a process of its own, started by parseEmail for one email: reading an email written to be
+// slow keeps this process busy, never the server, and it is stopped when it takes too long.
 
 // The beginning of an email is enough to read the request, and the stored text is cut shorter still
 // (see the business core). Cutting first keeps the conversions below fast whatever the email holds.
 const maxReadLength = 100_000;
 
-// Parts inside parts: a real email has a few levels, even with forwarded emails inside. Each level
-// is compared with every line, so many levels would make a large email slow to read.
+// Parts inside parts: a real email has a few levels, even with forwarded emails inside. More are only
+// found in emails made to be slow to read.
 const maxPartLevels = 50;
 // Forwarded emails inside each other: each level keeps its own copy of what it holds.
 const maxForwardedLevels = 3;
@@ -46,8 +45,13 @@ function newPart(text: string): string {
   return visible === "" ? text.trim() : visible;
 }
 
-function messageIds(value: string | undefined): string[] {
-  return value?.match(/<[^<>\s]+>/g) ?? [];
+// The address of a sender or a recipient. Contact forms and some mail clients write an address as the
+// name too, without quotes, such as `client@x.example <form@y.example>`: postal-mime then gives no
+// address. The one between the brackets is the right one (RFC 5322, 3.4) when the text holds nothing
+// else that could be read as an address, a comment or a second person.
+const nameThenAddress = /^[^<>,;:()"\\]*<([^\s<>,;:()"\\@]+@[^\s<>,;:()"\\@]+)>\s*$/;
+function addressIn(mailbox: { address?: string }, text: string | undefined): string {
+  return (mailbox.address || nameThenAddress.exec(text ?? "")?.[1] || "").toLowerCase();
 }
 
 async function readEmail(source: Uint8Array): Promise<ParsedEmail> {
@@ -55,8 +59,10 @@ async function readEmail(source: Uint8Array): Promise<ParsedEmail> {
     maxNestingDepth: maxPartLevels,
     maxRfc822NestingDepth: maxForwardedLevels,
   });
-  const from = email.from?.address?.toLowerCase();
-  if (from === undefined || from === "") {
+  // Read from the header itself: the name that postal-mime gives is decoded, and could hide brackets.
+  const senders = email.headers.filter(({ key }) => key === "from");
+  const from = addressIn(email.from ?? {}, senders.length === 1 ? senders[0]?.value : undefined);
+  if (from === "") {
     throw new Error("The email has no sender address");
   }
   const fullText = (email.text ?? (email.html === undefined ? "" : htmlToText(email.html))).slice(
@@ -64,7 +70,7 @@ async function readEmail(source: Uint8Array): Promise<ParsedEmail> {
     maxReadLength,
   );
   const recipients = [...(email.to ?? []), ...(email.cc ?? [])]
-    .map((recipient) => recipient.address?.toLowerCase() ?? "")
+    .map((recipient) => addressIn(recipient, recipient.name))
     .filter((address) => address !== "");
   return {
     // A message without Message-ID still needs a stable identity, so a repeated delivery is
@@ -90,14 +96,17 @@ async function readEmail(source: Uint8Array): Promise<ParsedEmail> {
   };
 }
 
-const post = (step: ReadingStep) => {
-  // The rule is about windows of a browser: the port of a thread takes no origin.
-  // oxlint-disable-next-line unicorn/require-post-message-target-origin
-  parentPort?.postMessage(step);
-};
+const post = (step: ReadingStep) => process.send?.(step);
 
-const email = await readEmail(z.instanceof(Uint8Array).parse(workerData));
-// Handed over before the slowest step, so an email whose quoted history cannot be found in time is
-// still read, with its whole text.
-post({ email });
-post({ newText: newPart(email.text) });
+process.once("message", async (data) => {
+  const { source } = z.object({ source: z.instanceof(Uint8Array) }).parse(data);
+  try {
+    const email = await readEmail(source);
+    // Handed over before the slowest step, so an email whose quoted history cannot be found in time
+    // is still read, with its whole text.
+    post({ email });
+    post({ newText: newPart(email.text) });
+  } catch (error) {
+    post({ refusedBecause: error instanceof Error ? error.message : String(error) });
+  }
+});

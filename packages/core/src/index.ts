@@ -68,6 +68,7 @@ export {
 export {
   addMessageToRequest,
   createRequest,
+  fileFailedMessage,
   fileUnhandledMessage,
   forwardToTeam,
   maxClarifications,

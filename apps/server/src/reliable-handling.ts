@@ -1,6 +1,7 @@
 import {
   countAttempt,
   type Database,
+  fileFailedMessage,
   fileUnhandledMessage,
   handledAtOf,
   markHandled,
@@ -28,9 +29,10 @@ export type HandlingOutcome =
   | { kind: "retry"; delayMs: number; error: unknown };
 
 // Handles a stored message, and makes sure it ends up somewhere: handled by the agent, retried
-// later, or, after the last attempt, filed for a person without classification. The message is
-// marked as handled only then, so a restart in between handles it again. It throws when the database
-// is down: nothing could be recorded, and the message must be given again later.
+// later, or, after the last attempt, given to a person, on the request an attempt filed for it or on
+// a new one without classification. Its sender then gets the reference, written by code. The message
+// is marked as handled only then, so a restart in between handles it again. It throws when the
+// database is down: nothing could be recorded, and the message must be given again later.
 export async function handleReliably(
   db: Database,
   handle: (input: TurnInput) => Promise<HandledMessage>,
@@ -55,8 +57,8 @@ export async function handleReliably(
     }
   }
   const turn = await unclassifiedTurn(db, await prepareTurn(db, input));
-  const filed = await fileUnhandledMessage(db, turn);
-  const reply = filed === undefined ? null : filedForReviewReply(filed.reference);
+  const { reference } = await fileFailedMessage(db, turn);
+  const reply = filedForReviewReply(reference);
   const marked = await markHandled(db, input.messageId, reply);
   return { kind: "handled", reply: marked ? reply : null, failure };
 }

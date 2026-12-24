@@ -49,7 +49,7 @@ const eventWords: Words<typeof eventType> = {
   STATUS_CHANGED: "status changed",
   MESSAGE_ADDED: "a message was added",
   CLARIFICATION_REQUESTED: "a question was asked to the sender",
-  REVIEW_REQUESTED: "a question of the sender was passed to the team",
+  REVIEW_REQUESTED: "the team was asked to look at the request",
   REVIEWED: "checked by a person of the team",
   MARKED_DUPLICATE: "marked as a duplicate of another request",
 };

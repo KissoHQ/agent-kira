@@ -114,8 +114,11 @@ const classifiedData = z
   .object({ reviewReasons: z.array(z.string()).default([]) })
   .catch({ reviewReasons: [] });
 
-// Why each request was sent to a person: the reasons recorded by its latest classification, and a
-// question the agent passed to the team since the last review. Two queries for all the requests.
+// Events that asked for a review before their reason was recorded all passed a question to the team.
+const reviewRequestedData = z.object({ reason: z.string() }).catch({ reason: "QUESTION_FOR_TEAM" });
+
+// Why each request was sent to a person: the reasons recorded by its latest classification, and
+// those of the reviews asked for since the last one. Two queries for all the requests.
 async function reviewReasonsFor(
   db: Database,
   requestIds: string[],
@@ -123,14 +126,14 @@ async function reviewReasonsFor(
   if (requestIds.length === 0) {
     return new Map();
   }
-  const [classified, latest] = await Promise.all([
+  const [classified, reviews] = await Promise.all([
     db
       .selectDistinctOn([events.requestId], { requestId: events.requestId, data: events.data })
       .from(events)
       .where(and(inArray(events.requestId, requestIds), eq(events.type, "CLASSIFIED")))
       .orderBy(events.requestId, desc(events.createdAt), desc(events.id)),
     db
-      .selectDistinctOn([events.requestId], { requestId: events.requestId, type: events.type })
+      .select({ requestId: events.requestId, type: events.type, data: events.data })
       .from(events)
       .where(
         and(
@@ -138,20 +141,19 @@ async function reviewReasonsFor(
           inArray(events.type, ["REVIEW_REQUESTED", "REVIEWED"]),
         ),
       )
-      .orderBy(events.requestId, desc(events.createdAt), desc(events.id)),
+      .orderBy(asc(events.createdAt), asc(events.id)),
   ]);
   return new Map(
     requestIds.map((id) => {
       const reasons = classifiedData.parse(
         classified.find((row) => row.requestId === id)?.data ?? {},
       ).reviewReasons;
-      const forwarded = latest.find((row) => row.requestId === id)?.type === "REVIEW_REQUESTED";
-      return [
-        id,
-        forwarded && !reasons.includes("QUESTION_FOR_TEAM")
-          ? [...reasons, "QUESTION_FOR_TEAM"]
-          : reasons,
-      ];
+      const ofRequest = reviews.filter((row) => row.requestId === id);
+      const lastReview = ofRequest.findLastIndex((row) => row.type === "REVIEWED");
+      const asked = ofRequest
+        .slice(lastReview + 1)
+        .map((row) => reviewRequestedData.parse(row.data).reason);
+      return [id, [...new Set([...reasons, ...asked])]];
     }),
   );
 }

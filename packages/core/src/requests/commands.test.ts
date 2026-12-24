@@ -9,6 +9,7 @@ import type { Classification } from "../classification/classifier.ts";
 import {
   addMessageToRequest,
   createRequest,
+  fileFailedMessage,
   fileUnhandledMessage,
   forwardToTeam,
   maxClarifications,
@@ -660,5 +661,60 @@ describe("fileUnhandledMessage", () => {
     expect(await fileUnhandledMessage(getAppDatabase(), filed)).toBeUndefined();
     expect(await fileUnhandledMessage(getAppDatabase(), thanks)).toBeUndefined();
     expect(await getDatabase().select().from(requests)).toHaveLength(1);
+  });
+});
+
+describe("fileFailedMessage", () => {
+  it("files for a person a message that no attempt filed", async () => {
+    const turn = await turnFor(bruno);
+
+    const request = await fileFailedMessage(getAppDatabase(), turn);
+
+    expect(request).toMatchObject({ projectKey: "PORTAL", needsReview: true, status: "NEW" });
+    const [classifiedEvent] = await getDatabase()
+      .select()
+      .from(events)
+      .where(eq(events.type, "CLASSIFIED"));
+    expect(classifiedEvent?.data).toMatchObject({ reviewReasons: ["UNHANDLED"] });
+  });
+
+  it("makes the request an attempt already filed wait for a person, without a second one", async () => {
+    const turn = await turnFor(bruno);
+    await createRequest(getAppDatabase(), turn, {});
+
+    const request = await fileFailedMessage(getAppDatabase(), turn);
+
+    expect(request).toMatchObject({ reference: "REQ-0001", needsReview: true, status: "NEW" });
+    expect(await getDatabase().select().from(requests)).toHaveLength(1);
+    const asked = await getDatabase()
+      .select()
+      .from(events)
+      .where(eq(events.type, "REVIEW_REQUESTED"));
+    expect(asked).toMatchObject([
+      { actorType: "SYSTEM", messageId: turn.messageId, data: { reason: "UNHANDLED" } },
+    ]);
+  });
+
+  it("no longer waits for the answer to a question that was never sent", async () => {
+    const turn = await turnFor(bruno);
+    await requestClarification(getAppDatabase(), turn, { question: "Quel navigateur ?" });
+
+    const request = await fileFailedMessage(getAppDatabase(), turn);
+
+    expect(request).toMatchObject({ needsReview: true, status: "NEW" });
+  });
+
+  it("still waits for the answer to a question an earlier message of the request got", async () => {
+    const first = await turnFor(bruno);
+    await requestClarification(getAppDatabase(), first, { question: "Quel navigateur ?" });
+    const second = await turnFor(alice);
+    await getDatabase()
+      .update(messages)
+      .set({ requestId: sql`(select id from requests)` })
+      .where(eq(messages.id, second.messageId));
+
+    const request = await fileFailedMessage(getAppDatabase(), second);
+
+    expect(request).toMatchObject({ needsReview: true, status: "WAITING_FOR_INFO" });
   });
 });

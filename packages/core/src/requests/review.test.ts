@@ -9,6 +9,7 @@ import { unclassifiedTurn } from "./classified-turn.ts";
 import {
   addMessageToRequest,
   createRequest,
+  fileFailedMessage,
   fileUnhandledMessage,
   forwardToTeam,
 } from "./commands.ts";
@@ -86,6 +87,24 @@ describe("listReviewQueue", () => {
 
     expect(waiting).toMatchObject({ request: { reference }, reasons: ["QUESTION_FOR_TEAM"] });
     expect((await listReviewQueue(getAppDatabase())).items).toEqual([]);
+  });
+
+  it("gives every reason since the last review, and none from before it", async () => {
+    const turn = classified(await turnFor(bruno, "Le portail plante. C'est pour quand ?"));
+    const created = await createRequest(getAppDatabase(), turn, {});
+    const reference = created.ok ? created.value.request.reference : "";
+    await forwardToTeam(getAppDatabase(), turn, { question: "Quand est-ce prévu ?" });
+    await fileFailedMessage(getAppDatabase(), turn);
+
+    const [waiting] = (await listReviewQueue(getAppDatabase())).items;
+    await reviewRequest(getAppDatabase(), reviewer, { reference, changes: {} });
+    const followUp = classified(await turnFor(bruno, "Toujours en panne."));
+    await addMessageToRequest(getAppDatabase(), followUp, { reference });
+    await fileFailedMessage(getAppDatabase(), followUp);
+    const [waitingAgain] = (await listReviewQueue(getAppDatabase())).items;
+
+    expect(waiting?.reasons).toEqual(["QUESTION_FOR_TEAM", "UNHANDLED"]);
+    expect(waitingAgain?.reasons).toEqual(["UNHANDLED"]);
   });
 });
 

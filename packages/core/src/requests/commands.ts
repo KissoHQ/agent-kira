@@ -272,6 +272,43 @@ export function fileUnhandledMessage(
   });
 }
 
+// Gives to a person a message whose handling failed for good, and returns its request, which its
+// sender is told about. The failure can come after the message was filed, such as when the model
+// stops before it writes its answer: that request then waits for a person too.
+export function fileFailedMessage(db: Database, turn: ClassifiedTurn): Promise<RequestView> {
+  return db.transaction(async (tx) => {
+    const message = await lockTurnMessage(tx, turn);
+    if (message.requestId === null) {
+      const project = turn.project.status === "identified" ? turn.project.projectId : null;
+      const requestId = await insertRequest(tx, turn, message, project, "NEW", ["UNHANDLED"]);
+      return loadView(tx, requestId);
+    }
+    const requestId = message.requestId;
+    const [request] = await tx
+      .update(requests)
+      .set({ needsReview: true })
+      .where(eq(requests.id, requestId))
+      .returning({ status: requests.status });
+    // A question asked by the failed handling never reached the sender: nobody will answer it.
+    const [asked] = await tx
+      .select({ value: count() })
+      .from(events)
+      .where(and(eq(events.messageId, message.id), eq(events.type, "CLARIFICATION_REQUESTED")));
+    if (request?.status === "WAITING_FOR_INFO" && (asked?.value ?? 0) > 0) {
+      await setStatus(tx, requestId, "WAITING_FOR_INFO", "NEW", message);
+    }
+    await tx.insert(events).values({
+      requestId,
+      type: "REVIEW_REQUESTED",
+      actorType: "SYSTEM",
+      channel: message.channel,
+      messageId: message.id,
+      data: { reason: "UNHANDLED" },
+    });
+    return loadView(tx, requestId);
+  });
+}
+
 async function setStatus(
   tx: Transaction,
   requestId: string,

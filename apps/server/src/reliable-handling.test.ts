@@ -1,11 +1,14 @@
 import {
+  classifyTurn,
   countAttempt,
+  createRequest,
   formatReference,
   handledAtOf,
   listPendingReplies,
   markHandled,
   maxHandlingAttempts,
   messages,
+  prepareTurn,
   requests,
   storeInboundMessage,
   type TurnInput,
@@ -52,6 +55,26 @@ const input = (messageId: string): TurnInput => ({
   channelAddress: null,
 });
 
+// An agent that files the message, then fails before its answer, as when the model stops.
+async function filesThenFails(turnInput: TurnInput): Promise<never> {
+  const db = getAppDatabase();
+  const turn = await classifyTurn(db, await prepareTurn(db, turnInput), {
+    reviewThreshold: 0.8,
+    classify: () =>
+      Promise.resolve({
+        type: "BUG",
+        priority: "HIGH",
+        title: "Le portail plante",
+        summary: "",
+        confidence: 0.9,
+        model: "test-model",
+        promptVersion: "test-prompt",
+      }),
+  });
+  await createRequest(db, turn, {});
+  throw new Error("Model unavailable");
+}
+
 describe("handleReliably", () => {
   it("sends no answer for a message closed while the agent handled it, such as by an erasure", async () => {
     const messageId = await received();
@@ -86,6 +109,23 @@ describe("handleReliably", () => {
       "reply",
       expect.stringContaining(formatReference(request?.number ?? 0)),
     );
+  });
+
+  it("gives the sender the reference of the request filed before the agent failed", async () => {
+    const messageId = await received();
+    let last;
+    for (let attempt = 1; attempt <= maxHandlingAttempts; attempt += 1) {
+      // oxlint-disable-next-line no-await-in-loop
+      last = await handleReliably(getAppDatabase(), filesThenFails, input(messageId), [0]);
+    }
+
+    const [request, ...others] = await getDatabase().select().from(requests);
+    expect(others).toEqual([]);
+    expect(request).toMatchObject({ title: "Le portail plante", needsReview: true });
+    expect(last).toMatchObject({
+      kind: "handled",
+      reply: `Votre message est enregistré sous la référence ${formatReference(request?.number ?? 0)}. Une personne de l'équipe va le traiter.`,
+    });
   });
 
   it("files without running the agent a message that stopped the server at each attempt", async () => {

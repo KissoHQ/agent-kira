@@ -44,6 +44,7 @@ Three operations of the business core serve the web interface: list the requests
 
 - A failed message is retried after 1 minute, then after 5 minutes. After the third failure, it is filed for a person as an `OTHER` request with no confidence, and the sender receives its reference.
 - At startup, each adapter handles again the messages that were stored but not handled: Slack from the stored event, email from what was read at reception. The original email is kept with the message, up to 25 MB.
+- A connection to the database that is lost, waiting or in the middle of a transaction, such as when PostgreSQL restarts, fails the work that used it, and never stops the process. It is replaced by a new one. `drizzle-orm` 0.45 keeps the connection of a transaction whose first statement failed: it is given back after a second, or ten of them would leave no connection to anyone.
 - A database that is down at startup does not stop a channel: its messages stay unhandled until the next start.
 
 ## Consequences

@@ -4,6 +4,7 @@ import {
   conversationOfMessage,
   conversationSenderDomains,
   createRateLimiter,
+  dedicatedAddresses,
   listPendingReplies,
   listUnhandledMessages,
   markHandled,
@@ -122,7 +123,8 @@ function storedEmail(stored: MessageToResume | undefined) {
   if (stored === undefined || !fields.success) {
     return undefined;
   }
-  const { headers, recipients, receivedAt, sender } = fields.data;
+  const { headers, recipients, sender } = fields.data;
+  const receivedAt = new Date(fields.data.receivedAt ?? stored.receivedAt);
   const email: HandledEmail = {
     messageId: stored.externalId,
     from: stored.sender,
@@ -313,7 +315,11 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
     mail: Pick<ReceivedEmail, "source" | "receivedAt" | "openWhole">,
   ): Promise<SenderCheck | undefined> {
     try {
-      const { sender, because } = await checkSender({ email, ...mail }, options.trust);
+      const ownAddresses = [options.address, ...(await dedicatedAddresses(db, "EMAIL"))];
+      const { sender, because } = await checkSender(
+        { email, ...mail, ownAddresses },
+        options.trust,
+      );
       if (because !== undefined) {
         const outcome = sender === undefined ? "could not be checked" : "is not verified";
         logger.info(`The sender of ${email.messageId} ${outcome}: ${because}`);
@@ -346,7 +352,7 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
         const source = Buffer.from((await emailSourceOf(db, messageId)) ?? "", "base64");
         sender = await checkNow(email, {
           source,
-          receivedAt: new Date(stored.receivedAt ?? Date.now()),
+          receivedAt: stored.receivedAt,
         });
       }
       const delayMs = retryDelaysMs[attempt];

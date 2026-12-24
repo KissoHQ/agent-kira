@@ -94,6 +94,9 @@ export interface SenderOutcome {
   because?: string;
 }
 
+// The address without what follows a "+", which leads to the same mailbox.
+const withoutTag = (address: string) => address.toLowerCase().replace(/\+[^@]*(?=@)/, "");
+
 const unverified = (because: string): SenderOutcome => ({
   sender: { trust: "UNVERIFIED", forged: false },
   because,
@@ -104,19 +107,23 @@ const unverified = (because: string): SenderOutcome => ({
 //    Authentication-Results header counts, the one this server added: anyone can write such a header
 //    in the email they send.
 // 2. the domain of the From address signed the email (DKIM), which is checked here: nobody else has
-//    its key, even someone who finds how to deceive the first proof.
+//    its key, even someone who finds how to deceive the first proof. What the agent reads must be
+//    signed, and the email written to the agent when the signature says to whom.
 export async function checkSender(
   {
     email,
     source,
     openWhole,
     receivedAt,
+    ownAddresses,
   }: {
     email: Pick<ParsedEmail, "headers" | "from">;
     source: Uint8Array;
     // Gives the whole email when the source is only its beginning.
     openWhole?: (() => Promise<Readable>) | undefined;
     receivedAt: Date;
+    // The addresses that lead to the mailbox of the agent.
+    ownAddresses: string[];
   },
   settings: TrustSettings,
 ): Promise<SenderOutcome> {
@@ -146,12 +153,17 @@ export async function checkSender(
     receivedAt,
     dnsServers: settings.dnsServers,
   });
-  if (signature.status === "valid") {
-    return { sender: { trust: "VERIFIED", forged: false } };
+  if (signature.status !== "valid") {
+    return signature.status === "unknown"
+      ? { sender: undefined, because: signature.because }
+      : unverified(signature.because);
   }
-  return signature.status === "unknown"
-    ? { sender: undefined, because: signature.because }
-    : unverified(signature.because);
+  const own = new Set(ownAddresses.map(withoutTag));
+  const isForAgent = signature.recipients?.some((address) => own.has(withoutTag(address)));
+  // An email that the person wrote to someone else, who sends it to the agent.
+  return isForAgent === false
+    ? unverified("it was written to other people: add a forwarded address to its project")
+    : { sender: { trust: "VERIFIED", forged: false } };
 }
 
 // Robot addresses. The "no reply" ones are also recognized with a prefix, such as
@@ -159,9 +171,17 @@ export async function checkSender(
 const automaticSenders =
   /^((mailer-daemon|postmaster|bounces?)|([^@]*[._-])?(no-?reply|do-?not-?reply))(\+[^@]*)?@/i;
 
+// How mail programs start the subject of the answer they send while a person is away. The company may
+// not sign the field that says it is automatic, and someone else could then remove it.
+const automaticSubject =
+  /^\s*(automatic reply|auto(-?reply|matic answer)?|out of office|r[ée]ponse automatique|absence du bureau|automatische antwort|respuesta autom[áa]tica)\s*:/iu;
+
 // Whether the email was sent by a program: an automatic reply, a mailing list or a bounce. The
 // agent neither handles nor answers it, which also prevents loops of automatic replies (RFC 3834).
-export function isAutomatic(email: ParsedEmail, ownAddress: string): boolean {
+export function isAutomatic(
+  email: Pick<ParsedEmail, "headers" | "from" | "subject">,
+  ownAddress: string,
+): boolean {
   const autoSubmitted = header(email, "auto-submitted")?.trim().toLowerCase();
   const precedence = header(email, "precedence")?.trim().toLowerCase();
   const fromList = email.headers.some((field) => field.key.toLowerCase().startsWith("list-"));
@@ -173,6 +193,7 @@ export function isAutomatic(email: ParsedEmail, ownAddress: string): boolean {
     fromList ||
     header(email, "return-path")?.trim() === "<>" ||
     automaticSenders.test(email.from) ||
+    automaticSubject.test(email.subject ?? "") ||
     email.from === ownAddress.toLowerCase()
   );
 }

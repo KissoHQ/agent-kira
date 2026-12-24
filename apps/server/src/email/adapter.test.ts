@@ -11,6 +11,8 @@ import {
   markHandled,
   messages,
   prepareTurn,
+  projectChannels,
+  projects,
   storeInboundMessage,
   type TurnInput,
   unclassifiedTurn,
@@ -324,11 +326,70 @@ describe("startEmailAdapter", () => {
 
     expect(mail.handled.map((input) => input.trust)).toEqual(["VERIFIED"]);
     expect(mail.infos.slice(1)).toEqual([
-      "The sender of <later@acme.example> could not be checked: the signature of acme.example gave: temperror DNS failure: ESERVFAIL",
+      "The sender of <later@acme.example> could not be checked: the signature of acme.example gave temperror DNS failure: ESERVFAIL",
     ]);
   });
 
-  it("judges the signature at the time the mail server got the email, also after a restart", async () => {
+  it("tries a third time after 5 minutes when the keys still cannot be asked", async () => {
+    const mail = await fakeMail(answered("Votre demande."), undefined, receivingServer);
+    const source = await signedByAcme({ messageId: "<third@acme.example>" });
+
+    dns.isDown = true;
+    dns.onQuestion = () => {
+      // The DNS server works again once two checks failed.
+      dns.isDown = mail.infos.filter((info) => info.includes("could not be checked")).length < 2;
+    };
+    try {
+      await mail.deliverSource(source);
+      await mail.idle();
+    } finally {
+      dns.isDown = false;
+      dns.onQuestion = undefined;
+    }
+
+    expect(mail.handled.map((input) => input.trust)).toEqual(["VERIFIED"]);
+  });
+
+  it("checks after a restart an email that could not be checked before", async () => {
+    dns.isDown = true;
+    const stopped = await fakeMail(
+      answered("not used"),
+      failingWhen(getAppDatabase(), "update", () => true),
+      receivingServer,
+    );
+    await stopped.deliverSource(await signedByAcme({ messageId: "<restart@acme.example>" }));
+    await stopped.idle();
+    dns.isDown = false;
+    const restarted = await fakeMail(answered("Votre demande."), undefined, receivingServer);
+    await restarted.idle();
+
+    expect(restarted.handled.map((input) => input.trust)).toEqual(["VERIFIED"]);
+  });
+
+  it("verifies an email sent to an address of a project, forwarded to the agent", async () => {
+    const mail = await fakeMail(answered("Votre demande."), undefined, receivingServer);
+    const [project] = await getDatabase()
+      .insert(projects)
+      .values({ key: "PORTAL", name: "Portail" })
+      .returning({ id: projects.id });
+    await getDatabase()
+      .insert(projectChannels)
+      .values({
+        projectId: project?.id ?? "",
+        channel: "EMAIL",
+        externalId: "portal@initech.example",
+      });
+
+    for (const to of ["portal@initech.example", "eve@evil.example"]) {
+      // oxlint-disable-next-line no-await-in-loop
+      await mail.deliverSource(await signedByAcme({ messageId: `<${to}>`, to }));
+    }
+    await mail.idle();
+
+    expect(mail.handled.map((input) => input.trust)).toEqual(["VERIFIED", "UNVERIFIED"]);
+  });
+
+  it("judges the signature at the time the mail server got the email", async () => {
     const day = 24 * 60 * 60 * 1000;
     const signedAt = new Date(Date.now() - 30 * day);
     const source = await signedByAcme(
@@ -558,7 +619,11 @@ describe("startEmailAdapter", () => {
       externalId: "<kept@acme.example>",
       sender: "alice.martin@acme.example",
       bodyText: "Bonjour",
-      raw: { headers: [], recipients: [address] },
+      raw: {
+        headers: [],
+        recipients: [address],
+        sender: { trust: "UNVERIFIED", forged: false },
+      },
       sentAt: new Date(),
     });
     await markHandled(getAppDatabase(), stored.messageId, "not used");

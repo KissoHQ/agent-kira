@@ -22,6 +22,12 @@ async function emailWith(headers: Record<string, string>, from = "alice.martin@a
   return parseEmail(await rawEmail({ from, headers }));
 }
 
+// The mailbox of the agent, and an address forwarded to it.
+const ownAddresses = ["Agent@requests.example", "support@initech.example"];
+
+const writtenTo = (people: string) => rawEmail({ ...alice, to: people });
+const emailAbout = async (subject: string) => parseEmail(await rawEmail({ subject }));
+
 // Checks an email as our receiving server delivers it: with its result added on top.
 async function check(
   results: string,
@@ -31,7 +37,7 @@ async function check(
 ) {
   const source = Buffer.concat([Buffer.from(`Authentication-Results: ${results}\r\n`), email]);
   const read = await parseEmail(source);
-  return (await checkSender({ email: read, source, receivedAt }, settings)).sender;
+  return (await checkSender({ email: read, source, receivedAt, ownAddresses }, settings)).sender;
 }
 
 // The signed email with a text that the company did not sign, before its empty line.
@@ -70,11 +76,15 @@ describe("checkSender", () => {
     ],
     [
       "in quotes, with an escaped quote",
-      'mx.requests.example; spf=pass smtp.mailfrom="x\\"; dmarc=pass header.from=acme.example "@evil.example',
+      String.raw`mx.requests.example; spf=pass smtp.mailfrom="x\"; dmarc=pass header.from=acme.example; a=\""@evil.example`,
     ],
     [
       "in a comment inside another one",
       "mx.requests.example; spf=pass (a (b) ; dmarc=pass header.from=acme.example) smtp.mailfrom=x@evil.example",
+    ],
+    [
+      "in a comment, with escaped brackets",
+      String.raw`mx.requests.example; spf=pass (x \) ; dmarc=pass header.from=acme.example \( y) smtp.mailfrom=x@evil.example`,
     ],
     [
       "after a comment that never ends",
@@ -111,6 +121,30 @@ describe("checkSender", () => {
     ["for an address of a page", "mx.requests.example; dmarc=pass header.from=acme.example/x.evil"],
   ])("does not believe a result %s", async (_, results) => {
     expect(await check(results, await acme.sign(await rawEmail(alice)))).toEqual(unverified);
+  });
+
+  it("reads the name of the server with its version, and only the header it added", async () => {
+    const signed = await acme.sign(await rawEmail(alice));
+    const forged = Buffer.concat([Buffer.from(`Authentication-Results: ${passed}\r\n`), signed]);
+
+    expect(await check(passed.replace(";", " 1;"), signed)).toEqual(verified);
+    // The sender wrote a second header, below the one of our server.
+    expect(await check("mx.requests.example; dmarc=none header.from=acme.example", forged)).toEqual(
+      unverified,
+    );
+  });
+
+  it("refuses an email that the person wrote to someone else, who sends it to the agent", async () => {
+    expect(await check(passed, await acme.sign(await writtenTo("eve@evil.example")))).toEqual(
+      unverified,
+    );
+    for (const address of [
+      "Support@Initech.example",
+      "eve@evil.example, agent+shop@requests.example",
+    ]) {
+      // oxlint-disable-next-line no-await-in-loop
+      expect(await check(passed, await acme.sign(await writtenTo(address)))).toEqual(verified);
+    }
   });
 
   it("does not believe a DMARC result alone, without the signature of the company", async () => {
@@ -249,7 +283,7 @@ describe("checkSender", () => {
     );
     expect(
       await checkSender(
-        { email: await parseEmail(email), source: email, receivedAt: new Date() },
+        { email: await parseEmail(email), source: email, receivedAt: new Date(), ownAddresses },
         trusted,
       ),
     ).toMatchObject({ sender: unverified });
@@ -271,7 +305,7 @@ describe("checkSender", () => {
 
     expect(
       await checkSender(
-        { email: await parseEmail(source), source, receivedAt: new Date() },
+        { email: await parseEmail(source), source, receivedAt: new Date(), ownAddresses },
         {
           trustedAuthservId: undefined,
           trustAllSenders: true,
@@ -305,6 +339,22 @@ describe("isAutomatic", () => {
     expect(isAutomatic(await emailWith({}, "billing-noreply@acme.example"), own)).toBe(true);
     expect(isAutomatic(await emailWith({}, "billing.do-not-reply@acme.example"), own)).toBe(true);
     expect(isAutomatic(await emailWith({}, "no-reply+alerts@acme.example"), own)).toBe(true);
+  });
+
+  it("recognizes the answer of a person who is away by its subject alone", async () => {
+    for (const subject of [
+      "Automatic reply: Panne",
+      "Réponse automatique : Panne",
+      "Out of Office: Panne",
+      "Auto: Panne",
+    ]) {
+      // oxlint-disable-next-line no-await-in-loop
+      expect(isAutomatic(await emailAbout(subject), own)).toBe(true);
+    }
+    for (const subject of ["Re: Réponse automatique : Panne", "Automatisation : panne", "Auto"]) {
+      // oxlint-disable-next-line no-await-in-loop
+      expect(isAutomatic(await emailAbout(subject), own)).toBe(false);
+    }
   });
 
   it("lets through people whose address only contains a robot word", async () => {

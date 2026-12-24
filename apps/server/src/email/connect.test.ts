@@ -230,6 +230,18 @@ describe("imapMailbox, after a restart", { timeout: 30_000 }, () => {
     expect(Math.abs(Date.now() - Number(whole?.receivedAt))).toBeLessThan(60_000);
   });
 
+  it("tells when the mail server got the email, and not when it is read", async () => {
+    await emptyTestMailbox();
+    const received = new Date("2026-10-26T08:00:00Z");
+    const client = await openTestMailbox();
+    await client.append("INBOX", "From: a@acme.example\r\n\r\nBonjour\r\n", [], received);
+    await client.logout();
+
+    const [mail] = await watchOnce(memoryCursorStore());
+
+    expect(mail?.receivedAt).toEqual(received);
+  });
+
   it("gives the whole of an email that is cut, while it is handed over", async () => {
     await emptyTestMailbox();
     await deliver("Un e-mail trop gros");

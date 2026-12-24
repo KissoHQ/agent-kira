@@ -4,8 +4,6 @@ import { createSocket } from "node:dgram";
 import { dkimSign } from "mailauth/lib/dkim/sign";
 import { afterAll, beforeAll } from "vitest";
 
-const selector = "s1";
-
 // A short key, and the one that most companies use.
 function ed25519Key() {
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
@@ -30,12 +28,14 @@ export interface SigningOptions {
 export function signingCompany(
   domain: string,
   algorithm: "ed25519-sha256" | "rsa-sha256" | "rsa-sha1" = "ed25519-sha256",
+  // The name of its key, and what the key says of itself, such as "t=y; " while the company tries it.
+  { selector = "s1", flags = "" } = {},
 ) {
   const { privateKey, published } = algorithm === "ed25519-sha256" ? ed25519Key() : rsaKey();
   return {
     domain,
     dnsName: `${selector}._domainkey.${domain}`,
-    dnsText: `v=DKIM1; ${published}`,
+    dnsText: `v=DKIM1; ${flags}${published}`,
     // The email with the signature of the company, over its whole text unless a length is given.
     sign: async (email: Uint8Array, options: SigningOptions = {}): Promise<Uint8Array> => {
       // An email is sent with CRLF line ends, and the signature covers them.
@@ -109,14 +109,21 @@ function answerTo(message: Buffer, text: string | undefined): Buffer {
 // A DNS server on this machine that publishes the keys of the companies, for the tests of a file.
 // While `isDown` is true, it fails to answer, as a DNS server in trouble does. It never answers about
 // the names that contain `mute`.
-export function useCompanyDns(companies: SigningCompany[]) {
+export function useCompanyDns(companies: Pick<SigningCompany, "dnsName" | "dnsText">[]) {
   const socket = createSocket("udp4");
   const serverFailure = 2;
-  const dns = { servers: [] as string[], isDown: false, questions: 0, asked: [] as string[] };
+  const dns = {
+    servers: [] as string[],
+    isDown: false,
+    questions: 0,
+    asked: [] as string[],
+    onQuestion: undefined as (() => void) | undefined,
+  };
   socket.on("message", (message, from) => {
     dns.questions += 1;
     const { name } = questionOf(message);
     dns.asked.push(name);
+    dns.onQuestion?.();
     if (name.includes("mute")) {
       return;
     }

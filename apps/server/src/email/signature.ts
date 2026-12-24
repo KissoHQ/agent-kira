@@ -3,11 +3,12 @@ import type { Readable } from "node:stream";
 import { readInTurn, startReader } from "./process.ts";
 
 // Whether the company of the sender signed the email (DKIM, RFC 6376):
-// - "valid": its domain signed this sender, the subject and the whole text, and none changed since;
+// - "valid": its domain signed this sender and what the agent reads, and nothing changed since;
 // - "absent": no such signature, or a wrong one;
 // - "unknown": it could not be checked now, such as when DNS is down.
 export type Signature =
-  | { status: "valid" }
+  // The people the email is for, when the company signed them too.
+  | { status: "valid"; recipients?: string[] | undefined }
   // The reason is for the log, and holds nothing of the email but the domain of the sender.
   | { status: "absent" | "unknown"; because: string };
 
@@ -51,7 +52,8 @@ async function checkApart(
   program: URL,
 ): Promise<Signature> {
   const limitMs = openWhole === undefined ? limits.checkMs : limits.wholeCheckMs;
-  const whole = await openWhole?.();
+  let isOver = false;
+  let whole: Readable | undefined;
   let stopReader: (() => Promise<void>) | undefined;
   let timer: NodeJS.Timeout | undefined;
   try {
@@ -59,16 +61,21 @@ async function checkApart(
       timer = setTimeout(() => {
         resolve({ status: "unknown", because: `the check took more than ${limitMs} ms` });
       }, limitMs);
-      const data = { ...check, isWhole: whole === undefined };
-      stopReader = startReader(
-        program,
-        data,
-        memoryMb,
-        { onStep: resolve, onStopped: reject },
-        whole,
-      );
+      const start = async () => {
+        whole = await openWhole?.();
+        // The mailbox answered after the time limit: nobody waits for the check any more.
+        if (isOver) {
+          whole?.destroy();
+          return;
+        }
+        const data = { ...check, isWhole: whole === undefined };
+        const listener = { onStep: resolve, onStopped: reject };
+        stopReader = startReader(program, data, memoryMb, listener, whole);
+      };
+      start().catch(reject);
     });
   } finally {
+    isOver = true;
     clearTimeout(timer);
     await stopReader?.();
     whole?.destroy();

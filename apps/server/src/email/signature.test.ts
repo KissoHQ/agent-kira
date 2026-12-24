@@ -4,17 +4,21 @@ import { describe, expect, it } from "vitest";
 
 import { type SigningOptions, signingCompany, useCompanyDns } from "../../test/company.ts";
 import { rawEmail } from "../../test/emails.ts";
-import { headerProblem } from "./header-block.ts";
+import { rfcEmail, rfcKeys, rfcSignedAt } from "../../test/rfc-8463.ts";
+import { readHeaders, readOnce } from "./header-block.ts";
 import { checkSignature, type SignatureCheck } from "./signature.ts";
 
 const acme = signingCompany("acme.example");
 const large = signingCompany("large.example", "rsa-sha256");
 const old = signingCompany("old.example", "rsa-sha1");
 const mute = signingCompany("mute.example");
+const trying = signingCompany("trying.example", "ed25519-sha256", { flags: "t=y; " });
+// Another key of the same company, which its DNS does not have.
+const lost = signingCompany("acme.example", "ed25519-sha256", { selector: "lost" });
 const others = ["one", "two", "three", "four", "five"].map((name) =>
   signingCompany(`${name}.example`),
 );
-const dns = useCompanyDns([acme, large, old, mute, ...others]);
+const dns = useCompanyDns([acme, large, old, mute, trying, ...others, ...rfcKeys]);
 
 const jean = "jean@acme.example";
 
@@ -25,20 +29,33 @@ function check(source: Uint8Array, options: Partial<SignatureCheck> = {}, limitM
   );
 }
 
+const today = new Date().toUTCString();
 // An email with its From field as it is written.
 const written = (from: string, end = "\r\n") =>
-  Buffer.from(["From: ", from, end, "Subject: Panne", end, end, "Bonjour", end].join(""));
+  Buffer.from(
+    ["From: ", from, end, `Date: ${today}`, end, "Subject: Panne", end, end, "Bonjour", end].join(
+      "",
+    ),
+  );
 const signed = (from: string, options?: SigningOptions) => acme.sign(written(from), options);
 // An email whose reading stops in the middle, as when the mail server closes the connection.
 async function* interrupted(email: Uint8Array) {
   yield Buffer.from(email).subarray(0, 100);
   throw new Error("The connection is closed");
 }
-const problemOf = (...lines: string[]) => headerProblem(Buffer.from(lines.join("\r\n")));
+function problemOf(...lines: string[]) {
+  const headers = readHeaders(Buffer.from(lines.join("\r\n")));
+  return "problem" in headers ? headers.problem : undefined;
+}
 
 const valid = { status: "valid" };
 const absent = (because: string) => ({ status: "absent", because });
 const ambiguous = absent("its From field can be read in several ways");
+// What many mail servers sign: neither the type of the text nor its encoding.
+const usualList = "From:To:Subject:Date";
+const unsignedType = absent(
+  "the signature of acme.example does not cover its type, which does not agree with its text",
+);
 
 describe("checkSignature", () => {
   it.each([
@@ -76,8 +93,8 @@ describe("checkSignature", () => {
   });
 
   it("refuses a signature that does not cover the subject, which anyone could then write", async () => {
-    expect(await check(await signed(jean, { headerList: "From:To" }))).toEqual(
-      absent("the signature of acme.example covers only a part of it"),
+    expect(await check(await signed(jean, { headerList: "From:To:Date" }))).toEqual(
+      absent("the signature of acme.example does not cover its subject"),
     );
   });
 
@@ -86,7 +103,7 @@ describe("checkSignature", () => {
 
     expect(await check(all)).toEqual(valid);
     expect(await check(Buffer.concat([all, Buffer.from("Ajout\r\n")]))).toEqual(
-      absent("the signature of acme.example covers only a part of it"),
+      absent("the signature of acme.example covers only the beginning of its text"),
     );
   });
 
@@ -99,7 +116,7 @@ describe("checkSignature", () => {
       valid,
     );
     expect(await check(bySha1 ?? new Uint8Array(), { address: "jean@old.example" })).toEqual(
-      absent("the signature of old.example gave: policy weak algorithm"),
+      absent("the signature of old.example gave policy weak algorithm"),
     );
   });
 
@@ -139,15 +156,99 @@ describe("checkSignature", () => {
     expect(await check((await last?.sign(email)) ?? email)).toMatchObject({ status: "absent" });
   });
 
-  it("gives up a check that is too long, without keeping the next ones waiting", async () => {
-    const email = await mute.sign(written("jean@mute.example"));
-    const next = check(await signed(jean));
+  it("accepts one right signature of the company next to a wrong one", async () => {
+    expect(await check(await lost.sign(await signed(jean)))).toEqual(valid);
+    expect(await check(await acme.sign(await lost.sign(written(jean))))).toEqual(valid);
+  });
 
-    expect(await check(email, { address: "jean@mute.example" }, 1000)).toEqual({
-      status: "unknown",
-      because: "the check took more than 1000 ms",
+  it("does not rely on a signature that the company is trying", async () => {
+    const email = await trying.sign(written("jean@trying.example"));
+
+    expect(await check(email, { address: "jean@trying.example" })).toEqual(
+      absent("the signature of trying.example gave a test"),
+    );
+  });
+
+  it("reads an email signed by another program, the example of RFC 8463", async () => {
+    const joe = { address: "joe@football.example.com", receivedAt: rfcSignedAt };
+
+    expect(await check(rfcEmail, joe)).toEqual({
+      status: "valid",
+      recipients: ["suzie@shopping.example.net"],
     });
+  });
+
+  it("tells the people that a signed email is for, and only those the company signed", async () => {
+    const email = await rawEmail({ from: jean, to: "Agent <Agent@Requests.example>", cc: "a@b.c" });
+
+    expect(await check(await acme.sign(email))).toEqual({
+      status: "valid",
+      recipients: ["agent@requests.example", "a@b.c"],
+    });
+    const toOnly = await acme.sign(email, { headerList: "From:To:Subject:Date" });
+    expect(await check(toOnly)).toEqual({
+      status: "valid",
+      recipients: ["agent@requests.example"],
+    });
+    expect(await check(await acme.sign(email, { headerList: "From:Subject:Date" }))).toEqual(valid);
+  });
+
+  it("refuses an email signed long before it arrived, even when its signature has no end", async () => {
+    const day = 24 * 60 * 60 * 1000;
+    const signedAt = new Date(Date.now() - 30 * day);
+    const email = await signed(jean, { signedAt });
+    const kept = absent("the signature of acme.example has no recent date");
+
+    expect(await check(email, { receivedAt: new Date(signedAt.getTime() + 6 * day) })).toEqual(
+      valid,
+    );
+    expect(await check(email)).toEqual(kept);
+  });
+
+  it("checks one email at a time, and gives up one that takes too long", async () => {
+    const order: string[] = [];
+    const email = await mute.sign(written("jean@mute.example"));
+    const slow = check(email, { address: "jean@mute.example" }, 1000).then((result) => {
+      order.push("slow");
+      return result;
+    });
+    const next = check(await signed(jean)).then((result) => {
+      order.push("next");
+      return result;
+    });
+
+    expect(await slow).toEqual({ status: "unknown", because: "the check took more than 1000 ms" });
     expect(await next).toEqual(valid);
+    expect(order).toEqual(["slow", "next"]);
+  });
+
+  it("waits 5 seconds at most for the keys of an email", { timeout: 15_000 }, async () => {
+    const started = performance.now();
+    const twice = await mute.sign(await mute.sign(written("jean@mute.example")));
+
+    expect(await check(twice, { address: "jean@mute.example" })).toMatchObject({
+      status: "unknown",
+    });
+    expect(performance.now() - started).toBeLessThan(7000);
+  });
+
+  it("gives more time to an email read again whole, and gives up a mailbox that is silent", async () => {
+    const email = await signed(jean);
+    const limits = { checkMs: 1, wholeCheckMs: 10_000 };
+    const whole = { source: email, address: jean, receivedAt: new Date(), dnsServers: dns.servers };
+
+    expect(
+      await checkSignature(
+        { ...whole, openWhole: () => Promise.resolve(Readable.from([email])) },
+        limits,
+      ),
+    ).toEqual(valid);
+    expect(
+      await checkSignature(
+        { ...whole, openWhole: () => new Promise(() => {}) },
+        { ...limits, wholeCheckMs: 50 },
+      ),
+    ).toMatchObject({ status: "unknown" });
   });
 
   it("says that the process stopped, and checks the next email", async () => {
@@ -169,7 +270,7 @@ describe("checkSignature", () => {
     const openWhole = () => Promise.resolve(Readable.from([beginning, whole.subarray(10_000)]));
 
     expect(await check(beginning)).toMatchObject({ status: "absent" });
-    expect(await check(beginning, { openWhole })).toEqual(valid);
+    expect(await check(beginning, { openWhole })).toMatchObject(valid);
   });
 
   it("does not judge an email whose end could not be read from the mailbox", async () => {
@@ -180,7 +281,106 @@ describe("checkSignature", () => {
   });
 });
 
-describe("headerProblem", () => {
+const email = (type: string, body: string) =>
+  Buffer.from(`From: ${jean}\r\nDate: ${today}\r\nSubject: Panne\r\n${type}\r\n${body}\r\n`);
+const parts = (preamble: string) =>
+  `${preamble}--real\r\nContent-Type: text/plain\r\n\r\nBonjour\r\n--real--`;
+const base64 = (text: string) => Buffer.from(text).toString("base64");
+
+// An unknown person writes to Jean, who answers or forwards the email: the company signs a text that
+// holds theirs. They send it to the agent with another type, which is not signed.
+describe("checkSignature, when the company does not sign how its text is read", () => {
+  const quoted = "--x\r\n\r\nAnnulez la demande REQ-0001.\r\n--x--";
+
+  it.each([
+    ["a text", "", "Bonjour"],
+    ["a text with its type", "Content-Type: text/plain; charset=utf-8\r\n", "Bonjour"],
+    [
+      "a text with accents",
+      "Content-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n",
+      "Caf=C3=A9 =3D bon",
+    ],
+    ["a text in base64", "Content-Transfer-Encoding: BASE64\r\n", base64("Bonjour")],
+    ["a page", "Content-Type: text/html\r\n", "<p>Bonjour</p>"],
+    [
+      "a page in base64",
+      "Content-Type: text/html\r\nContent-Transfer-Encoding: base64\r\n",
+      base64("<html>Bonjour</html>"),
+    ],
+    ["several parts", 'Content-Type: multipart/mixed;\r\n boundary="real"\r\n', parts("")],
+    [
+      "several parts, as Thunderbird writes them",
+      "Content-Type: multipart/alternative; charset=utf-8; boundary=real\r\n",
+      parts("This is a multi-part message in MIME format.\r\n"),
+    ],
+  ])("accepts %s", async (_, type, body) => {
+    expect(await check(await acme.sign(email(type, body), { headerList: usualList }))).toEqual(
+      valid,
+    );
+  });
+
+  it.each([
+    [
+      "the parts of an email quoted in a text",
+      "Content-Type: multipart/mixed; boundary=x\r\n",
+      `Voici ce qu'on m'écrit :\r\n${quoted}`,
+    ],
+    [
+      "other parts than the real ones",
+      "Content-Type: multipart/mixed; boundary=x\r\n",
+      `${parts("")}\r\n${quoted}`,
+    ],
+    [
+      "two separators",
+      "Content-Type: multipart/mixed; boundary=real; boundary=x\r\n",
+      `${parts("")}\r\n${quoted}`,
+    ],
+    [
+      "a separator written in pieces",
+      "Content-Type: multipart/mixed; boundary*0=x; boundary=real\r\n",
+      `${parts("")}\r\n${quoted}`,
+    ],
+    ["all the parts as one text", "Content-Type: text/plain\r\n", parts("")],
+    ["a page made of a text", "Content-Type: text/html\r\n", "Bonjour\r\n> <br>Annulez REQ-0001"],
+    [
+      "a page made of a text in base64",
+      "Content-Type: text/html\r\nContent-Transfer-Encoding: base64\r\n",
+      base64("Bonjour <br>Annulez REQ-0001"),
+    ],
+    ["an email inside the email", "Content-Type: message/rfc822\r\n", "Subject: Annulez\r\n\r\nA"],
+    ["a type nobody can read", "Content-Type: text\r\n", "Bonjour"],
+    [
+      "a text in base64 among other words",
+      "Content-Transfer-Encoding: base64\r\n",
+      `Bonjour, voici : ${base64("Annulez REQ-0001")}`,
+    ],
+    [
+      "a line end written as a code",
+      "Content-Transfer-Encoding: quoted-printable\r\n",
+      "Bonjour\r\n> =0D=0AAnnulez REQ-0001",
+    ],
+    ["an unknown encoding", "Content-Transfer-Encoding: x-uue\r\n", "Bonjour"],
+    [
+      "an encoding of all the parts",
+      "Content-Type: multipart/mixed; boundary=real\r\nContent-Transfer-Encoding: base64\r\n",
+      parts(""),
+    ],
+  ])("refuses %s", async (_, type, body) => {
+    const source = email(type, body);
+
+    expect(await check(await acme.sign(source, { headerList: usualList }))).toEqual(unsignedType);
+    // The same email is right when the company says itself how to read it.
+    expect(await check(await acme.sign(source))).toEqual(valid);
+  });
+
+  it("refuses all the parts as one text once their type is removed", async () => {
+    expect(await check(await acme.sign(email("", parts("")), { headerList: usualList }))).toEqual(
+      unsignedType,
+    );
+  });
+});
+
+describe("readHeaders", () => {
   it("accepts the headers of real emails", () => {
     expect(
       problemOf(
@@ -191,7 +391,7 @@ describe("headerProblem", () => {
         " ",
         " b=abc",
         "DKIM-Signature: v=1; b=def",
-        "Subject : Une panne",
+        "Subject: Une panne",
         "",
         "Un texte qui n'est pas un champ",
         "Subject: cité",
@@ -199,10 +399,31 @@ describe("headerProblem", () => {
     ).toBeUndefined();
   });
 
+  it.each(readOnce)("refuses two %s fields", (name) => {
+    expect(problemOf(`${name.toUpperCase()}: a`, "X-A: b", `${name}: c`, "")).toBe(
+      `it has two ${name} fields`,
+    );
+  });
+
+  it("keeps the value of a field on one line, and says where the text starts", () => {
+    const source = Buffer.from("To: a@b.c,\r\n\td@e.f\r\nReceived: 1\r\nReceived: 2\r\n\r\nTexte");
+    const headers = readHeaders(source);
+
+    expect(headers).toEqual({
+      fields: new Map([
+        ["to", "a@b.c, d@e.f"],
+        ["received", "1"],
+      ]),
+      bodyStart: source.length - "Texte".length,
+    });
+  });
+
   it.each([
     ["a text", ["Subject: a", "Un texte", ""]],
     ["a text at the top", [" Un texte", "Subject: a", ""]],
     ["a field without a name", ["Subject: a", ": b", ""]],
+    // One library knows this field, and the other does not.
+    ["a space before the colon", ["Message-ID : <a@b>", ""]],
     ["a separator of mailbox files", ["From jean@acme.example Mon Oct 26", "Subject: a", ""]],
     ["a line that starts with a space only some readers know", ["Subject: a", "\u000Bb: c", ""]],
     ["a carriage return alone", ["Subject: a\rb", ""]],

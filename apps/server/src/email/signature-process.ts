@@ -1,18 +1,26 @@
 import { Resolver } from "node:dns/promises";
+import { setTimeout as wait } from "node:timers/promises";
 
 import { dkimVerify } from "mailauth/lib/dkim/verify";
+import { addressParser } from "postal-mime";
 import { z } from "zod";
 
 import { usualAddress, usualDomain } from "./address.ts";
-import { headerProblem } from "./header-block.ts";
+import { type HeaderBlock, readHeaders } from "./header-block.ts";
 import type { Signature } from "./signature.ts";
+import { isReadAsSigned } from "./unsigned-type.ts";
 
 // Runs in a process of its own, started by checkSignature for one email.
 
 // Signatures checked at most: a real email has one or two, and each one costs a DNS question.
 const maxSignatures = 5;
-const dnsTimeoutMs = 3000;
+const dnsTimeoutMs = 2000;
 const dnsTries = 2;
+// For all the keys of an email: the next emails wait meanwhile, and anyone can sign with a domain
+// whose DNS server never answers.
+const dnsTotalMs = 5000;
+// An email that took longer to arrive was most likely kept, and sent again by someone else.
+const maxAgeMs = 7 * 24 * 60 * 60 * 1000;
 
 const checkSchema = z.object({
   source: z.instanceof(Uint8Array),
@@ -23,6 +31,8 @@ const checkSchema = z.object({
   dnsServers: z.array(z.string()).optional(),
 });
 
+type DkimResult = Awaited<ReturnType<typeof dkimVerify>>["results"][number];
+
 const absent = (because: string): Signature => ({ status: "absent", because });
 
 // The domain of the address, or a parent of it, which is the same organization. A domain below it
@@ -32,31 +42,80 @@ function speaksFor(signingDomain: string | undefined, domain: string): boolean {
   return signer !== "" && (signer === domain || domain.endsWith(`.${signer}`));
 }
 
-// Asks for the public keys of the domain of the sender only. The others would not verify them, and
-// anyone can sign with a domain whose DNS server never answers.
+const dnsError = (code: string) => Object.assign(new Error(code), { code });
+
+// Asks for the public keys of the domain of the sender only: the others would not verify them.
 function keysFor(domain: string, dnsServers: string[] | undefined) {
   const dns = new Resolver({ timeout: dnsTimeoutMs, tries: dnsTries });
   if (dnsServers !== undefined) {
     dns.setServers(dnsServers);
   }
+  const outOfTime = wait(dnsTotalMs, undefined, { ref: false }).then(() => {
+    throw dnsError("ETIMEOUT");
+  });
+  // Without a question at that moment, nobody waits for it.
+  outOfTime.catch(() => {});
   return async (name: string) => {
     const signingDomain = name.slice(name.indexOf("._domainkey.") + "._domainkey.".length);
     if (!speaksFor(signingDomain, domain)) {
-      throw Object.assign(new Error("Not the domain of the sender"), { code: "ENOTFOUND" });
+      throw dnsError("ENOTFOUND");
     }
-    return dns.resolveTxt(name);
+    return Promise.race([dns.resolveTxt(name), outOfTime]);
   };
 }
 
+const signedFields = ({ signingHeaders }: DkimResult) =>
+  new Set(signingHeaders?.keys.toLowerCase().split(/\s*:\s*/));
+
+// When the email was signed, or written when the signature does not say it.
+function signingTime(signature: DkimResult, fields: HeaderBlock["fields"]): number {
+  const written = signedFields(signature).has("date") ? fields.get("date") : undefined;
+  return Date.parse(signature.signTime ?? written ?? "");
+}
+
+// The people the company signed that the email is for, or undefined when it did not sign it.
+function signedRecipients(fields: HeaderBlock["fields"], signed: Set<string>) {
+  const lists = ["to", "cc"].filter((name) => signed.has(name)).map((name) => fields.get(name));
+  return lists.length === 0
+    ? undefined
+    : lists
+        .flatMap((list) => addressParser(list ?? "", { flatten: true }))
+        .map(({ address }) => usualAddress(address ?? ""))
+        .filter((address) => address !== "");
+}
+
+// Why a right signature does not prove what the agent reads. Whatever it does not cover, someone
+// who holds the email could have written.
+function weaknessOf(
+  signature: DkimResult,
+  headers: HeaderBlock,
+  source: Buffer,
+  receivedAt: Date,
+): string | undefined {
+  const signed = signedFields(signature);
+  if (signature.canonBodyLength !== signature.canonBodyLengthTotal) {
+    return "covers only the beginning of its text";
+  }
+  if (headers.fields.has("subject") && !signed.has("subject")) {
+    return "does not cover its subject";
+  }
+  if (!isReadAsSigned(source, headers, signed)) {
+    return "does not cover its type, which does not agree with its text";
+  }
+  // Not a number without a date that can be read.
+  const age = receivedAt.getTime() - signingTime(signature, headers.fields);
+  return age <= maxAgeMs ? undefined : "has no recent date";
+}
+
 async function read(data: unknown): Promise<Signature> {
-  const { source, isWhole, address, receivedAt, dnsServers } = checkSchema.parse(data);
-  const problem = headerProblem(source);
-  if (problem !== undefined) {
-    return absent(problem);
+  const { source: bytes, isWhole, address, receivedAt, dnsServers } = checkSchema.parse(data);
+  const source = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const headers = readHeaders(source);
+  if ("problem" in headers) {
+    return absent(headers.problem);
   }
   const domain = address.slice(address.lastIndexOf("@") + 1);
-  const whole = Buffer.from(source.buffer, source.byteOffset, source.byteLength);
-  const email = await dkimVerify(isWhole ? whole : process.stdin, {
+  const email = await dkimVerify(isWhole ? source : process.stdin, {
     resolver: keysFor(domain, dnsServers),
     strict: true,
     curTime: receivedAt,
@@ -77,30 +136,30 @@ async function read(data: unknown): Promise<Signature> {
   if (own.length === 0) {
     return absent(`${domain} did not sign it`);
   }
-  const passed = own.filter(({ status }) => status.result === "pass");
-  if (passed.length === 0) {
-    const reasons = own.map(({ status }) => `${status.result} ${status.comment || ""}`.trim());
-    const isTemporary = own.some(({ status }) => status.result === "temperror");
-    return {
-      status: isTemporary ? "unknown" : "absent",
-      because: `the signature of ${domain} gave: ${reasons.join(", ")}`,
-    };
+  // A domain that only tries its signature asks not to rely on it (RFC 6376, 3.6.1).
+  const passed = own.filter(({ status }) => status.result === "pass" && status.testing !== true);
+  const weaknesses = passed.map((signature) => ({
+    signature,
+    weakness: weaknessOf(signature, headers, source, receivedAt),
+  }));
+  const strong = weaknesses.find(({ weakness }) => weakness === undefined);
+  if (strong !== undefined) {
+    const recipients = signedRecipients(headers.fields, signedFields(strong.signature));
+    return { status: "valid", recipients };
   }
-  // A signature names what it covers: without the subject, or with only the beginning of the text,
-  // anyone could write the rest.
-  const hasSubject = email.headers?.parsed.some(({ key }) => key === "subject") !== false;
-  const coversAll = passed.some(
-    ({ signingHeaders, canonBodyLength, canonBodyLengthTotal }) =>
-      canonBodyLength === canonBodyLengthTotal &&
-      (!hasSubject ||
-        signingHeaders?.keys
-          .toLowerCase()
-          .split(/\s*:\s*/)
-          .includes("subject")),
-  );
-  return coversAll
-    ? { status: "valid" }
-    : absent(`the signature of ${domain} covers only a part of it`);
+  const isTemporary = own.some(({ status }) => status.result === "temperror");
+  const reasons = [
+    ...weaknesses.map(({ weakness }) => weakness),
+    ...own
+      .filter((signature) => !passed.includes(signature))
+      .map(({ status }) =>
+        `gave ${status.testing ? "a test" : status.result} ${status.comment || ""}`.trim(),
+      ),
+  ];
+  return {
+    status: isTemporary ? "unknown" : "absent",
+    because: `the signature of ${domain} ${reasons.join(", ")}`,
+  };
 }
 
 process.once("message", async (data) => {

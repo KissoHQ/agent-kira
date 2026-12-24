@@ -259,6 +259,7 @@ export function createRequest(
 export function fileUnhandledMessage(
   db: Database,
   turn: ClassifiedTurn,
+  reason: "UNHANDLED" | "UNREADABLE" = "UNHANDLED",
 ): Promise<RequestView | undefined> {
   return db.transaction(async (tx) => {
     const message = await lockTurnMessage(tx, turn);
@@ -266,7 +267,7 @@ export function fileUnhandledMessage(
       return undefined;
     }
     const project = turn.project.status === "identified" ? turn.project.projectId : null;
-    const requestId = await insertRequest(tx, turn, message, project, "NEW", ["UNHANDLED"]);
+    const requestId = await insertRequest(tx, turn, message, project, "NEW", [reason]);
     return loadView(tx, requestId);
   });
 }

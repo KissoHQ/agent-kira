@@ -5,8 +5,10 @@ import { type Readable, pipeline } from "node:stream";
 export interface ReaderListener<Step> {
   // What the program sends, in its order.
   onStep: (step: Step) => void;
-  // The program could not start, or is gone. Everything it sent was given to onStep before.
+  // The program is gone. Everything it sent was given to onStep before.
   onStopped: (error: Error) => void;
+  // The program could not start: the cause is this server, and not what there is to read.
+  onNotStarted: (error: Error) => void;
 }
 
 // The beginning of what a program writes when it stops is enough to know why.
@@ -28,7 +30,7 @@ export function startReader<Step>(
   program: URL,
   data: object,
   memoryMb: number,
-  { onStep, onStopped }: ReaderListener<Step>,
+  { onStep, onStopped, onNotStarted }: ReaderListener<Step>,
   input?: Readable,
 ): () => Promise<void> {
   const reader = fork(program, {
@@ -43,7 +45,7 @@ export function startReader<Step>(
     written = (written + text).slice(0, maxErrorLength);
   });
   reader.on("message", onStep);
-  reader.on("error", onStopped);
+  reader.on("error", onNotStarted);
   // Comes after "exit", once everything the process sent and wrote was read.
   reader.on("close", (code, signal) => {
     onStopped(new Error(`The process stopped (${signal ?? code}${causeIn(written)})`));

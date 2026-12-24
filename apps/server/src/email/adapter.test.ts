@@ -1,3 +1,5 @@
+import { ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { Readable } from "node:stream";
 
 import {
@@ -7,6 +9,7 @@ import {
   fileUnhandledMessage,
   type Database,
   listPendingReplies,
+  listReviewQueue,
   listUnhandledMessages,
   markHandled,
   messages,
@@ -40,6 +43,8 @@ const getDatabase = useTestDatabase();
 const getAppDatabase = useServerTestDatabase();
 
 const address = "agent@requests.example";
+// When the receiving server got the emails of the tests, to the second as in IMAP.
+const arrival = new Date(Math.floor(Date.now() / 1000) * 1000);
 
 // A database nobody listens on, to make storing fail.
 const unreachableDatabase = connectDatabase("postgresql://nobody:none@127.0.0.1:1/none");
@@ -125,7 +130,7 @@ async function fakeMail(
     more: Partial<ReceivedEmail> = {},
   ) {
     uid += more.uid === undefined ? 1 : 0;
-    const mail = { uid, source, receivedAt: new Date(), isCut, ...more };
+    const mail = { uid, source, receivedAt: arrival, isCut, ...more };
     await deliver?.(mail);
     return mail.uid;
   }
@@ -149,6 +154,8 @@ async function fakeMail(
 }
 
 const answered = (reply: string | null) => () => Promise.resolve({ reply, filedBySystem: false });
+
+const requestsOfTeam = () => listReviewQueue(getAppDatabase());
 
 describe("startEmailAdapter", () => {
   it("stores an email, handles it, and answers in its thread", async () => {
@@ -761,23 +768,124 @@ describe("startEmailAdapter", () => {
     expect(mail.seen).toHaveLength(0);
   });
 
-  it("leaves unread an email the database refuses, so the next ones are not stopped by it", async () => {
-    const mail = await fakeMail(answered("ok"));
-    // PostgreSQL stores no text with a null character.
-    const refused = Buffer.from(
-      "From: alice.martin@acme.example\r\nMessage-ID: <nul@acme.example>\r\nSubject: =?utf-8?Q?a=00b?=\r\n\r\nBonjour",
+  it("gives to the team an email it cannot read, and does not read it again", async () => {
+    const mail = await fakeMail(answered("not used"));
+    // Two senders: nobody can tell which one is real.
+    const source = Buffer.from(
+      "From: eve@evil.example\r\nFrom: Alice <alice.martin@acme.example>\r\nSubject: =?utf-8?Q?Panier_cass=C3=A9?=\r\nDate: jeudi\r\n\r\nBonjour",
     );
+
+    const uid = await mail.deliverSource(source);
+    await mail.idle();
+
+    expect(mail.seen).toEqual([uid]);
+    // Neither the agent nor an answer: its sender is not known.
+    expect(mail.handled).toEqual([]);
+    expect(mail.sent).toEqual([]);
+    const queue = await requestsOfTeam();
+    expect(queue.items).toMatchObject([
+      {
+        request: { title: "E-mail illisible : Panier cassé", type: "OTHER" },
+        reasons: expect.arrayContaining(["UNREADABLE", "UNVERIFIED_SENDER"]),
+      },
+    ]);
+    const [stored] = await getDatabase().select().from(messages);
+    expect(stored?.bodyText).toContain("Expéditeur indiqué, non vérifié : eve@evil.example");
+    expect(stored?.raw).toMatchObject({ source: source.toString("base64") });
+  });
+
+  it("gives an unreadable email to the team once, even when it is interrupted", async () => {
+    const source = Buffer.from("Subject: Sans expéditeur\r\n\r\nBonjour");
+    let isDown = true;
+    // The database goes away once the email is stored, so the work on it waits for the restart.
+    const stopped = await fakeMail(
+      answered("not used"),
+      failingWhen(getAppDatabase(), "update", () => isDown),
+    );
+    await stopped.deliverSource(source);
+    const restarted = await fakeMail(answered("not used"));
+    await restarted.idle();
+    isDown = false;
+    await stopped.idle();
+    await restarted.deliverSource(source);
+    await restarted.idle();
+
+    expect((await requestsOfTeam()).total).toBe(1);
+    expect(await listUnhandledMessages(getAppDatabase(), "EMAIL")).toEqual([]);
+  });
+
+  it("gives to the team an email the database refuses, so the next ones are not stopped by it", async () => {
+    let refusals = 0;
+    // The first writes are refused while the database answers everything else.
+    const db = failingWhen(
+      getAppDatabase(),
+      "transaction",
+      () => (refusals += 1) <= maxStoreAttempts,
+    );
+    const mail = await fakeMail(answered("ok"), db);
+    const refused = await rawEmail({ messageId: "<refused@acme.example>", subject: "Panier" });
     const give = () => mail.deliverSource(refused, false, { uid: 7 });
 
     for (let attempt = 1; attempt < maxStoreAttempts; attempt += 1) {
       // oxlint-disable-next-line no-await-in-loop
-      await expect(give()).rejects.toThrow("Failed query");
+      await expect(give()).rejects.toThrow("Connection terminated");
     }
+    expect(mail.seen).toEqual([]);
     await give();
     await mail.receive({ messageId: "<next@acme.example>" });
 
-    expect(mail.seen).toHaveLength(1);
-    expect(mail.seen).not.toContain(7);
+    expect(mail.seen).toHaveLength(2);
     expect(mail.handled).toHaveLength(1);
+    expect((await requestsOfTeam()).items).toMatchObject([
+      { request: { title: "E-mail illisible : Panier" } },
+    ]);
+  });
+
+  it("reads again later an email that no process could read, such as with too many files open", async () => {
+    const mail = await fakeMail(answered("ok"));
+    const spawn: unknown = Reflect.get(ChildProcess.prototype, "spawn");
+    Reflect.set(ChildProcess.prototype, "spawn", function fail(this: ChildProcess) {
+      process.nextTick(() => this.emit("error", new Error("spawn EMFILE")));
+    });
+    try {
+      await expect(mail.receive({})).rejects.toThrow("spawn EMFILE");
+    } finally {
+      Reflect.set(ChildProcess.prototype, "spawn", spawn);
+    }
+
+    expect(mail.seen).toEqual([]);
+    expect(await getDatabase().select().from(messages)).toEqual([]);
+  });
+
+  it("dates an email without a real date from its arrival in the mailbox", async () => {
+    const mail = await fakeMail(answered("ok"));
+
+    await mail.deliverSource(
+      Buffer.from("From: alice.martin@acme.example\r\nDate: 32 Foo 2026\r\n\r\nBonjour"),
+    );
+    await mail.idle();
+
+    const [stored] = await getDatabase().select().from(messages).orderBy(messages.receivedAt);
+    expect(stored?.sentAt).toEqual(arrival);
+  });
+
+  it("handles an email with a null character and identifiers of several kilobytes", async () => {
+    const mail = await fakeMail(answered("ok"));
+    // More than PostgreSQL can index, and not compressible.
+    const long = `<${randomBytes(6000).toString("hex")}@acme.example>`;
+
+    await mail.deliverSource(
+      Buffer.from(
+        `From: alice.martin@acme.example\r\nMessage-ID: ${long}\r\nReferences: ${long}\r\nSubject: =?utf-8?Q?a=00b?=\r\n\r\nBonjour`,
+      ),
+    );
+    await mail.idle();
+
+    expect(mail.handled).toHaveLength(1);
+    const [stored] = await getDatabase().select().from(messages).orderBy(messages.receivedAt);
+    expect(stored).toMatchObject({
+      subject: "a\u{FFFD}b",
+      externalId: expect.stringMatching(/^<[0-9a-f]{64}@long-message-id>$/),
+    });
   });
 });

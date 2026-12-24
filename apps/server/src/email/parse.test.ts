@@ -3,7 +3,7 @@ import { ChildProcess } from "node:child_process";
 import { describe, expect, it } from "vitest";
 
 import { rawEmail } from "../../test/emails.ts";
-import { defaultReadingLimits, parseEmail } from "./parse.ts";
+import { defaultReadingLimits, parseEmail, UnreadableEmailError } from "./parse.ts";
 
 // An email of the largest size read, made of short lines: it takes seconds to read.
 const slowEmail = new TextEncoder().encode(
@@ -278,7 +278,9 @@ describe("parseEmail", () => {
       process.nextTick(() => this.emit("error", new Error("spawn EMFILE")));
     });
     try {
-      await expect(parseEmail(new Uint8Array(1))).rejects.toThrow("spawn EMFILE");
+      const reading = parseEmail(new Uint8Array(1));
+      await expect(reading).rejects.toThrow("spawn EMFILE");
+      await expect(reading).rejects.not.toBeInstanceOf(UnreadableEmailError);
     } finally {
       Reflect.set(ChildProcess.prototype, "spawn", spawn);
     }
@@ -433,6 +435,29 @@ describe("parseEmail", () => {
 
     expect(first.messageId).toBe(again.messageId);
     expect(first.messageId).toMatch(/@no-message-id>$/);
+  });
+
+  it.each([
+    ["Tue, 28 Oct 2026 10:00:00 +0100", new Date("2026-10-28T09:00:00Z")],
+    ["32 Foo 2026", undefined],
+    ["", undefined],
+    // The clock of a machine that lost its date: no email is that old.
+    ["Fri, 01 Jan 1904 00:00:00 +0000", undefined],
+  ])("reads the date %j only when it exists", async (date, expected) => {
+    const source = new TextEncoder().encode(
+      `From: alice.martin@acme.example\r\nDate: ${date}\r\n\r\nBonjour`,
+    );
+
+    expect((await parseEmail(source)).sentAt).toEqual(expected);
+  });
+
+  it("tells an email that can never be read from a server that cannot read it now", async () => {
+    const noSender = new TextEncoder().encode("Subject: Test\r\n\r\nBonjour");
+
+    await expect(parseEmail(noSender)).rejects.toBeInstanceOf(UnreadableEmailError);
+    await expect(parseEmail(slowEmail, { readMs: 200 })).rejects.toBeInstanceOf(
+      UnreadableEmailError,
+    );
   });
 
   it("refuses an email without a sender", async () => {

@@ -69,7 +69,7 @@ async function checkApart(
           return;
         }
         const data = { ...check, isWhole: whole === undefined };
-        const listener = { onStep: resolve, onStopped: reject };
+        const listener = { onStep: resolve, onStopped: reject, onNotStarted: reject };
         stopReader = startReader(program, data, memoryMb, listener, whole);
       };
       start().catch(reject);

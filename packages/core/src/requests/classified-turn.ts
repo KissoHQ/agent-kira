@@ -140,6 +140,8 @@ export type ReviewReason =
   | "POSSIBLE_DUPLICATE"
   // The agent ended without filing the message, so the system filed it.
   | "UNHANDLED"
+  // The message could not be read, so a person opens it where it arrived.
+  | "UNREADABLE"
   // The agent passed a question or a wish of the sender that it cannot answer to the team.
   | "QUESTION_FOR_TEAM";
 

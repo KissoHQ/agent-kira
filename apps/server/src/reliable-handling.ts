@@ -61,6 +61,15 @@ export async function handleReliably(
   return { kind: "handled", reply: marked ? reply : null, failure };
 }
 
+// Files for a person a message that could not be read. Its text only says where to find it, so the
+// agent has nothing to do with it, and its sender, who is not known, gets no answer.
+export async function fileUnreadable(db: Database, input: TurnInput): Promise<HandlingOutcome> {
+  const turn = await unclassifiedTurn(db, await prepareTurn(db, input));
+  await fileUnhandledMessage(db, turn, "UNREADABLE");
+  await markHandled(db, input.messageId);
+  return { kind: "handled", reply: null };
+}
+
 export interface DeliveryLogger {
   error(message: string, error: unknown): void;
 }

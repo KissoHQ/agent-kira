@@ -111,6 +111,25 @@ function newPart(fullText: string): string {
   return visible === "" ? text.trim() : visible;
 }
 
+// The longest identifier kept as it is: a line of an email holds 998 characters (RFC 5322, 2.1.1).
+// Beyond, PostgreSQL could not index it.
+const maxIdLength = 998;
+
+const hashOf = (data: string | Uint8Array) => createHash("sha256").update(data).digest("hex");
+
+// The identifier of an email or of its thread, always the same for the same email.
+function usualId(id: string): string {
+  return id.length <= maxIdLength ? id : `<${hashOf(id)}@long-message-id>`;
+}
+
+// The date an email gives. Undefined when there is no such day, or no such year in a real email: the
+// time our server got it is used then.
+function dateIn(value: string | undefined): Date | undefined {
+  const date = new Date(value ?? "");
+  const year = date.getUTCFullYear();
+  return year >= 1970 && year <= 9999 ? date : undefined;
+}
+
 async function readEmail(source: Uint8Array): Promise<ParsedEmail> {
   const email = await PostalMime.parse(asSigned(source), {
     maxNestingDepth: maxPartLevels,
@@ -137,15 +156,14 @@ async function readEmail(source: Uint8Array): Promise<ParsedEmail> {
   return {
     // A message without Message-ID still needs a stable identity, so a repeated delivery is
     // recognized: its content gives one.
-    messageId:
-      email.messageId ?? `<${createHash("sha256").update(source).digest("hex")}@no-message-id>`,
-    inReplyTo: messageIds(email.inReplyTo)[0] ?? null,
-    references: messageIds(email.references),
+    messageId: usualId(email.messageId ?? `<${hashOf(source)}@no-message-id>`),
+    inReplyTo: messageIds(email.inReplyTo).map((id) => usualId(id))[0] ?? null,
+    references: messageIds(email.references).map((id) => usualId(id)),
     from,
     recipients,
     // A signature does not cover the number of its blanks either.
     subject: email.subject?.replaceAll(/\s+/g, " ") ?? null,
-    sentAt: email.date === undefined ? new Date() : new Date(email.date),
+    sentAt: dateIn(email.date),
     text: fullText.trim(),
     headers: email.headers.map(({ key, value }) => ({ key, value })),
     attachments: email.attachments.map((attachment) => ({

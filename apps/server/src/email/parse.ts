@@ -15,7 +15,8 @@ export interface ParsedEmail {
   // Every recipient, in To then Cc, lowercased.
   recipients: string[];
   subject: string | null;
-  sentAt: Date;
+  // By the clock of the sender. Undefined when the email gives no date that exists.
+  sentAt: Date | undefined;
   // The new part of the message, without the quoted history and the signature.
   text: string;
   // Why the quoted history is still in the text, when it could not be found.
@@ -33,6 +34,12 @@ export function messageIds(value: string | undefined): string[] {
 // What the reading process hands over: the email with its whole text, then only what the sender just
 // wrote, without the quoted history; or why the email cannot be read.
 export type ReadingStep = { email: ParsedEmail } | { newText: string } | { refusedBecause: string };
+
+// The email itself is the cause: reading it again would end the same way. Any other error comes from
+// this server, and the email can be read later.
+export class UnreadableEmailError extends Error {
+  override name = "UnreadableEmailError";
+}
 
 export interface ReadingLimits {
   // The longest time to read an email.
@@ -73,13 +80,13 @@ async function readApart(
   try {
     return await new Promise<ParsedEmail>((resolve, reject) => {
       timer = setTimeout(() => {
-        reject(new Error(`The email could not be read within ${limits.readMs} ms`));
+        reject(new UnreadableEmailError(`The email could not be read within ${limits.readMs} ms`));
       }, limits.readMs);
       let email: ParsedEmail | undefined;
       // A process that stops while it looks for the quoted history has already given the email.
       const onStopped = (error: Error) => {
         if (email === undefined) {
-          reject(error);
+          reject(new UnreadableEmailError(error.message));
         } else {
           resolve({ ...email, historyKeptBecause: `the search failed: ${error.message}` });
         }
@@ -102,7 +109,11 @@ async function readApart(
           resolve({ ...read, historyKeptBecause: `not found within ${limits.quoteMs} ms` });
         }, limits.quoteMs);
       };
-      stopReader = startReader(program, { source }, limits.memoryMb, { onStep, onStopped });
+      stopReader = startReader(program, { source }, limits.memoryMb, {
+        onStep,
+        onStopped,
+        onNotStarted: reject,
+      });
     });
   } finally {
     clearTimeout(timer);

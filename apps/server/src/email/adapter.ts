@@ -22,8 +22,9 @@ import { z } from "zod";
 import type { HandledMessage } from "../agent/handle-message.ts";
 import { createInbox, type Identity, type RetryDelays } from "../inbox.ts";
 import { isPermanentSmtpError } from "./errors.ts";
-import { messageIds, type ParsedEmail, parseEmail } from "./parse.ts";
+import { messageIds, type ParsedEmail, parseEmail, UnreadableEmailError } from "./parse.ts";
 import { checkSender, isAutomatic, type SenderCheck, type TrustSettings } from "./policy.ts";
+import { standInFor } from "./unreadable.ts";
 
 export interface ReceivedEmail {
   uid: number;
@@ -89,6 +90,7 @@ const storedFields = z.object({
   recipients: z.array(z.string()),
   receivedAt: z.iso.datetime().optional(),
   sender: z.object({ trust: z.enum(["VERIFIED", "UNVERIFIED"]), forged: z.boolean() }).optional(),
+  isUnreadable: z.boolean().default(false),
 });
 
 // An email as it was read at reception. It is not read again from its source: that takes long for a
@@ -97,6 +99,8 @@ interface StoredEmail extends HandledEmail {
   thread: string;
   receivedAt: Date;
   sender: SenderCheck | undefined;
+  // The email could not be read: what is stored only tells the team where to find it.
+  isUnreadable: boolean;
 }
 
 // Undefined when the original of the email is gone, such as after an erasure.
@@ -105,7 +109,7 @@ function storedEmail(stored: MessageToResume): StoredEmail | undefined {
   if (!fields.success) {
     return undefined;
   }
-  const { headers, recipients, sender } = fields.data;
+  const { headers, recipients, sender, isUnreadable } = fields.data;
   const receivedAt = new Date(fields.data.receivedAt ?? stored.receivedAt);
   return {
     messageId: stored.externalId,
@@ -117,6 +121,7 @@ function storedEmail(stored: MessageToResume): StoredEmail | undefined {
     thread: stored.conversationExternalId,
     receivedAt,
     sender,
+    isUnreadable,
   };
 }
 
@@ -280,6 +285,7 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
       return email === undefined || isAutomatic(email, options.address) ? undefined : email;
     },
     identify,
+    isUnreadable: (email) => email.isUnreadable,
     // An address dedicated to a project, such as one forwarded to the agent's mailbox.
     channelAddress: ({ recipients }) =>
       recipients.find((address) => address !== ownAddress) ?? ownAddress,
@@ -298,7 +304,11 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
     },
   });
 
-  async function store(mail: ReceivedEmail, email: ParsedEmail): Promise<void> {
+  async function store(
+    mail: ReceivedEmail,
+    email: ParsedEmail,
+    isUnreadable: boolean,
+  ): Promise<void> {
     if (mail.isCut) {
       logger.info(`Email ${mail.uid} is too large to be read whole: only its beginning was read`);
     }
@@ -306,11 +316,14 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
       logger.info(`Email ${mail.uid} keeps its quoted history: ${email.historyKeptBecause}`);
     }
     const thread = await threadOf(db, email);
-    const automatic = isAutomatic(email, options.address);
-    let sender = automatic ? undefined : await checkNow(email, mail);
-    // Only the beginning of an email that is cut is stored: its signature cannot be checked later.
-    if (mail.isCut && !automatic) {
-      sender ??= notVerified;
+    const automatic = !isUnreadable && isAutomatic(email, options.address);
+    // An unreadable email has no known sender.
+    let sender = isUnreadable ? notVerified : undefined;
+    // An automatic email is not handled.
+    if (!isUnreadable && !automatic) {
+      sender = await checkNow(email, mail);
+      // Only the beginning of an email that is cut is stored: its signature cannot be checked later.
+      sender ??= mail.isCut ? notVerified : undefined;
     }
     const stored = await storeInboundMessage(db, {
       channel: "EMAIL",
@@ -328,9 +341,10 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
         attachments: email.attachments,
         receivedAt: mail.receivedAt.toISOString(),
         sender,
+        isUnreadable,
       },
       isCut: mail.isCut,
-      sentAt: email.sentAt,
+      sentAt: email.sentAt ?? mail.receivedAt,
       inReplyTo: email.inReplyTo,
       attachments: email.attachments,
     });
@@ -343,34 +357,45 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
   // The failed attempts to store each email while the database answered.
   const refusals = new Map<number, number>();
 
-  // Whether the email is stored. It throws while it is worth trying again: the mailbox then gives
-  // the email again later, before the next ones.
-  async function isStored(mail: ReceivedEmail, email: ParsedEmail): Promise<boolean> {
+  // Whether the database refuses this email for good. It throws while it is worth trying again: the
+  // mailbox then gives the email again later, before the next ones.
+  async function isRefused(mail: ReceivedEmail, email: ParsedEmail): Promise<boolean> {
     try {
-      await store(mail, email);
-      refusals.delete(mail.uid);
-      return true;
+      await store(mail, email, false);
+      return false;
     } catch (error) {
       const attempts = (refusals.get(mail.uid) ?? 0) + ((await pingDatabase(db)) ? 1 : 0);
       refusals.set(mail.uid, attempts);
       if (attempts < maxStoreAttempts) {
         throw error;
       }
-      logger.error(`Email ${mail.uid} cannot be stored: it stays unread in the mailbox`, error);
-      return false;
+      logger.error(`Email ${mail.uid} cannot be stored as it is: it goes to the team`, error);
+      return true;
+    }
+  }
+
+  // Undefined when the email cannot be read, whatever the wait. Any other failure comes from this
+  // server: it is thrown, and the mailbox gives the email again later.
+  async function read(mail: ReceivedEmail): Promise<ParsedEmail | undefined> {
+    try {
+      return await parseEmail(mail.source);
+    } catch (error) {
+      if (error instanceof UnreadableEmailError) {
+        logger.error(`Email ${mail.uid} could not be read: it goes to the team`, error);
+        return undefined;
+      }
+      throw error;
     }
   }
 
   return options.mailbox
     .watch(async (mail) => {
-      const email = await parseEmail(mail.source).catch((error: unknown) => {
-        // Left unread, so a person sees it in the mailbox.
-        logger.error(`Email ${mail.uid} could not be read`, error);
-        return undefined;
-      });
-      if (email !== undefined && (await isStored(mail, email))) {
-        await options.mailbox.markSeen(mail.uid);
+      const email = await read(mail);
+      if (email === undefined || (await isRefused(mail, email))) {
+        await store(mail, standInFor(mail.source), true);
       }
+      refusals.delete(mail.uid);
+      await options.mailbox.markSeen(mail.uid);
     })
     .then(() => {
       logger.info("Email adapter listening");

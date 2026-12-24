@@ -16,6 +16,7 @@ import {
   createReplyDelivery,
   defaultRetryDelaysMs,
   type Delivery,
+  fileUnreadable,
   handleReliably,
   unrecordedRetryDelayMs,
 } from "./reliable-handling.ts";
@@ -64,6 +65,8 @@ export interface InboxOptions<Message> extends RetryDelays {
   // Who wrote the message. Undefined when it cannot be told now, such as while DNS is down: it is
   // asked again later, then the sender counts as not verified, so the team reviews their message.
   identify: (message: Message, messageId: string) => Promise<Identity | undefined>;
+  // Whether the message could not be read: it goes to the team, without the agent.
+  isUnreadable?: (message: Message) => boolean;
   // Slack channel or email address the message was sent to, to recognize a dedicated channel.
   channelAddress: (message: Message) => string | null;
   // How to send the answer kept with a handled message. Undefined when it must not be sent.
@@ -147,16 +150,14 @@ export function createInbox<Message>(options: InboxOptions<Message>) {
       if (message === undefined) {
         return leave(messageId);
       }
-      const outcome = await handleReliably(
-        db,
-        options.handle,
-        {
-          messageId,
-          trust: identity.trust,
-          channelAddress: options.channelAddress(message),
-        },
-        retryDelaysMs,
-      );
+      const input: TurnInput = {
+        messageId,
+        trust: identity.trust,
+        channelAddress: options.channelAddress(message),
+      };
+      const outcome = await (options.isUnreadable?.(message) === true
+        ? fileUnreadable(db, input)
+        : handleReliably(db, options.handle, input, retryDelaysMs));
       if (outcome.kind === "retry") {
         logger.error(`Message ${messageId} will be handled again`, outcome.error);
         return outcome.delayMs;

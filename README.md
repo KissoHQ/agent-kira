@@ -484,6 +484,7 @@ agent-kira/
 │           │   ├── parse-process.ts  That process: sender, thread, new text, attachments
 │           │   ├── address.ts      The usual form of an address, so a disguised domain is recognized
 │           │   ├── process.ts      Starts such a process, without the secrets of the server
+│           │   ├── unreadable.ts   What the team sees of an email that cannot be read
 │           │   ├── policy.ts       Verified senders and automatic emails
 │           │   ├── signature.ts    Checks the signature of the company of the sender (DKIM)
 │           │   ├── signature-process.ts  The process that checks it
@@ -525,6 +526,7 @@ agent-kira/
 │       │   ├── messages/
 │       │   │   ├── inbox.ts        Stores channel messages once, with their conversation
 │       │   │   ├── conversation.ts What a conversation said, where it started, who wrote in it
+│       │   │   ├── storable.ts     Replaces the characters PostgreSQL refuses
 │       │   │   ├── handling.ts     Which messages are handled, and the attempts
 │       │   │   └── mailbox-cursor.ts  How far the agent has read its mailbox
 │       │   ├── contacts/
@@ -606,7 +608,7 @@ All dependency versions are declared once in the `catalog` of `pnpm-workspace.ya
 - Duplicates are found among requests sharing words or spelling with the message: a rewording with no word in common, such as "CB" for "carte bancaire", is missed.
 - Email attachments are described (name, type, size) in the interface but cannot be downloaded: their content is only kept inside the stored source of the email. Files sent through the widget are stored and can be downloaded by the team.
 - A sender whose company does not sign its emails with its own domain is never verified: their requests are filed, and wait for a review of the team. A stolen mailbox is not detected: the emails sent from it are signed by the real company.
-- An email larger than 25 MB is read and stored up to that size: its text is handled, but the files at its end are missing or incomplete, as the interface tells. The original stays in the mailbox. The signature of its sender is checked at reception on the whole email, which is read again from the mailbox for that; when this fails or takes more than 60 seconds, the sender is not verified. Emails are read one at a time, apart from the rest of the server, which keeps answering. One that takes more than 20 seconds or 128 MB of memory to read, or has more than 50 parts inside each other, is given up: it stays unread in the mailbox, the log says so, and it is read again with the next emails. Forwarded emails inside each other are read up to 3 levels: the next one is listed as a file. When only its quoted history cannot be found within 2 seconds, it is handled with its whole text.
+- An email larger than 25 MB is read and stored up to that size: its text is handled, but the files at its end are missing or incomplete, as the interface tells. The original stays in the mailbox. The signature of its sender is checked at reception on the whole email, which is read again from the mailbox for that; when this fails or takes more than 60 seconds, the sender is not verified. Emails are read one at a time, apart from the rest of the server, which keeps answering. One that takes more than 20 seconds or 128 MB of memory to read, has more than 50 parts inside each other, or names no sender that can be used, is given up: the team finds it in the review queue, with what tells how to open it in the mailbox. Its sender gets no answer. Forwarded emails inside each other are read up to 3 levels: the next one is listed as a file. When only its quoted history cannot be found within 2 seconds, it is handled with its whole text.
 - The text of a message is kept up to 10,000 characters and its subject up to 500, so the model and the search always read a bounded text. A longer text ends with " […]" in the interface. The original message stays whole in the stored source, up to 25 MB for an email.
 - The widget must be reachable from the browsers of the applications. It listens on this machine only by default: a reverse proxy serves `WIDGET_PORT` over HTTPS.
 - A support question answered from a help article gets no request: if the model wrongly judges that an article answers it, the team does not see it. The articles themselves are written and kept up to date by the team.

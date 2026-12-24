@@ -1,4 +1,4 @@
-import { startReader, stopReader } from "./process.ts";
+import { startReader } from "./process.ts";
 
 export interface EmailAttachment {
   filename: string;
@@ -75,7 +75,7 @@ async function readApart(
   source: Uint8Array,
   limits: ReadingLimits,
 ): Promise<ParsedEmail> {
-  const reader = startReader(program, { source }, limits.memoryMb);
+  let stopReader: (() => Promise<void>) | undefined;
   let timer: NodeJS.Timeout | undefined;
   try {
     return await new Promise<ParsedEmail>((resolve, reject) => {
@@ -84,16 +84,16 @@ async function readApart(
       }, limits.readMs);
       let email: ParsedEmail | undefined;
       // A process that stops while it looks for the quoted history has already given the email.
-      const stopped = (error: unknown) => {
+      const onStopped = (error: Error) => {
         if (email === undefined) {
           reject(error);
         } else {
-          resolve({ ...email, historyKeptBecause: "the search failed" });
+          resolve({ ...email, historyKeptBecause: `the search failed: ${error.message}` });
         }
       };
-      reader.on("message", (step: ReadingStep) => {
+      const onStep = (step: ReadingStep) => {
         if ("refusedBecause" in step) {
-          stopped(new Error(step.refusedBecause));
+          onStopped(new Error(step.refusedBecause));
           return;
         }
         if ("newText" in step) {
@@ -108,14 +108,11 @@ async function readApart(
         timer = setTimeout(() => {
           resolve({ ...read, historyKeptBecause: `not found within ${limits.quoteMs} ms` });
         }, limits.quoteMs);
-      });
-      reader.on("error", stopped);
-      reader.on("exit", (code, signal) => {
-        stopped(new Error(`The email was not read: its process stopped (${signal ?? code})`));
-      });
+      };
+      stopReader = startReader(program, { source }, limits.memoryMb, { onStep, onStopped });
     });
   } finally {
     clearTimeout(timer);
-    await stopReader(reader);
+    await stopReader?.();
   }
 }

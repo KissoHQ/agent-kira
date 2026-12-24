@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { domainToASCII } from "node:url";
 
 import EmailReplyParser from "email-reply-parser";
 import PostalMime from "postal-mime";
@@ -51,7 +52,28 @@ function newPart(text: string): string {
 // else that could be read as an address, a comment or a second person.
 const nameThenAddress = /^[^<>,;:()"\\]*<([^\s<>,;:()"\\@]+@[^\s<>,;:()"\\@]+)>\s*$/;
 function addressIn(mailbox: { address?: string }, text: string | undefined): string {
-  return (mailbox.address || nameThenAddress.exec(text ?? "")?.[1] || "").toLowerCase();
+  return usualAddress(mailbox.address || nameThenAddress.exec(text ?? "")?.[1] || "");
+}
+
+// The longest address that can be written to (RFC 5321, 4.5.3.1.3, without its brackets).
+const maxAddressLength = 254;
+// Characters nobody sees: an address that holds one looks like another address.
+const invisible = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+const domainName = /^[a-z0-9_-]+(\.[a-z0-9_-]+)*$/;
+
+// The address in its usual form, or an empty text when nobody can be written to there. A domain has
+// several forms that lead to the same mailbox, with capitals, accents or invisible characters: only
+// one is kept, so a domain in disguise is checked, and its answers counted, like the real one.
+function usualAddress(address: string): string {
+  const at = address.lastIndexOf("@");
+  const local = address.slice(0, at).toLowerCase();
+  const written = address.slice(at + 1);
+  // domainToASCII reads what comes before these characters, as in a URL.
+  const domain = /[/?#%:\\]/.test(written) ? "" : domainToASCII(written);
+  const usual = `${local}@${domain}`;
+  const isUsable =
+    at > 0 && !invisible.test(local) && domainName.test(domain) && usual.length <= maxAddressLength;
+  return isUsable ? usual : "";
 }
 
 async function readEmail(source: Uint8Array): Promise<ParsedEmail> {
@@ -61,7 +83,8 @@ async function readEmail(source: Uint8Array): Promise<ParsedEmail> {
   });
   // Read from the header itself: the name that postal-mime gives is decoded, and could hide brackets.
   const senders = email.headers.filter(({ key }) => key === "from");
-  const from = addressIn(email.from ?? {}, senders.length === 1 ? senders[0]?.value : undefined);
+  // An email has one sender header (RFC 5322, 3.6). With two, each server could check another one.
+  const from = senders.length === 1 ? addressIn(email.from ?? {}, senders[0]?.value) : "";
   if (from === "") {
     throw new Error("The email has no sender address");
   }
@@ -96,7 +119,14 @@ async function readEmail(source: Uint8Array): Promise<ParsedEmail> {
   };
 }
 
-const post = (step: ReadingStep) => process.send?.(step);
+// Resolves once the server has the step: the work that follows keeps this process too busy to send
+// the rest of a large one.
+const post = (step: ReadingStep) =>
+  new Promise<void>((resolve) => {
+    process.send?.(step, () => {
+      resolve();
+    });
+  });
 
 process.once("message", async (data) => {
   const { source } = z.object({ source: z.instanceof(Uint8Array) }).parse(data);
@@ -104,9 +134,9 @@ process.once("message", async (data) => {
     const email = await readEmail(source);
     // Handed over before the slowest step, so an email whose quoted history cannot be found in time
     // is still read, with its whole text.
-    post({ email });
-    post({ newText: newPart(email.text) });
+    await post({ email });
+    await post({ newText: newPart(email.text) });
   } catch (error) {
-    post({ refusedBecause: error instanceof Error ? error.message : String(error) });
+    await post({ refusedBecause: error instanceof Error ? error.message : String(error) });
   }
 });

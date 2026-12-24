@@ -60,6 +60,7 @@ async function fakeMail(
   const seen: number[] = [];
   const sent: OutgoingEmail[] = [];
   const handled: TurnInput[] = [];
+  const infos: string[] = [];
   let uid = 0;
   let refused = 0;
   const adapter = await startEmailAdapter({
@@ -90,7 +91,7 @@ async function fakeMail(
     },
     address,
     trust,
-    logger: { info: () => {}, error: () => {} },
+    logger: { info: (message) => infos.push(message), error: () => {} },
     // Retries come at once, so the tests do not wait.
     retryDelaysMs: [1, 1],
     unrecordedRetryDelayMs: 1,
@@ -107,7 +108,7 @@ async function fakeMail(
     await adapter.idle();
     return delivered;
   }
-  return { receive, deliverOnly, seen, sent, handled, idle: adapter.idle };
+  return { receive, deliverOnly, seen, sent, handled, infos, idle: adapter.idle };
 }
 
 const answered = (reply: string | null) => () => Promise.resolve({ reply, filedBySystem: false });
@@ -446,7 +447,35 @@ describe("startEmailAdapter", () => {
 
     const stored = await getDatabase().select().from(messages).orderBy(messages.receivedAt);
     expect(stored.map((message) => message.isCut)).toEqual([true, false]);
+    expect(mail.infos).toEqual([
+      "Email adapter listening",
+      "Email 1 is too large to be read whole: only its beginning was read",
+    ]);
   });
+
+  it.each([
+    ["pass", "VERIFIED", ["ok"]],
+    // The address belongs to someone else: they must not get an answer.
+    ["fail", "UNVERIFIED", []],
+  ])(
+    "keeps after a restart what the mail server found about the sender: dmarc=%s",
+    async (result, trust, answers) => {
+      const first = await fakeMail(() => new Promise(() => {}));
+      await first.deliverOnly({
+        headers: {
+          "Authentication-Results": `mx.requests.example; dmarc=${result} header.from=acme.example`,
+        },
+      });
+
+      const restarted = await fakeMail(answered("ok"), undefined, receivingServer);
+      await restarted.idle();
+
+      expect(restarted.handled).toMatchObject([{ trust }]);
+      expect(restarted.sent.map((email) => email.text)).toEqual(answers);
+      // The answer goes to the conversation of the email.
+      expect(await getDatabase().select().from(conversations)).toHaveLength(1);
+    },
+  );
 
   it("sends at startup an answer that was kept but not sent before a restart", async () => {
     const stored = await storeInboundMessage(getAppDatabase(), {

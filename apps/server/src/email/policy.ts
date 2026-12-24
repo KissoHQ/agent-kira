@@ -1,3 +1,5 @@
+import { domainToASCII } from "node:url";
+
 import type { Trust } from "@request-agent/core";
 
 import type { ParsedEmail } from "./parse.ts";
@@ -52,7 +54,8 @@ export function checkSender(
   }
   const results = parseAuthenticationResults(added);
   const fromOurServer = results.authservId === settings.trustedAuthservId.toLowerCase();
-  const aligned = results.headerFrom === domainOf(email.from);
+  // The server may keep the accents of a domain, or write it as in the DNS.
+  const aligned = domainToASCII(results.headerFrom ?? "") === domainOf(email.from);
   return {
     trust: fromOurServer && results.result === "pass" && aligned ? "VERIFIED" : "UNVERIFIED",
     forged: fromOurServer && results.result === "fail" && aligned,

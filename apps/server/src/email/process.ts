@@ -1,31 +1,63 @@
-import { type ChildProcess, fork } from "node:child_process";
+import { fork } from "node:child_process";
 import { once } from "node:events";
+
+export interface ReaderListener<Step> {
+  // What the program sends, in its order.
+  onStep: (step: Step) => void;
+  // The program could not start, or is gone. Everything it sent was given to onStep before.
+  onStopped: (error: Error) => void;
+}
+
+// The end of what a program writes when it stops is enough to know why.
+const maxErrorLength = 4096;
+
+// Why the program stopped, without the message of its own errors, which could quote the email.
+function causeIn(written: string): string {
+  const cause = /^(?:FATAL ERROR: .*|\w*Error(?=:|$))/m.exec(written)?.[0];
+  return cause === undefined ? "" : `, ${cause}`;
+}
 
 // Starts a program that reads what strangers wrote, in a process of its own: a text made to be slow
 // or to fill the memory keeps or stops this process, never the server. A thread is not enough: Node.js
 // does not always stop only the thread that exceeds its memory. The process gets the data to read
-// and none of the settings of the server, which hold its secrets. It is stopped with
-// stopReader once it answered, or after a time limit.
-export function startReader(program: URL, data: object, memoryMb: number): ChildProcess {
+// and none of the settings of the server, which hold its secrets. Gives the function that stops it,
+// which waits until it is gone, so its memory is free before the next one starts.
+export function startReader<Step>(
+  program: URL,
+  data: object,
+  memoryMb: number,
+  { onStep, onStopped }: ReaderListener<Step>,
+): () => Promise<void> {
   const reader = fork(program, {
     env: {},
     execArgv: [`--max-old-space-size=${memoryMb}`],
     // Keeps the bytes of the email and the dates as they are.
     serialization: "advanced",
-    stdio: ["ignore", "ignore", "ignore", "ipc"],
+    stdio: ["ignore", "ignore", "pipe", "ipc"],
   });
-  // A process that stopped before it got the data says so with its "exit" event.
-  reader.send(data, () => {});
-  return reader;
-}
-
-// Waits until the process is gone, so its memory is free before the next one starts.
-export async function stopReader(reader: ChildProcess): Promise<void> {
-  const isRunning =
-    reader.pid !== undefined && reader.exitCode === null && reader.signalCode === null;
-  if (isRunning) {
-    const gone = once(reader, "exit");
-    reader.kill("SIGKILL");
-    await gone;
+  let written = "";
+  reader.stderr?.setEncoding("utf8").on("data", (text: string) => {
+    written = (written + text).slice(0, maxErrorLength);
+  });
+  reader.on("message", onStep);
+  reader.on("error", onStopped);
+  // Comes after "exit", once everything the process sent and wrote was read.
+  reader.on("close", (code, signal) => {
+    onStopped(new Error(`The process stopped (${signal ?? code}${causeIn(written)})`));
+  });
+  // Not connected when the process could not start, such as when the server has too many files open:
+  // the "error" event says so.
+  if (reader.connected) {
+    // A process that stopped before it got the data says so with its "close" event.
+    reader.send(data, () => {});
   }
+  return async () => {
+    const isRunning =
+      reader.pid !== undefined && reader.exitCode === null && reader.signalCode === null;
+    if (isRunning) {
+      const gone = once(reader, "exit");
+      reader.kill("SIGKILL");
+      await gone;
+    }
+  };
 }

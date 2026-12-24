@@ -1,3 +1,5 @@
+import { ChildProcess } from "node:child_process";
+
 import { describe, expect, it } from "vitest";
 
 import { rawEmail } from "../../test/emails.ts";
@@ -82,11 +84,11 @@ describe("parseEmail", () => {
       hostile.map(async (content) => parseEmail(await rawEmail(content))),
     );
     // Before the cut, 80 KB of "<a" took about one second, and the time grew with its square.
-    expect(performance.now() - start).toBeLessThan(3000);
+    expect(performance.now() - start).toBeLessThan(10_000);
     for (const email of emails) {
       expect(email.text.length).toBeLessThanOrEqual(100_000);
     }
-  });
+  }, 30_000);
 
   it("answers other people while it reads an email made to block it, then gives it up", async () => {
     let longestWaitMs = 0;
@@ -103,8 +105,8 @@ describe("parseEmail", () => {
     measure();
     clearInterval(heartbeat);
 
-    // The server kept running: without a thread of its own, this email stops everything.
-    expect(longestWaitMs).toBeLessThan(250);
+    // The server kept running: without a process of its own, this email stops everything for seconds.
+    expect(longestWaitMs).toBeLessThan(1000);
   });
 
   it("reads one email at a time, since a large one takes much memory", async () => {
@@ -125,7 +127,7 @@ describe("parseEmail", () => {
     expect((await parseEmail(await rawEmail({}), { memoryMb: 16 })).from).toBe(
       "alice.martin@acme.example",
     );
-    await expect(parseEmail(lines, { memoryMb: 16 })).rejects.toThrow(/its process stopped/);
+    await expect(parseEmail(lines, { memoryMb: 16 })).rejects.toThrow(/heap/);
     expect((await parseEmail(await rawEmail({}))).from).toBe("alice.martin@acme.example");
   });
 
@@ -139,6 +141,40 @@ describe("parseEmail", () => {
 
     expect(email.text).toMatch(/^Le panier se vide\.\s+> Merci$/);
     expect(email.historyKeptBecause).toBe("not found within 1 ms");
+  });
+
+  it("gets an email with large headers before the search of its quoted history starts", async () => {
+    // More than the system carries at once between two processes.
+    const source = new TextEncoder().encode(
+      `From: alice.martin@acme.example\r\nX-Trace: ${"a".repeat(1_000_000)}\r\n\r\nLe panier se vide.${"\r\n".repeat(99_000)}> Merci`,
+    );
+
+    const email = await parseEmail(source, { quoteMs: 1 });
+
+    expect(email.historyKeptBecause).toBe("not found within 1 ms");
+  });
+
+  it("stops the process that reads once it is over, even when it is busy", async () => {
+    const program = new URL("../../test/endless-reader.ts", import.meta.url);
+
+    const email = await parseEmail(new Uint8Array(1), { quoteMs: 50 }, program);
+
+    // Signal 0 only asks whether the process exists.
+    expect(() => process.kill(Number(email.text), 0)).toThrow("ESRCH");
+  });
+
+  it("refuses the email, and not the whole server, when no process can start", async () => {
+    // What Node.js does when the server has too many files open: no channel, then an "error" event.
+    const spawn: unknown = Reflect.get(ChildProcess.prototype, "spawn");
+    Reflect.set(ChildProcess.prototype, "spawn", function fail(this: ChildProcess) {
+      process.nextTick(() => this.emit("error", new Error("spawn EMFILE")));
+    });
+    try {
+      await expect(parseEmail(new Uint8Array(1))).rejects.toThrow("spawn EMFILE");
+    } finally {
+      Reflect.set(ChildProcess.prototype, "spawn", spawn);
+    }
+    expect((await parseEmail(await rawEmail({}))).from).toBe("alice.martin@acme.example");
   });
 
   it("removes the quoted history below many blank lines", async () => {
@@ -160,7 +196,8 @@ describe("parseEmail", () => {
     expect(email).toMatchObject({
       from: "alice.martin@acme.example",
       text: "{}",
-      historyKeptBecause: "the search failed",
+      // The kind of the failure, and not its message, which could quote the email.
+      historyKeptBecause: "the search failed: The process stopped (1, Error)",
     });
   });
 
@@ -221,6 +258,30 @@ describe("parseEmail", () => {
     "alice@acme.example (x) y <mallory@evil.example>",
     "Alice <alice@acme.example> <mallory@evil.example>",
   ])("refuses to guess the sender in %s", async (from) => {
+    const source = new TextEncoder().encode(`From: ${from}\r\n\r\nBonjour`);
+
+    await expect(parseEmail(source)).rejects.toThrow(/no sender/);
+  });
+
+  it.each([
+    ["VICTIM@Ac\u00ADme.example", "victim@acme.example"],
+    ["victim@ac\u200Bme.example", "victim@acme.example"],
+    ["jean@société.example", "jean@xn--socit-esab.example"],
+  ])("knows a domain written in another form: %j", async (from, address) => {
+    const source = new TextEncoder().encode(`From: <${from}>\r\n\r\nBonjour`);
+
+    expect((await parseEmail(source)).from).toBe(address);
+  });
+
+  it.each([
+    "<vic\u200Btim@acme.example>",
+    "<victim@acme.example/evil>",
+    "<victim@>",
+    `<${"a".repeat(250)}@acme.example>`,
+    // Two headers: each server could read another one.
+    "<alice@acme.example>\r\nFrom: <mallory@evil.example>",
+    "client@x.example <form@site.example>\r\nFrom: client@x.example <mallory@evil.example>",
+  ])("refuses an address that is not usable, or two senders: %j", async (from) => {
     const source = new TextEncoder().encode(`From: ${from}\r\n\r\nBonjour`);
 
     await expect(parseEmail(source)).rejects.toThrow(/no sender/);

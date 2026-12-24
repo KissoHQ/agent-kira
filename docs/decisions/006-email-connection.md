@@ -50,11 +50,21 @@ This header alone is not enough. The receiving server copies in it what the send
 | Do the whole check again: SPF, DKIM and DMARC                         | SPF needs the address of the server that sent the email, which only the receiving server knows for certain                             |
 | **Read the header strictly, and check the signature (DKIM) here too** | Two proofs that do not depend on each other. A stranger cannot make the signature of another domain, whatever is written in the header |
 
-A header that can be understood in two ways verifies nobody. The signature must be the one of the `From` domain or of a parent domain, cover the whole text, and be valid when the receiving server got the email: Gmail signs for seven days, and an agent stopped for longer must not refuse its clients. The email must have one `From` address. The outcome is kept with the email, since companies change their keys. The check runs in a process of its own, as an email of 25 MB of spaces keeps it busy for 9 seconds.
+A header that can be understood in two ways verifies nobody. The signature must be the one of the `From` domain or of a parent domain, cover the subject and the whole text, and be valid when the receiving server got the email: Gmail signs for seven days, and an agent stopped for longer must not refuse its clients. The email must have one `From` address, the same one for the check and for the rest of the agent. A name with a comma and no quotes, such as `Dupont, Jean <jean@acme.example>`, breaks the rules but leaves no doubt on the address: it is accepted. The outcome is kept with the email, since companies change their keys.
+
+A valid signature is not enough either: the library that checks it and the one that reads the email must see the same text. They did not. A line without a colon, added among the headers of a signed email, was a part of the header above for `mailauth`, which did not check it, and the beginning of the text for `postal-mime`: a stranger who had one signed email of a client could add an order to it, and the sender was verified. With two subjects, `mailauth` checks the last one, as DKIM asks, and `postal-mime` reads the first one. The headers of such emails are refused: each line must be a field or its continuation, without a carriage return alone, and each field that the agent reads may come once, as in RFC 5322 (section 3.6). The options compared:
+
+| Option                                                | Result                                                                                             |
+| ----------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| Read the email with the same library that checks it   | `mailauth` reads no text and no attachment                                                         |
+| Rewrite the headers in one form before both read them | Changes what was signed: some signatures cover the exact spaces of the headers                     |
+| **Refuse the headers that could be read in two ways** | A few lines, without a guess on what was meant. Mail servers write headers that follow these rules |
+
+The check runs in a process of its own, as an email of 25 MB of spaces keeps it busy for 9 seconds. Only the keys of the domain of the sender are asked: anyone can add the signature of a domain whose DNS server never answers. A signature covers every byte, so the one of an email larger than 25 MB is checked on the whole email, sent by the mailbox part after part to that process, without being kept in memory.
 
 The signature is checked by [`mailauth`](https://github.com/postalsys/mailauth) 8.2.3 (MIT, updated on 2026-12-22), from the publisher of `postal-mime` and `imapflow`. Writing the check by hand would mean writing cryptography. It brings 34 other packages, none with a known vulnerability (`pnpm audit`).
 
-What it costs: a sender whose company does not sign with its own domain is not verified, and their requests go through the team.
+What it costs: a sender whose company does not sign with its own domain, or signs without the subject, is not verified, and their requests go through the team. What it does not stop: someone who holds a signed email of a client can send it again as it is, within the life of its signature. The agent recognizes it by its Message-ID when it already has it.
 
 GreenMail checks no sender. For local tests, `EMAIL_TRUST_LOCAL_SENDERS=true` makes every sender verified, and the configuration refuses it when the mailbox is not on this machine.
 

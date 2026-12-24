@@ -387,7 +387,7 @@ The agent handles each new email, keeps it with its attachments' descriptions, a
 A sender is verified by two proofs, and one is not enough:
 
 1. The receiving mail server found that DMARC passed for the domain of the From address, as it writes in its `Authentication-Results` header: set `EMAIL_TRUSTED_AUTHSERV_ID` to the name of that server. A sender can write such a header in the email itself, so any other one is ignored, and one that can be understood in two ways is refused.
-2. The company of the sender signed the email (DKIM). The agent checks the signature itself, with the public key the company publishes in its DNS: nobody else can sign for its domain. The signature must cover the whole text and the subject, and the headers must have only one reading: a line that is not a header field, or two subjects, is refused, since someone could add a text to a signed email that way. While the key cannot be asked, such as when DNS is down, the email is kept and checked again after 1 and 5 minutes, then goes to the team. The log says why a sender is not verified.
+2. The company of the sender signed the email (DKIM). The agent checks the signature itself, with the public key the company publishes in its DNS: nobody else can sign for its domain. The signature must cover the whole text and the subject, be at most 7 days old when the email arrives, and the email must have only one reading: a line that is not a header field, two subjects, or an unsigned type that does not agree with the text is refused, since someone could change what a signed email says that way. When the signature covers the recipients, the email must be written to the agent or to an address of a project: declare in the channels of the project an address that forwards its emails to the agent. While the key cannot be asked within 5 seconds, such as when DNS is down, the email is kept and checked again after 1 and 5 minutes, then goes to the team. The log says why a sender is not verified.
 
 The local mail server adds no such header: without `EMAIL_TRUST_LOCAL_SENDERS=true`, every sender is unverified there, and their requests wait for a review.
 
@@ -486,6 +486,7 @@ agent-kira/
 │           │   ├── signature.ts    Checks the signature of the company of the sender (DKIM)
 │           │   ├── signature-process.ts  The process that checks it
 │           │   ├── header-block.ts  Refuses headers that two libraries could read differently
+│           │   ├── unsigned-type.ts  Compares an unsigned type with the text it describes
 │           │   ├── adapter.ts      Stores, queues and answers emails
 │           │   ├── connect.ts      IMAP and SMTP clients
 │           │   └── start.ts        Starts email with the server when it is configured

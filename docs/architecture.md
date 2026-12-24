@@ -106,7 +106,7 @@ sequenceDiagram
 5. **Duplicates.** Open requests of the same project that share words or spelling with the message are given to the model, which names the one about the same problem, or none.
 6. **Agent.** The server sends the message to the agent, wrapped as untrusted text, with the information computed above and the verified sender. The agent builds its tools for this sender only, acts on the message, looks up what the answer needs, and writes the answer, in 8 steps at most and within a time limit ([limits of a run](agent.md#limits-of-a-run)). It returns its answer and what each tool did.
 7. **Answer.** The server checks the answer of the agent before it is sent. A rejected answer is written again once, in the same session of the agent, with the reasons. When no answer passes the check, the server writes it from what the tools did ([decision 009](decisions/009-agent-answers.md)). Then it ends the session of the message, and eve deletes what it stored about it.
-8. **Safety net.** A message the agent left unhandled is filed for a person. A failure is retried after 1 and 5 minutes, then filed for a person. At startup, each channel takes up again the messages stored but not handled, and the answers not sent.
+8. **Safety net.** A message the agent left unhandled is filed for a person. A failure is retried after 1 and 5 minutes, then given to a person, and the sender gets the reference of the request. At startup, each channel takes up again the messages stored but not handled, and the answers not sent.
 
 The steps 3 to 7 are detailed in [`agent.md`](agent.md), the protections in [decision 003](decisions/003-agent-tools-security.md), and the duplicates and retries in [decision 007](decisions/007-duplicates-and-reliability.md).
 

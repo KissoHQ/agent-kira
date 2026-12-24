@@ -254,14 +254,13 @@ export function createRequestTools(
       create_request: createRequestTool,
     };
   }
-  return {
+  const tools = {
     identify_contact: identifyContact,
     identify_project: identifyProject,
     create_request: createRequestTool,
     request_clarification: requestClarificationTool,
     update_request: updateRequestTool,
     find_request: findRequestTool,
-    list_project_requests: listProjectRequestsTool,
     get_request_status: getRequestStatusTool,
     add_message_to_request: addMessageToRequestTool,
     search_requests: searchRequestsTool,
@@ -269,4 +268,9 @@ export function createRequestTools(
     forward_to_team: forwardToTeamTool,
     search_knowledge_base: searchKnowledgeTool,
   };
+  // By email and in the widget, a person only reaches their own requests: a list of the project
+  // would look complete when it is not.
+  return turn.actor.reach === "PROJECTS"
+    ? { ...tools, list_project_requests: listProjectRequestsTool }
+    : tools;
 }

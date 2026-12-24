@@ -176,7 +176,7 @@ describe("handleMessage", () => {
     expect(toolResults).not.toContain('"NEW"');
   });
 
-  it("gives a verified contact all the request tools", async () => {
+  it("gives a verified contact the request tools of their channel", async () => {
     const { calls } = await run([{ text: "Bonjour" }], bruno);
 
     expect(calls[0]?.tools).toEqual([
@@ -188,7 +188,6 @@ describe("handleMessage", () => {
       "identify_contact",
       "identify_project",
       "list_my_requests",
-      "list_project_requests",
       "request_clarification",
       "search_knowledge_base",
       "search_requests",

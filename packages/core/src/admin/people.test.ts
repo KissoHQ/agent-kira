@@ -98,6 +98,7 @@ describe("contacts", () => {
       kind: "contact",
       contactId: before.id,
       projectIds: [await projectId("SHOP")],
+      reach: "OWN",
     });
   });
 

@@ -10,7 +10,9 @@ import {
   updateRequest,
 } from "./commands.ts";
 import type { Classification } from "../classification/classifier.ts";
+import { findDuplicateCandidates } from "./duplicates.ts";
 import {
+  describeContact,
   findRequest,
   getRequestStatus,
   isMessageFiled,
@@ -19,7 +21,7 @@ import {
   searchRequests,
 } from "./queries.ts";
 import { reviewRequest } from "./review.ts";
-import { prepareTurn, type Trust } from "./turn.ts";
+import { prepareTurn, type Trust, type Turn } from "./turn.ts";
 
 const getDatabase = useTestDatabase();
 const getAppDatabase = useAppTestDatabase();
@@ -30,7 +32,13 @@ beforeEach(async () => {
 
 async function turnFor(
   sender: string,
-  options: { channel?: "SLACK" | "EMAIL"; trust?: Trust; thread?: string; text?: string } = {},
+  options: {
+    channel?: "SLACK" | "EMAIL" | "WIDGET";
+    site?: string;
+    trust?: Trust;
+    thread?: string;
+    text?: string;
+  } = {},
 ) {
   const messageId = await storeMessage(getDatabase(), {
     channel: options.channel,
@@ -41,7 +49,7 @@ async function turnFor(
   return prepareTurn(getAppDatabase(), {
     messageId,
     trust: options.trust ?? "VERIFIED",
-    channelAddress: null,
+    channelAddress: options.site ?? null,
   });
 }
 
@@ -78,6 +86,7 @@ async function fileWithoutProject(sender: string, title: string, thread?: string
   return request.reference;
 }
 
+const chloeEmail = "chloe.durand@initech.example";
 const chloe = (options: { thread?: string } = {}) =>
   turnFor(chloeSlackId, { channel: "SLACK", ...options });
 
@@ -152,6 +161,100 @@ describe("findRequest", () => {
       true,
     );
     expect((await findRequest(getAppDatabase(), await chloe(), { reference })).ok).toBe(false);
+  });
+});
+
+const sorted = (views: { reference: string }[]) => views.map((view) => view.reference).toSorted();
+
+// Every way for one message to read the requests: each one must follow the same rule.
+async function reached(turn: Turn, references: string[]) {
+  const db = getAppDatabase();
+  const found = await Promise.all(
+    references.map(async (reference) => {
+      const [one, status] = await Promise.all([
+        findRequest(db, turn, { reference }),
+        getRequestStatus(db, turn, { reference }),
+      ]);
+      return one.ok && status.ok ? [reference] : [];
+    }),
+  );
+  const searched = await searchRequests(db, turn, { query: "panier", limit: 10 });
+  const listed = await listProjectRequests(db, turn, { projectKey: "SHOP", limit: 10 });
+  const candidates = await findDuplicateCandidates(
+    db,
+    classified(turn, { title: "Panier vidé", summary: "" }, "Panier vidé"),
+  );
+  return {
+    found: found.flat(),
+    searched: searched.ok && sorted(searched.value),
+    listedOfShop: listed.ok && sorted(listed.value),
+    candidatesOfShop: sorted(candidates),
+  };
+}
+
+describe("the requests a person reaches, by the channel they write from", () => {
+  it("shows a colleague's request on Slack only, and in the widget only those of the site", async () => {
+    const panier = { type: "BUG", title: "Panier vidé" } as const;
+    const ofAlice = await file(alice, { ...panier, projectKey: "SHOP" });
+    const own = await file(chloeEmail, { ...panier, projectKey: "SHOP" });
+    const ownElsewhere = await file(chloeEmail, { ...panier, projectKey: "CRM" });
+    const all = [ofAlice, own, ownElsewhere];
+    const text = "Panier vidé (SHOP)";
+
+    expect(await reached(await turnFor(chloeSlackId, { channel: "SLACK", text }), all)).toEqual({
+      found: all,
+      searched: all,
+      listedOfShop: [ofAlice, own],
+      candidatesOfShop: [ofAlice, own],
+    });
+    expect(await reached(await turnFor(chloeEmail, { text }), all)).toEqual({
+      found: [own, ownElsewhere],
+      searched: [own, ownElsewhere],
+      listedOfShop: [own],
+      candidatesOfShop: [own],
+    });
+    const onSite = await turnFor(chloeEmail, { channel: "WIDGET", site: "SHOP", text });
+    expect(await reached(onSite, all)).toEqual({
+      found: [own],
+      searched: [own],
+      listedOfShop: [own],
+      candidatesOfShop: [own],
+    });
+  });
+
+  it("knows in the widget only the project of the site, even when the message names another", async () => {
+    const own = await file(chloeEmail, { type: "BUG", title: "Panier vidé", projectKey: "SHOP" });
+    const turn = await turnFor(chloeEmail, { channel: "WIDGET", site: "CRM", text: "Sur SHOP" });
+
+    expect(await describeContact(getAppDatabase(), turn)).toMatchObject({
+      projects: [{ key: "CRM" }],
+    });
+    expect(await reached(turn, [own])).toEqual({
+      found: [],
+      searched: [],
+      listedOfShop: false,
+      candidatesOfShop: [],
+    });
+  });
+
+  it("reaches nothing in the widget of a site that is not known", async () => {
+    const own = await file(chloeEmail, { type: "BUG", title: "Panier vidé", projectKey: "SHOP" });
+
+    expect(await reached(await turnFor(chloeEmail, { channel: "WIDGET" }), [own])).toMatchObject({
+      found: [],
+      searched: [],
+    });
+  });
+
+  it("does not give a colleague's request by email, even in the same conversation", async () => {
+    await file(alice, { type: "BUG", title: "Panier vidé", projectKey: "SHOP" }, "thread-shop");
+
+    const turn = await turnFor(chloeEmail, { thread: "thread-shop" });
+
+    expect(await findRequest(getAppDatabase(), turn, {})).toEqual({
+      ok: false,
+      error: "NOT_FOUND",
+    });
   });
 });
 

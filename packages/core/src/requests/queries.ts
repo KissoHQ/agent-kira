@@ -258,8 +258,9 @@ export async function listProjectRequests(
     db,
     and(
       eq(requests.projectId, projectId),
+      visibleRequests(turn.actor),
       input.status === undefined ? undefined : eq(requests.status, input.status),
-    ) ?? eq(requests.projectId, projectId),
+    ) ?? visibleRequests(turn.actor),
   )
     .orderBy(desc(requests.updatedAt), desc(requests.number))
     .limit(input.limit);

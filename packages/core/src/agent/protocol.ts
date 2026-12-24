@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { Classification } from "../classification/classifier.ts";
 import { requestPriority, requestType } from "../db/schema.ts";
 import type { ClassifiedTurn } from "../requests/classified-turn.ts";
+import { reaches } from "../requests/turn.ts";
 import { isToolOutcome, type ToolOutcome } from "./tool-outcome.ts";
 
 // What the server and the agent send each other. The agent runs in its own process, built by eve;
@@ -39,6 +40,7 @@ const actorSchema = z.discriminatedUnion("kind", [
     kind: z.literal("contact"),
     contactId: z.string().min(1),
     projectIds: z.array(z.string().min(1)),
+    reach: z.enum(reaches),
   }),
   z.object({ kind: z.literal("anonymous") }),
 ]);

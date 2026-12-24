@@ -11,6 +11,7 @@ import {
 import {
   alice,
   bruno,
+  chloeSlackId,
   classified,
   seedDatabase,
   storeMessage,
@@ -32,8 +33,10 @@ const information = "Information computed by the system for the message to handl
 async function turnFor(
   sender: string,
   trust: "VERIFIED" | "UNVERIFIED" = "VERIFIED",
+  channel: "EMAIL" | "SLACK" = "EMAIL",
 ): Promise<AgentTurnRequest> {
   const messageId = await storeMessage(getDatabase(), {
+    channel,
     sender,
     bodyText: "Le portail ne répond plus.",
   });
@@ -169,11 +172,13 @@ describe("the route of the agent", () => {
 
   it("gives a verified contact all the request tools, and an unverified sender the tools to file", async () => {
     await handle(await turnFor(bruno), [{ text: "Bonjour" }]);
-    const verified = agent.calls()[0]?.tools;
+    const byEmail = agent.calls()[0]?.tools;
+    await handle(await turnFor(chloeSlackId, "VERIFIED", "SLACK"), [{ text: "Bonjour" }]);
+    const onSlack = agent.calls()[0]?.tools;
     await handle(await turnFor(alice, "UNVERIFIED"), [{ text: "Bonjour" }]);
     const unverified = agent.calls()[0]?.tools;
 
-    expect(verified).toEqual([
+    const tools = [
       "add_message_to_request",
       "create_request",
       "find_request",
@@ -182,12 +187,14 @@ describe("the route of the agent", () => {
       "identify_contact",
       "identify_project",
       "list_my_requests",
-      "list_project_requests",
       "request_clarification",
       "search_knowledge_base",
       "search_requests",
       "update_request",
-    ]);
+    ];
+    expect(byEmail).toEqual(tools);
+    // The list of a project holds the requests of other people, which only Slack gives.
+    expect(onSlack).toEqual([...tools, "list_project_requests"].toSorted());
     expect(unverified).toEqual(["create_request", "identify_contact", "identify_project"]);
   });
 

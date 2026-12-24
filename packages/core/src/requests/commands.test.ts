@@ -1,7 +1,7 @@
 import { asc, eq, inArray, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { alice, bruno, classified, storeMessage } from "../../test/fixtures.ts";
+import { alice, bruno, chloeSlackId, classified, storeMessage } from "../../test/fixtures.ts";
 import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
 import { events, messages, requests } from "../db/schema.ts";
 import { seedDatabase } from "../db/seed.ts";
@@ -29,6 +29,7 @@ beforeEach(async () => {
 async function turnFor(
   sender: string,
   options: {
+    channel?: "SLACK" | "EMAIL";
     trust?: Trust;
     thread?: string;
     channelAddress?: string;
@@ -37,6 +38,7 @@ async function turnFor(
   } = {},
 ) {
   const messageId = await storeMessage(getDatabase(), {
+    channel: options.channel,
     sender,
     bodyText: options.text ?? "Les paiements échouent.",
     thread: options.thread,
@@ -284,14 +286,19 @@ describe("updateRequest", () => {
   it("refuses to change the request of a colleague of the same project", async () => {
     const reference = await createdReference(alice, { projectKey: "SHOP" });
 
-    // Chloé works on SHOP too, and can read the request, but did not make it.
-    const result = await updateRequest(
-      getAppDatabase(),
-      await turnFor("chloe.durand@initech.example"),
-      { reference, changes: { priority: "LOW" } },
-    );
+    // On Slack, Chloé works on SHOP too, and can read the request, but did not make it.
+    const change = { reference, changes: { priority: "LOW" as const } };
+    const onSlack = await turnFor(chloeSlackId, { channel: "SLACK" });
+    const byEmail = await turnFor("chloe.durand@initech.example");
 
-    expect(result).toEqual({ ok: false, error: "NOT_REQUESTER" });
+    expect(await updateRequest(getAppDatabase(), onSlack, change)).toEqual({
+      ok: false,
+      error: "NOT_REQUESTER",
+    });
+    expect(await updateRequest(getAppDatabase(), byEmail, change)).toEqual({
+      ok: false,
+      error: "NOT_FOUND",
+    });
   });
 
   it("hides the requests of other organizations", async () => {
@@ -559,11 +566,11 @@ describe("requestClarification", () => {
   });
 
   it("keeps waiting when someone other than the requester adds a message", async () => {
-    // Alice names the project, so Chloé, who also works on it, can reach the request.
+    // Alice names the project, so Chloé, who also works on it, reaches the request on Slack.
     const turn = await turnFor(alice, { thread: "t", text: "Sur le SHOP, un détail manque." });
     const asked = await requestClarification(getAppDatabase(), turn, { question: "Quel détail ?" });
     const reference = asked.ok ? asked.value.reference : "";
-    const chloe = await turnFor("chloe.durand@initech.example", { thread: "t" });
+    const chloe = await turnFor(chloeSlackId, { channel: "SLACK", thread: "t" });
 
     const result = await addMessageToRequest(getAppDatabase(), chloe, { reference });
 

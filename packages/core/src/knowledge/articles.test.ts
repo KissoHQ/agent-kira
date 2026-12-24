@@ -53,6 +53,7 @@ async function contactOf(...keys: string[]): Promise<Actor> {
     kind: "contact",
     contactId: "00000000-0000-7000-8000-000000000000",
     projectIds: await Promise.all(keys.map(projectId)),
+    reach: "PROJECTS",
   };
 }
 

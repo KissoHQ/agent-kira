@@ -1,19 +1,22 @@
-import { eq, inArray, or, type SQL, sql } from "drizzle-orm";
+import { and, eq, inArray, or, type SQL, sql } from "drizzle-orm";
 
 import { requests } from "../db/schema.ts";
 import type { Actor } from "./turn.ts";
 
-// The single access rule, applied to every read and write: a contact reaches the requests of the
-// projects they work on, and the requests they made. Anyone else reaches none.
+// The single access rule, applied to every read and write: a contact reaches the requests they made
+// and, on Slack only, those of the projects they work on (see Reach). Anyone else reaches none.
 export function visibleRequests(actor: Actor): SQL {
   if (actor.kind === "anonymous") {
     return sql`false`;
   }
   const own = eq(requests.requesterContactId, actor.contactId);
-  if (actor.projectIds.length === 0) {
+  if (actor.reach === "OWN") {
     return own;
   }
-  return or(own, inArray(requests.projectId, actor.projectIds)) ?? own;
+  // Without a project, inArray matches nothing.
+  const ofProjects = inArray(requests.projectId, actor.projectIds);
+  const reached = actor.reach === "PROJECTS" ? or(own, ofProjects) : and(own, ofProjects);
+  return reached ?? sql`false`;
 }
 
 export function worksOnProject(actor: Actor, projectId: string): boolean {

@@ -527,9 +527,7 @@ describe("pages", () => {
       (await app.request(`/requests/${reference}`, { headers: { cookie } })).text();
 
     expect(await page()).not.toContain("E-mail trop volumineux");
-    await getDatabase()
-      .update(messages)
-      .set({ isCut: true });
+    await getDatabase().update(messages).set({ isCut: true });
     expect(await page()).toContain("E-mail trop volumineux : seul son début a été lu.");
   });
 

@@ -100,7 +100,7 @@ When the agent uses its Gmail account (README, "With Gmail"), `pnpm demo:email` 
 2. From that mailbox, send to the address of the agent an email such as "Bonjour, sur le portail client, le lien « mot de passe oublié » n'envoie plus aucun email de réinitialisation depuis ce matin."
 3. The answer of the agent arrives in the same thread, with the request reference in its subject, 2 to 4 minutes later on a CPU.
 
-The sender is verified by Gmail (DMARC), so `EMAIL_TRUST_LOCAL_SENDERS` is not needed. The request shows the same details as above in the web interface.
+The sender is verified by Gmail (DMARC) and by the signature of their domain (DKIM), so `EMAIL_TRUST_LOCAL_SENDERS` is not needed. The request shows the same details as above in the web interface.
 
 ## 4. Slack → Agent → Request
 

@@ -473,7 +473,8 @@ agent-kira/
 │           ├── readiness.ts        /health and /ready: database, model, agent and channels
 │           ├── scenarios.test.ts   Email → Agent → Request and Slack → Agent → Request, end to end
 │           ├── email/
-│           │   ├── parse.ts        Reads an email: sender, thread, new text, attachments
+│           │   ├── parse.ts        Reads an email in a thread of its own, with a time limit
+│           │   ├── parse-worker.ts  That thread: sender, thread, new text, attachments
 │           │   ├── policy.ts       Verified senders and automatic emails
 │           │   ├── adapter.ts      Stores, queues and answers emails
 │           │   ├── connect.ts      IMAP and SMTP clients
@@ -590,6 +591,7 @@ All dependency versions are declared once in the `catalog` of `pnpm-workspace.ya
 - When Slack or the mail server is unreachable at startup, the server tries again after 10 seconds, then waits longer each time, up to every 5 minutes.
 - Duplicates are found among requests sharing words or spelling with the message: a rewording with no word in common, such as "CB" for "carte bancaire", is missed.
 - Email attachments are described (name, type, size) in the interface but cannot be downloaded: their content is only kept inside the stored source of the email. Files sent through the widget are stored and can be downloaded by the team.
+- An email larger than 25 MB is read up to that size: its text is handled, but the files at its end are not described. The original stays in the mailbox. An email made to be slow is read for at most 20 seconds, apart from the rest of the server, which keeps answering; when its quoted history cannot be found within 2 seconds, its whole text is kept.
 - The text of a message is kept up to 10,000 characters and its subject up to 500, so the model and the search always read a bounded text. A longer text ends with " […]" in the interface. The original message stays whole in the stored source.
 - The widget must be reachable from the browsers of the applications. It listens on this machine only by default: a reverse proxy serves `WIDGET_PORT` over HTTPS.
 - A support question answered from a help article gets no request: if the model wrongly judges that an article answers it, the team does not see it. The articles themselves are written and kept up to date by the team.

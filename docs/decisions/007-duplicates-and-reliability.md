@@ -43,7 +43,7 @@ Three operations of the business core serve the web interface: list the requests
 | **A `handled_at` marker and an attempt counter on each message** | **Chosen.** Explicit, cheap, and readable after a restart. Messages stored before the change are marked as handled by the migration |
 
 - A failed message is retried after 1 minute, then after 5 minutes. After the third failure, it is filed for a person as an `OTHER` request with no confidence, and the sender receives its reference.
-- At startup, each adapter handles again the messages that were stored but not handled: Slack from the stored event, email from the original email, now kept in full with the message.
+- At startup, each adapter handles again the messages that were stored but not handled: Slack from the stored event, email from the original email, now kept in full with the message, up to 25 MB for an email.
 - A database that is down at startup does not stop a channel: its messages stay unhandled until the next start.
 
 ## Consequences

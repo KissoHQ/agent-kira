@@ -387,7 +387,7 @@ The agent handles each new email, keeps it with its attachments' descriptions, a
 A sender is verified by two proofs, and one is not enough:
 
 1. The receiving mail server found that DMARC passed for the domain of the From address, as it writes in its `Authentication-Results` header: set `EMAIL_TRUSTED_AUTHSERV_ID` to the name of that server. A sender can write such a header in the email itself, so any other one is ignored, and one that can be understood in two ways is refused.
-2. The company of the sender signed the email (DKIM). The agent checks the signature itself, with the public key the company publishes in its DNS: nobody else can sign for its domain, and a changed text breaks the signature. While the key cannot be asked, such as when DNS is down, the email is kept and checked again after 1 and 5 minutes, then goes to the team.
+2. The company of the sender signed the email (DKIM). The agent checks the signature itself, with the public key the company publishes in its DNS: nobody else can sign for its domain. The signature must cover the whole text and the subject, and the headers must have only one reading: a line that is not a header field, or two subjects, is refused, since someone could add a text to a signed email that way. While the key cannot be asked, such as when DNS is down, the email is kept and checked again after 1 and 5 minutes, then goes to the team. The log says why a sender is not verified.
 
 The local mail server adds no such header: without `EMAIL_TRUST_LOCAL_SENDERS=true`, every sender is unverified there, and their requests wait for a review.
 
@@ -485,6 +485,7 @@ agent-kira/
 │           │   ├── policy.ts       Verified senders and automatic emails
 │           │   ├── signature.ts    Checks the signature of the company of the sender (DKIM)
 │           │   ├── signature-process.ts  The process that checks it
+│           │   ├── header-block.ts  Refuses headers that two libraries could read differently
 │           │   ├── adapter.ts      Stores, queues and answers emails
 │           │   ├── connect.ts      IMAP and SMTP clients
 │           │   └── start.ts        Starts email with the server when it is configured
@@ -601,7 +602,7 @@ All dependency versions are declared once in the `catalog` of `pnpm-workspace.ya
 - Duplicates are found among requests sharing words or spelling with the message: a rewording with no word in common, such as "CB" for "carte bancaire", is missed.
 - Email attachments are described (name, type, size) in the interface but cannot be downloaded: their content is only kept inside the stored source of the email. Files sent through the widget are stored and can be downloaded by the team.
 - A sender whose company does not sign its emails with its own domain is never verified: their requests are filed, and wait for a review of the team. A stolen mailbox is not detected: the emails sent from it are signed by the real company.
-- An email larger than 25 MB is read and stored up to that size: its text is handled, but the files at its end are missing or incomplete, as the interface tells. The original stays in the mailbox. Emails are read one at a time, apart from the rest of the server, which keeps answering. One that takes more than 20 seconds or 128 MB of memory to read, or has more than 50 parts inside each other, is given up: it stays unread in the mailbox, the log says so, and it is read again with the next emails. Forwarded emails inside each other are read up to 3 levels: the next one is listed as a file. When only its quoted history cannot be found within 2 seconds, it is handled with its whole text.
+- An email larger than 25 MB is read and stored up to that size: its text is handled, but the files at its end are missing or incomplete, as the interface tells. The original stays in the mailbox. The signature of its sender is checked at reception on the whole email, which is read again from the mailbox for that; when this fails or takes more than 60 seconds, the sender is not verified. Emails are read one at a time, apart from the rest of the server, which keeps answering. One that takes more than 20 seconds or 128 MB of memory to read, or has more than 50 parts inside each other, is given up: it stays unread in the mailbox, the log says so, and it is read again with the next emails. Forwarded emails inside each other are read up to 3 levels: the next one is listed as a file. When only its quoted history cannot be found within 2 seconds, it is handled with its whole text.
 - The text of a message is kept up to 10,000 characters and its subject up to 500, so the model and the search always read a bounded text. A longer text ends with " […]" in the interface. The original message stays whole in the stored source, up to 25 MB for an email.
 - The widget must be reachable from the browsers of the applications. It listens on this machine only by default: a reverse proxy serves `WIDGET_PORT` over HTTPS.
 - A support question answered from a help article gets no request: if the model wrongly judges that an article answers it, the team does not see it. The articles themselves are written and kept up to date by the team.

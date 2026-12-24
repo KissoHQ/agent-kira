@@ -3,6 +3,28 @@ import { describe, expect, it } from "vitest";
 import { rawEmail } from "../../test/emails.ts";
 import { parseEmail } from "./parse.ts";
 
+// An email whose many parts and lines take seconds to read: each line is compared with each part.
+function slowEmail(): Uint8Array {
+  const levels = Array.from(
+    { length: 49 },
+    (_, i) => `Content-Type: multipart/mixed; boundary=b${i}\r\n\r\n--b${i}\r\n`,
+  );
+  return new TextEncoder().encode(
+    `From: alice.martin@acme.example\r\n${levels.join("")}\r\n${"--b\r\n".repeat(1_500_000)}`,
+  );
+}
+
+// An email made of parts inside each other.
+function nested(levels: number): Uint8Array {
+  const parts = Array.from(
+    { length: levels },
+    (_, i) => `Content-Type: multipart/mixed; boundary=b${i}\r\n\r\n--b${i}\r\n`,
+  );
+  return new TextEncoder().encode(
+    `From: alice.martin@acme.example\r\n${parts.join("")}\r\nBonjour`,
+  );
+}
+
 describe("parseEmail", () => {
   it("reads the sender, the recipients, the subject and the attached files", async () => {
     const email = await parseEmail(
@@ -72,42 +94,58 @@ describe("parseEmail", () => {
     }
   });
 
-  it("answers other people while it reads an email made to block it, then keeps its whole text", async () => {
-    // 100 KB of blank lines: finding the quoted history in them takes more than a minute.
-    const source = new TextEncoder().encode(
-      `From: alice.martin@acme.example\r\nSubject: Panier\r\n\r\nLe panier se vide.${"\r\n".repeat(99_000)}Merci`,
-    );
+  it("answers other people while it reads an email made to block it, then gives it up", async () => {
     let longestWaitMs = 0;
     let last = performance.now();
-    const heartbeat = setInterval(() => {
+    const measure = () => {
       longestWaitMs = Math.max(longestWaitMs, performance.now() - last);
       last = performance.now();
-    }, 10);
+    };
+    const heartbeat = setInterval(measure, 10);
 
-    const email = await parseEmail(source, { readMs: 20_000, quoteMs: 300 });
+    await expect(parseEmail(slowEmail(), { readMs: 500 })).rejects.toThrow(
+      "could not be read within 500 ms",
+    );
+    measure();
     clearInterval(heartbeat);
 
-    expect(email.text).toMatch(/^Le panier se vide\.\s+Merci$/);
     // The server kept running: without a thread of its own, this email stops everything.
     expect(longestWaitMs).toBeLessThan(250);
   });
 
-  it("gives up an email that takes too long to read", async () => {
-    await expect(parseEmail(await rawEmail({}), { readMs: 1, quoteMs: 300 })).rejects.toThrow(
-      "could not be read within 1 ms",
-    );
+  it("reads one email at a time, since a large one takes much memory", async () => {
+    const order: string[] = [];
+    const slow = parseEmail(slowEmail(), { readMs: 500 }).catch(() => order.push("slow"));
+    const next = parseEmail(await rawEmail({})).then(() => order.push("next"));
+
+    await Promise.all([slow, next]);
+
+    expect(order).toEqual(["slow", "next"]);
   });
 
-  it("refuses an email made of too many parts inside each other", async () => {
-    const levels = Array.from(
-      { length: 60 },
-      (_, i) => `Content-Type: multipart/mixed; boundary=b${i}\r\n\r\n--b${i}\r\n`,
-    );
-    const source = new TextEncoder().encode(
-      `From: alice.martin@acme.example\r\n${levels.join("")}\r\nBonjour`,
+  it("stops the reading of an email that fills the memory, and not the server", async () => {
+    const lines = new TextEncoder().encode(
+      `From: alice.martin@acme.example\r\n\r\n${"a\r\n".repeat(1_000_000)}`,
     );
 
-    await expect(parseEmail(source)).rejects.toThrow(/nesting/i);
+    await expect(parseEmail(lines, { memoryMb: 16 })).rejects.toThrow(/memory limit/);
+    expect((await parseEmail(await rawEmail({}))).from).toBe("alice.martin@acme.example");
+  });
+
+  it("keeps the whole text when the quoted history cannot be found in time", async () => {
+    // Looking for the history in 100 KB of blank lines takes far more than 1 ms.
+    const source = new TextEncoder().encode(
+      `From: alice.martin@acme.example\r\n\r\nLe panier se vide.${"\r\n".repeat(99_000)}> Merci`,
+    );
+
+    const email = await parseEmail(source, { quoteMs: 1 });
+
+    expect(email.text).toMatch(/^Le panier se vide\.\s+> Merci$/);
+  });
+
+  it("reads parts inside each other up to 50 levels, and refuses an email with more", async () => {
+    expect((await parseEmail(nested(50))).text).toBe("Bonjour");
+    await expect(parseEmail(nested(51))).rejects.toThrow(/nesting/i);
   });
 
   it("reads the text of an email cut in the middle of an attached file", async () => {

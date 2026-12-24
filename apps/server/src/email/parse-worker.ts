@@ -17,6 +17,8 @@ const maxReadLength = 100_000;
 // Parts inside parts: a real email has a few levels, even with forwarded emails inside. Each level
 // is compared with every line, so many levels would make a large email slow to read.
 const maxPartLevels = 50;
+// Forwarded emails inside each other: each level keeps its own copy of what it holds.
+const maxForwardedLevels = 3;
 
 // A plain text version of an HTML-only email, good enough for the classifier to read.
 function htmlToText(html: string): string {
@@ -49,7 +51,10 @@ function messageIds(value: string | undefined): string[] {
 }
 
 async function readEmail(source: Uint8Array): Promise<ParsedEmail> {
-  const email = await PostalMime.parse(source, { maxNestingDepth: maxPartLevels });
+  const email = await PostalMime.parse(source, {
+    maxNestingDepth: maxPartLevels,
+    maxRfc822NestingDepth: maxForwardedLevels,
+  });
   const from = email.from?.address?.toLowerCase();
   if (from === undefined || from === "") {
     throw new Error("The email has no sender address");

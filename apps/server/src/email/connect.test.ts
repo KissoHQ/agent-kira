@@ -208,17 +208,32 @@ describe("imapMailbox, after a restart", { timeout: 30_000 }, () => {
   });
 
   it("reads only the beginning of an email larger than the limit, and says so", async () => {
-    const store = memoryCursorStore();
-    await watchOnce(store);
+    await emptyTestMailbox();
     await deliver("Un e-mail trop gros");
-
-    const [cut] = await watchOnce(store, 300);
-    expect(cut?.source.byteLength).toBe(300);
-    expect(cut?.isCut).toBe(true);
-
     const [whole] = await watchOnce(memoryCursorStore());
-    expect(whole?.source.byteLength).toBeGreaterThan(300);
-    expect(whole?.isCut).toBe(false);
+    const size = whole?.source.byteLength ?? 0;
+
+    const [exact] = await watchOnce(memoryCursorStore(), size);
+    const [cut] = await watchOnce(memoryCursorStore(), size - 1);
+
+    expect(size).toBeGreaterThan(300);
+    expect([whole?.isCut, exact?.isCut, cut?.isCut]).toEqual([false, false, true]);
+    expect(cut?.source.byteLength).toBe(size - 1);
+  });
+
+  it("asks for 25 MB of an email at most when it is not told otherwise", async () => {
+    await emptyTestMailbox();
+    await deliver("Un e-mail");
+    const fetchOne = vi.spyOn(ImapFlow.prototype, "fetchOne");
+
+    try {
+      await watchOnce(memoryCursorStore());
+      expect(fetchOne.mock.calls.map(([, query]) => query)).toEqual([
+        expect.objectContaining({ source: { start: 0, maxLength: 25 * 1024 * 1024 } }),
+      ]);
+    } finally {
+      fetchOne.mockRestore();
+    }
   });
 });
 

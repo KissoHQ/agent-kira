@@ -15,7 +15,7 @@ allowBuilds:
 
 catalog:
   "@ai-sdk/openai-compatible": 3.0.93
-  "@hono/node-server": 2.1.8
+  "@hono/node-server": 2.1.13
   "@slack/socket-mode": 3.1.0
   "@slack/web-api": 8.2.0
   "@types/node": 26.6.5
@@ -27,9 +27,9 @@ catalog:
   email-reply-parser: 3.0.1
   eve: 1.5.0
   hono: 4.13.28
-  imapflow: 2.9.1
+  imapflow: 2.15.2
   mailauth: 8.2.4
-  nodemailer: 10.2.1
+  nodemailer: 10.6.11
   ollama-ai-provider-v2: 4.1.0
   oxlint: 1.89.0
   oxlint-tsgolint: 7.0.2005

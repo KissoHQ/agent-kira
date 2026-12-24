@@ -46,6 +46,26 @@ describe("storeInboundMessage", () => {
     expect(await getDatabase().select().from(messages)).toHaveLength(1);
   });
 
+  it("stores a message with characters that PostgreSQL refuses", async () => {
+    await storeInboundMessage(getAppDatabase(), {
+      ...slackMessage,
+      subject: "Panier\0",
+      bodyText: `Le panier\0 ${"😀".slice(0, 1)}`,
+      raw: { text: "Le panier\0", half: "😀".slice(1) },
+      attachments: [{ filename: "a\0.png", contentType: "image/png\0", sizeBytes: 1 }],
+    });
+
+    const [message] = await getDatabase().select().from(messages);
+    expect(message).toMatchObject({
+      subject: "Panier\u{FFFD}",
+      bodyText: "Le panier\u{FFFD} \u{FFFD}",
+      raw: { text: "Le panier\u{FFFD}", half: "\u{FFFD}" },
+    });
+    expect(await getDatabase().select().from(attachments)).toMatchObject([
+      { filename: "a\u{FFFD}.png" },
+    ]);
+  });
+
   it("groups the messages of a thread in one conversation", async () => {
     await storeInboundMessage(getAppDatabase(), slackMessage);
     await storeOutboundMessage(getAppDatabase(), {

@@ -2,6 +2,7 @@ import { and, eq, sql } from "drizzle-orm";
 
 import type { Database } from "../db/client.ts";
 import { attachments, conversations, messages } from "../db/schema.ts";
+import { storable, storableText } from "./storable.ts";
 
 type Channel = (typeof messages.$inferSelect)["channel"];
 
@@ -62,8 +63,9 @@ async function storeMessage(
   message: ChannelMessage,
   direction: "INBOUND" | "OUTBOUND",
 ): Promise<StoredMessage> {
-  const subject = message.subject == null ? null : cutText(message.subject, maxSubjectLength);
-  const bodyText = cutText(message.bodyText, maxBodyTextLength);
+  const subject =
+    message.subject == null ? null : storableText(cutText(message.subject, maxSubjectLength));
+  const bodyText = storableText(cutText(message.bodyText, maxBodyTextLength));
   return db.transaction(async (tx) => {
     // The no-op update makes the row come back when the conversation already exists.
     const [conversation] = await tx
@@ -91,7 +93,7 @@ async function storeMessage(
         sender: message.sender,
         subject,
         bodyText,
-        raw: message.raw ?? {},
+        raw: storable(message.raw ?? {}),
         isCut: message.isCut ?? false,
         inReplyTo: message.inReplyTo ?? null,
         sentAt: message.sentAt,
@@ -104,8 +106,8 @@ async function storeMessage(
         await tx.insert(attachments).values(
           files.map((file) => ({
             messageId: inserted.id,
-            filename: file.filename,
-            contentType: file.contentType,
+            filename: storableText(file.filename),
+            contentType: storableText(file.contentType),
             sizeBytes: file.sizeBytes,
             storageRef: file.storageRef ?? null,
           })),

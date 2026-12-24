@@ -8,6 +8,7 @@ import {
   listUnhandledMessages,
   markHandled,
   markReplySent,
+  originalOf,
   recordFailedAttempt,
   requestReferenceOf,
 } from "./handling.ts";
@@ -37,9 +38,18 @@ describe("message handling", () => {
     expect(unhandled[0]).toMatchObject({
       externalId: "<1@acme.example>",
       conversationExternalId: "<thread@acme.example>",
-      raw: { id: "<1@acme.example>" },
     });
     expect(await listUnhandledMessages(getAppDatabase(), "SLACK")).toEqual([]);
+  });
+
+  it("gives the original of one message, which the lists leave out since it can be large", async () => {
+    const stored = await storeInboundMessage(getAppDatabase(), message("<1@acme.example>"));
+
+    expect(await originalOf(getAppDatabase(), stored.messageId)).toEqual({
+      id: "<1@acme.example>",
+    });
+    const [listed] = await listUnhandledMessages(getAppDatabase(), "EMAIL");
+    expect(listed).not.toHaveProperty("raw");
   });
 
   it("no longer lists a handled message", async () => {
@@ -71,7 +81,6 @@ describe("message handling", () => {
         messageId: answered.messageId,
         externalId: "<1@acme.example>",
         conversationExternalId: "<thread@acme.example>",
-        raw: { id: "<1@acme.example>" },
         reply: "Votre demande est REQ-0001.",
       },
     ]);

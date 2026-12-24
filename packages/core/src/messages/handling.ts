@@ -14,8 +14,6 @@ export interface UnhandledMessage {
   // The message and its conversation, as named by their channel.
   externalId: string;
   conversationExternalId: string;
-  // Original payload stored by the channel adapter, from which the adapter can handle it again.
-  raw: unknown;
   handlingAttempts: number;
 }
 
@@ -45,6 +43,16 @@ export async function handledAtOf(db: Database, messageId: string): Promise<Date
   return row?.handledAt ?? undefined;
 }
 
+// The original payload of a message, as its channel adapter stored it. It is read one message at a
+// time, and not with the lists below: an email can take megabytes, and many can wait together.
+export async function originalOf(db: Database, messageId: string): Promise<unknown> {
+  const [row] = await db
+    .select({ raw: messages.raw })
+    .from(messages)
+    .where(eq(messages.id, messageId));
+  return row?.raw;
+}
+
 // The reference of the request a message is filed under, as recorded by the system, or undefined.
 // Unlike a reference in a text, it cannot name a request the sender did not make.
 export async function requestReferenceOf(
@@ -68,8 +76,6 @@ export interface PendingReply {
   messageId: string;
   externalId: string;
   conversationExternalId: string;
-  // Original payload of the message, from which the adapter knows where to answer.
-  raw: unknown;
   reply: string;
 }
 
@@ -81,7 +87,6 @@ export async function listPendingReplies(db: Database, channel: Channel): Promis
       messageId: messages.id,
       externalId: messages.externalId,
       conversationExternalId: conversations.externalId,
-      raw: messages.raw,
       reply: messages.pendingReply,
     })
     .from(messages)
@@ -115,7 +120,6 @@ export async function listUnhandledMessages(
       messageId: messages.id,
       externalId: messages.externalId,
       conversationExternalId: conversations.externalId,
-      raw: messages.raw,
       handlingAttempts: messages.handlingAttempts,
     })
     .from(messages)

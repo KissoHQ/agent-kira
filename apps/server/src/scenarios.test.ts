@@ -22,7 +22,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { useAgent } from "../test/agent.ts";
 import { rawEmail } from "../test/emails.ts";
 import { type HandledMessage, handleMessage } from "./agent/handle-message.ts";
-import { type OutgoingEmail, startEmailAdapter } from "./email/adapter.ts";
+import { type OutgoingEmail, type ReceivedEmail, startEmailAdapter } from "./email/adapter.ts";
 import { type SlackEventSource, startSlackAdapter } from "./slack/adapter.ts";
 
 const getDatabase = useTestDatabase();
@@ -72,7 +72,7 @@ async function requestRecord(reference: string): Promise<RequestRecord> {
 
 // The email adapter on a mailbox the test fills, with a sender that records the answers.
 async function emailChannel(handle: Handler) {
-  let deliver: ((mail: { uid: number; source: Uint8Array }) => Promise<void>) | undefined;
+  let deliver: ((mail: ReceivedEmail) => Promise<void>) | undefined;
   const sent: OutgoingEmail[] = [];
   let uid = 0;
   const adapter = await startEmailAdapter({
@@ -101,7 +101,7 @@ async function emailChannel(handle: Handler) {
     sent,
     receive: async (options: Parameters<typeof rawEmail>[0]) => {
       uid += 1;
-      await deliver?.({ uid, source: await rawEmail(options) });
+      await deliver?.({ uid, source: await rawEmail(options), isCut: false });
       await adapter.idle();
     },
   };

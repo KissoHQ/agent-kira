@@ -6,6 +6,7 @@ import {
   listUnhandledMessages,
   markHandled,
   markReplySent,
+  originalOf,
   type Database,
   storeInboundMessage,
   storeOutboundMessage,
@@ -27,10 +28,17 @@ import { isPermanentSmtpError } from "./errors.ts";
 import { type ParsedEmail, parseEmail } from "./parse.ts";
 import { checkSender, isAutomatic, type SenderCheck, type TrustSettings } from "./policy.ts";
 
+export interface ReceivedEmail {
+  uid: number;
+  source: Uint8Array;
+  // The email is larger than what is read of it: the source is only its beginning.
+  isCut: boolean;
+}
+
 // The parts of the mail clients the adapter uses, so tests can replace them.
 export interface Mailbox {
   // Calls the listener for every unread email, then for each new one as it arrives.
-  watch(listener: (mail: { uid: number; source: Uint8Array }) => Promise<void>): Promise<void>;
+  watch(listener: (mail: ReceivedEmail) => Promise<void>): Promise<void>;
   markSeen(uid: number): Promise<void>;
 }
 
@@ -247,8 +255,11 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
     }
   }
 
-  async function receive(mail: { uid: number; source: Uint8Array }): Promise<void> {
+  async function receive(mail: ReceivedEmail): Promise<void> {
     const email = await parseEmail(mail.source);
+    if (mail.isCut) {
+      logger.info(`Email ${mail.uid} is too large to be read whole: only its beginning was read`);
+    }
     const thread = await threadOf(db, email);
     const stored = await storeInboundMessage(db, {
       channel: "EMAIL",
@@ -263,6 +274,7 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
         headers: email.headers,
         recipients: email.recipients,
         attachments: email.attachments,
+        isCut: mail.isCut,
       },
       sentAt: email.sentAt,
       inReplyTo: email.inReplyTo,
@@ -279,47 +291,40 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
     await options.mailbox.markSeen(mail.uid);
   }
 
-  // Emails stored before a restart but never handled are handled first, from their original source,
-  // after the answers that were kept but not sent yet.
+  // Reads a stored email again from its original source. Undefined when the source is gone, such as
+  // after an erasure: the email cannot be read again.
+  async function readStored(messageId: string) {
+    const original = storedSource.safeParse(await originalOf(db, messageId));
+    if (!original.success) {
+      return undefined;
+    }
+    const email = await parseEmail(Buffer.from(original.data.source, "base64"));
+    return { email, thread: await threadOf(db, email) };
+  }
+
+  // Emails stored before a restart but never handled are handled first, in their order, after the
+  // answers that were kept but not sent yet. Each one is loaded when its turn comes: many emails
+  // waiting together do not have to fit in memory.
   async function recoverUnhandled(): Promise<void> {
     const [pending, unhandled] = await Promise.all([
       listPendingReplies(db, "EMAIL"),
       listUnhandledMessages(db, "EMAIL"),
     ]);
-    const prepare = async (stored: { messageId: string; raw: unknown }) => {
-      const source = storedSource.safeParse(stored.raw);
-      if (!source.success) {
-        return undefined;
-      }
-      const email = await parseEmail(Buffer.from(source.data.source, "base64"));
-      return { email, thread: await threadOf(db, email), messageId: stored.messageId };
-    };
-    const toSend = await Promise.all(
-      pending.map(async (stored) => ({ stored, item: await prepare(stored) })),
-    );
-    for (const { stored, item } of toSend) {
-      if (item === undefined) {
-        // Without its source, the email cannot be answered in its thread any more.
-        queue.push(() => markReplySent(db, stored.messageId));
-      } else {
-        queue.push(() => answer(item.email, item.thread, item.messageId, stored.reply));
-      }
+    for (const { messageId, reply } of pending) {
+      queue.push(async () => {
+        const stored = await readStored(messageId);
+        await (stored === undefined
+          ? markReplySent(db, messageId)
+          : answer(stored.email, stored.thread, messageId, reply));
+      });
     }
-    const prepared = await Promise.all(
-      unhandled.map(async (stored) => {
-        const item = await prepare(stored);
-        if (item === undefined) {
-          // Stored by an earlier version, without its source: it cannot be read again.
-          await markHandled(db, stored.messageId);
-        }
-        return item;
-      }),
-    );
-    // Queued in their order, oldest first.
-    for (const item of prepared) {
-      if (item !== undefined) {
-        queue.push(() => process(item.email, item.thread, item.messageId));
-      }
+    for (const { messageId } of unhandled) {
+      queue.push(async () => {
+        const stored = await readStored(messageId);
+        await (stored === undefined
+          ? markHandled(db, messageId)
+          : process(stored.email, stored.thread, messageId));
+      });
     }
   }
 

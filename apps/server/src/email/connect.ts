@@ -50,6 +50,11 @@ async function emailsToRead(
   return [...new Set([...unseen, ...arrived])].toSorted((a, b) => a - b);
 }
 
+// The most of an email that is read. Gmail lets a person attach 25 MB of files, which take a third
+// more once encoded, but most emails take a few kilobytes: beyond this size, the beginning is enough
+// to read the message, and the original stays in the mailbox. It bounds the memory of the server.
+export const maxEmailBytes = 25 * 1024 * 1024;
+
 // Waits between two connection attempts, so a mail server that is down is not flooded.
 const reconnectDelayMs = 10_000;
 
@@ -66,6 +71,7 @@ export function imapMailbox(
   cursorStore: CursorStore,
   // Waits between attempts to open the mailbox; by default from 10 seconds to 5 minutes.
   retryDelaysMs?: number[],
+  maxBytes = maxEmailBytes,
 ): Mailbox & { close: () => Promise<void> } {
   let client: ImapFlow | undefined;
   let closed = false;
@@ -82,11 +88,19 @@ export function imapMailbox(
           const uids = await emailsToRead(current, await cursorStore.load(), uidValidity);
           for (const uid of uids) {
             // oxlint-disable-next-line no-await-in-loop
-            const message = await current.fetchOne(String(uid), { source: true }, { uid: true });
+            const message = await current.fetchOne(
+              String(uid),
+              { size: true, source: { start: 0, maxLength: maxBytes } },
+              { uid: true },
+            );
             if (message !== false && message.source !== undefined) {
               // Emails are handed over one at a time, in the order of the mailbox.
               // oxlint-disable-next-line no-await-in-loop
-              await listener({ uid, source: message.source });
+              await listener({
+                uid,
+                source: message.source,
+                isCut: (message.size ?? 0) > maxBytes,
+              });
             }
             // Saved once the email is handed over: after a crash, it is read again, and the
             // adapter recognizes it by its Message-ID.

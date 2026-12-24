@@ -20,6 +20,7 @@ import type { HandledMessage } from "../agent/handle-message.ts";
 import {
   acknowledgementOf,
   type OutgoingEmail,
+  type ReceivedEmail,
   startEmailAdapter,
   verifiedReplyRate,
 } from "./adapter.ts";
@@ -52,7 +53,7 @@ async function fakeMail(
   // How many times the mail server refuses an answer before taking it.
   refusals = 0,
 ) {
-  let deliver: ((mail: { uid: number; source: Uint8Array }) => Promise<void>) | undefined;
+  let deliver: ((mail: ReceivedEmail) => Promise<void>) | undefined;
   const seen: number[] = [];
   const sent: OutgoingEmail[] = [];
   const handled: TurnInput[] = [];
@@ -94,7 +95,7 @@ async function fakeMail(
 
   async function deliverOnly(options: Mail.Options) {
     uid += 1;
-    await deliver?.({ uid, source: await rawEmail(options) });
+    await deliver?.({ uid, source: await rawEmail(options), isCut: false });
     return uid;
   }
   async function receive(options: Mail.Options) {
@@ -327,6 +328,20 @@ describe("startEmailAdapter", () => {
 
     expect(restarted.handled).toHaveLength(1);
     expect(restarted.sent[0]).toMatchObject({ inReplyTo: "<pending@acme.example>" });
+  });
+
+  it("handles at startup several waiting emails in their order", async () => {
+    const first = await fakeMail(() => new Promise(() => {}));
+    await first.deliverOnly({ messageId: "<one@acme.example>" });
+    await first.deliverOnly({ messageId: "<two@acme.example>" });
+
+    const restarted = await fakeMail(answered("ok"));
+    await restarted.idle();
+
+    expect(restarted.sent.map((email) => email.inReplyTo)).toEqual([
+      "<one@acme.example>",
+      "<two@acme.example>",
+    ]);
   });
 
   it("sends at startup an answer that was kept but not sent before a restart", async () => {

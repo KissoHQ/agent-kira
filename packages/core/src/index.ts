@@ -124,6 +124,7 @@ export {
   markReplySent,
   type PendingReply,
   maxHandlingAttempts,
+  originalOf,
   recordFailedAttempt,
   requestReferenceOf,
   type UnhandledMessage,

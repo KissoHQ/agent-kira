@@ -7,6 +7,7 @@ import { ImapFlow } from "imapflow";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
+import type { ReceivedEmail } from "./adapter.ts";
 import { type CursorStore, type MailServerSettings, imapMailbox, smtpSender } from "./connect.ts";
 import { parseEmail } from "./parse.ts";
 
@@ -119,7 +120,7 @@ async function until<T>(read: () => T | undefined | Promise<T | undefined>): Pro
 }
 
 describe("imapMailbox and smtpSender, against the local mail server", { timeout: 20_000 }, () => {
-  const received: { uid: number; source: Uint8Array }[] = [];
+  const received: ReceivedEmail[] = [];
   const mailbox = imapMailbox(settings, { error: () => {} }, memoryCursorStore());
   const sender = smtpSender(settings);
 
@@ -172,9 +173,9 @@ async function subjectsOf(received: { source: Uint8Array }[]) {
 }
 
 // Starts a mailbox like the agent does at startup, keeps what it hands over, then stops it.
-async function watchOnce(store: CursorStore) {
-  const received: { uid: number; source: Uint8Array }[] = [];
-  const mailbox = imapMailbox(settings, { error: () => {} }, store);
+async function watchOnce(store: CursorStore, maxBytes?: number) {
+  const received: ReceivedEmail[] = [];
+  const mailbox = imapMailbox(settings, { error: () => {} }, store, undefined, maxBytes);
   await mailbox.watch((mail) => {
     received.push(mail);
     return Promise.resolve();
@@ -204,6 +205,20 @@ describe("imapMailbox, after a restart", { timeout: 30_000 }, () => {
     await deliver("Encore non lu");
 
     expect(await subjectsOf(await watchOnce(memoryCursorStore()))).toEqual(["Encore non lu"]);
+  });
+
+  it("reads only the beginning of an email larger than the limit, and says so", async () => {
+    const store = memoryCursorStore();
+    await watchOnce(store);
+    await deliver("Un e-mail trop gros");
+
+    const [cut] = await watchOnce(store, 300);
+    expect(cut?.source.byteLength).toBe(300);
+    expect(cut?.isCut).toBe(true);
+
+    const [whole] = await watchOnce(memoryCursorStore());
+    expect(whole?.source.byteLength).toBeGreaterThan(300);
+    expect(whole?.isCut).toBe(false);
   });
 });
 

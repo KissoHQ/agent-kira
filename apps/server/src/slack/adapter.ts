@@ -5,6 +5,7 @@ import {
   listUnhandledMessages,
   markHandled,
   markReplySent,
+  originalOf,
   storeInboundMessage,
   storeOutboundMessage,
   type TurnInput,
@@ -198,25 +199,24 @@ export async function startSlackAdapter(
       listPendingReplies(db, "SLACK"),
       listUnhandledMessages(db, "SLACK"),
     ]);
+    const readStored = async (id: string) => parseSlackEvent(await originalOf(db, id), context);
     for (const stored of pending) {
-      const message = parseSlackEvent(stored.raw, context);
-      queue.push(() =>
-        message === undefined
+      queue.push(async () => {
+        const message = await readStored(stored.messageId);
+        await (message === undefined
           ? markReplySent(db, stored.messageId)
-          : answer(message, stored.messageId, stored.reply),
-      );
+          : answer(message, stored.messageId, stored.reply));
+      });
     }
-    const unreadable = [];
     // Queued in their order, oldest first.
     for (const stored of unhandled) {
-      const message = parseSlackEvent(stored.raw, context);
-      if (message === undefined) {
-        unreadable.push(stored.messageId);
-      } else {
-        queue.push(() => process(message, stored.messageId));
-      }
+      queue.push(async () => {
+        const message = await readStored(stored.messageId);
+        await (message === undefined
+          ? markHandled(db, stored.messageId)
+          : process(message, stored.messageId));
+      });
     }
-    await Promise.all(unreadable.map((id) => markHandled(db, id)));
   }
 
   // A database that is down at startup does not stop the channel: the messages stay unhandled and

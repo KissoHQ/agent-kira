@@ -10,6 +10,7 @@ import {
   type Database,
   listPendingReplies,
   listUnhandledMessages,
+  originalOf,
   readConversation,
   storeInboundMessage,
   storeOutboundMessage,
@@ -572,13 +573,15 @@ export async function createWidgetApp(options: WidgetOptions) {
     );
   }
   for (const stored of unhandledAtStart) {
-    const raw = rawSchema.safeParse(stored.raw);
-    const input: TurnInput = {
-      messageId: stored.messageId,
-      trust: raw.success && raw.data.verified ? "VERIFIED" : "UNVERIFIED",
-      channelAddress: raw.success ? raw.data.project : null,
-    };
-    queue.push(() => process(input, stored.conversationExternalId, stored.externalId, null));
+    queue.push(async () => {
+      const raw = rawSchema.safeParse(await originalOf(db, stored.messageId));
+      const input: TurnInput = {
+        messageId: stored.messageId,
+        trust: raw.success && raw.data.verified ? "VERIFIED" : "UNVERIFIED",
+        channelAddress: raw.success ? raw.data.project : null,
+      };
+      await process(input, stored.conversationExternalId, stored.externalId, null);
+    });
   }
 
   return { app, idle: queue.idle };

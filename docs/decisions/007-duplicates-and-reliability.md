@@ -42,10 +42,24 @@ Three operations of the business core serve the web interface: list the requests
 | Deduce unhandled messages from the data                          | A thanks message gets neither a request nor an answer, so it would look unhandled forever                                           |
 | **A `handled_at` marker and an attempt counter on each message** | **Chosen.** Explicit, cheap, and readable after a restart. Messages stored before the change are marked as handled by the migration |
 
+- An attempt is counted when it starts, so a message that stops the whole server is not handled forever.
 - A failed message is retried after 1 minute, then after 5 minutes. After the third failure, it is filed for a person as an `OTHER` request with no confidence, and the sender receives its reference.
-- At startup, each adapter handles again the messages that were stored but not handled: Slack from the stored event, email from what was read at reception. The original email is kept with the message, up to 25 MB.
+- At startup, each channel takes up again the messages that were stored but not handled, in their order, then the answers that were not sent. A message already handled is not handled twice, even when the channel delivers it again.
 - A connection to the database that is lost, waiting or in the middle of a transaction, such as when PostgreSQL restarts, fails the work that used it, and never stops the process. It is replaced by a new one. `drizzle-orm` 0.45 keeps the connection of a transaction whose first statement failed: it is given back after a second, or ten of them would leave no connection to anyone.
-- A database that is down at startup does not stop a channel: its messages stay unhandled until the next start.
+- A database that is down never loses a message. At startup, the waiting messages are listed again every 5 minutes until it answers. A message whose turn comes meanwhile waits too, and Slack or the mailbox gives again a message that could not be stored. An email that the database refuses three times while it answers stays unread in the mailbox, so it does not stop the next ones.
+
+### Order of the messages
+
+The model takes minutes on a CPU, so the order in which messages are handled decides how long people wait. Anyone can write to the mailbox or the widget.
+
+| Option                                                                        | Assessment                                                                                                                                                                             |
+| ----------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| One message at a time, in their order of arrival                              | A hundred emails of a stranger make every client wait for hours                                                                                                                        |
+| Refuse strangers when many messages wait                                      | A new client, or one who writes from another address, is lost                                                                                                                          |
+| A library of job queues over PostgreSQL, such as `pg-boss`                    | Made to share work between several servers. The messages table already says what waits, and one server handles a channel: a second list of the same work could disagree with the first |
+| **The messages table as the queue, and two lanes in memory for each channel** | **Chosen.** People the company knows, proved by the channel, never wait for strangers, and nobody is refused. The memory only holds identifiers, so a restart loses nothing            |
+
+In a lane, one message is handled at a time, and each sender has their turn, so someone who writes fifty messages does not make the others wait for all of them. The messages of one person are handled in their order, a message waiting to be retried included. Finding who wrote an email can take a question to the DNS, and sending an answer can fail for hours: both have a lane of their own. When both lanes work, a model on a CPU serves two messages at once, each one slower.
 
 ## Consequences
 

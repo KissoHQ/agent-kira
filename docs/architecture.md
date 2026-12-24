@@ -119,7 +119,7 @@ The programs connect with two restricted database roles, never as the owner. The
 ## Observability
 
 - **History of each request:** every decision of the agent is an event with its details, such as the classification, the model, the version of its instructions, the confidence and the reasons of a review. The web interface shows it.
-- **Logs:** the server writes one line per event on its standard output: the connection of each adapter, every failure with its message, and each run of the agent that a limit cut. Tool inputs and message texts are not logged. The agent writes the failures of its tools on its own output.
+- **Logs:** the server writes one line per event on its standard output: the connection of each adapter, every failure with its message, and each run of the agent that a limit cut. Tool inputs and message texts are not logged: every error goes through `describeError` (`packages/core/src/describe-error.ts`), which leaves out the values of a failed query, the answers of the model it quotes and the email addresses, and bounds its length. Messages are named by their ID in the database. The agent writes the failures of its tools on its own output, described the same way, which is also all the model learns about them. The web interface adds where the code failed to an unexpected error, without its text.
 - **Measures:** `pnpm eval:classification` and `pnpm eval:duplicates` measure the model on labeled messages, so a change of model or instructions can be compared. `pnpm eval:agent` measures the agent with the real model and computes its limits.
 
 ## Adding a channel

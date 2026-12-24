@@ -1,3 +1,6 @@
+import { once } from "node:events";
+import { connect, createServer } from "node:net";
+
 import { sql } from "drizzle-orm";
 import { afterEach, describe, expect, inject, it } from "vitest";
 
@@ -22,6 +25,38 @@ async function backendPid(current: DatabaseConnection): Promise<number> {
   return pid;
 }
 
+// Connections of a pool of node-postgres, by default.
+const poolSize = 10;
+
+// A way to the database that loses the connection when a statement goes through it.
+async function networkLosing(statement: string) {
+  const database = new URL(inject("testAppDatabaseUrl"));
+  const server = createServer((client) => {
+    const upstream = connect(Number(database.port || 5432), database.hostname);
+    client.on("data", (data) => {
+      if (data.includes(statement)) {
+        client.destroy();
+        upstream.destroy();
+      } else {
+        upstream.write(data);
+      }
+    });
+    upstream.on("data", (data) => client.write(data));
+    client.on("close", () => upstream.destroy());
+    upstream.on("close", () => client.destroy());
+    client.on("error", () => {});
+    upstream.on("error", () => {});
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  if (address === null || typeof address === "string") {
+    throw new Error("The network has no port");
+  }
+  const url = new URL(database);
+  url.host = `127.0.0.1:${address.port}`;
+  return { url: url.href, close: () => server.close() };
+}
+
 describe("connectDatabase", () => {
   it("reports a connection that the database closes, and keeps working with a new one", async () => {
     const errors: Error[] = [];
@@ -36,6 +71,49 @@ describe("connectDatabase", () => {
 
     expect(await backendPid(connection)).not.toBe(pid);
   });
+
+  it("survives the loss of a connection in the middle of a transaction", async () => {
+    const errors: Error[] = [];
+    const current = connectDatabase(inject("testAppDatabaseUrl"), {
+      onError: (error) => errors.push(error),
+    });
+    connection = current;
+
+    const transaction = current.db.transaction(async (tx) => {
+      const { rows } = await tx.execute<{ pid: number }>(sql`select pg_backend_pid() as pid`);
+      await getDatabase().execute(sql`select pg_terminate_backend(${rows[0]?.pid})`);
+      // Between two statements, nobody but the listener of the connection hears that it is lost.
+      await expect.poll(() => errors.length).toBe(1);
+      await tx.execute(sql`select 1`);
+    });
+
+    await expect(transaction).rejects.toThrow("Failed query: rollback");
+    expect(await pingDatabase(current.db)).toBe(true);
+    expect(errors).toHaveLength(1);
+  });
+
+  it("gives back the connections of the transactions that could not even start", async () => {
+    const errors: Error[] = [];
+    const network = await networkLosing("begin");
+    connection = connectDatabase(network.url, { onError: (error) => errors.push(error) });
+    const { db } = connection;
+
+    try {
+      // As many as the pool holds: one place lost for each would leave none.
+      const transactions = await Promise.allSettled(
+        Array.from({ length: poolSize }, () => db.transaction(async () => {})),
+      );
+      expect(transactions.map(({ status }) => status)).toEqual(
+        Array.from({ length: poolSize }, () => "rejected"),
+      );
+      expect(errors).toHaveLength(poolSize);
+      expect(await pingDatabase(db)).toBe(true);
+    } finally {
+      await connection.close();
+      connection = undefined;
+      network.close();
+    }
+  }, 15_000);
 
   it("stops a statement that runs longer than the limit", async () => {
     connection = connectDatabase(inject("testAppDatabaseUrl"), { statementTimeoutMs: 100 });

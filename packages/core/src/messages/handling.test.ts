@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import { describe, expect, it } from "vitest";
 
 import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
@@ -8,7 +10,7 @@ import {
   listUnhandledMessages,
   markHandled,
   markReplySent,
-  originalOf,
+  messageToResume,
   recordFailedAttempt,
   requestReferenceOf,
 } from "./handling.ts";
@@ -42,12 +44,21 @@ describe("message handling", () => {
     expect(await listUnhandledMessages(getAppDatabase(), "SLACK")).toEqual([]);
   });
 
-  it("gives the original of one message, which the lists leave out since it can be large", async () => {
-    const stored = await storeInboundMessage(getAppDatabase(), message("<1@acme.example>"));
-
-    expect(await originalOf(getAppDatabase(), stored.messageId)).toEqual({
-      id: "<1@acme.example>",
+  it("loads one message to go on with it, without the source, which can be large", async () => {
+    const stored = await storeInboundMessage(getAppDatabase(), {
+      ...message("<1@acme.example>"),
+      subject: "Panier",
+      raw: { id: "<1@acme.example>", source: "RnJvbTog" },
     });
+
+    expect(await messageToResume(getAppDatabase(), stored.messageId)).toEqual({
+      externalId: "<1@acme.example>",
+      conversationExternalId: "<thread@acme.example>",
+      sender: "alice.martin@acme.example",
+      subject: "Panier",
+      raw: { id: "<1@acme.example>" },
+    });
+    expect(await messageToResume(getAppDatabase(), randomUUID())).toBeUndefined();
     const [listed] = await listUnhandledMessages(getAppDatabase(), "EMAIL");
     expect(listed).not.toHaveProperty("raw");
   });

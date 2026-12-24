@@ -17,6 +17,8 @@ export interface ChannelMessage {
   bodyText: string;
   // Original payload, kept to always be able to go back to the source.
   raw: unknown;
+  // Only the beginning of the message was read, because of its size.
+  isCut?: boolean;
   sentAt: Date;
   inReplyTo?: string | null;
   // Files attached to the message, with where the channel stored the file itself, if it did.
@@ -90,6 +92,7 @@ async function storeMessage(
         subject,
         bodyText,
         raw: message.raw ?? {},
+        isCut: message.isCut ?? false,
         inReplyTo: message.inReplyTo ?? null,
         sentAt: message.sentAt,
       })

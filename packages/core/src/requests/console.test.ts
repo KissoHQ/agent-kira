@@ -188,9 +188,8 @@ describe("getRequestRecord", () => {
   it("tells that an email was too large to be read whole", async () => {
     const reference = await portalRequest("Panier vide");
     const before = await getRequestRecord(getAppDatabase(), reference);
-    await getDatabase()
-      .update(messages)
-      .set({ raw: { isCut: true } });
+    // It stays known once the original is emptied, as by the purge.
+    await getDatabase().update(messages).set({ isCut: true, raw: {} });
     const after = await getRequestRecord(getAppDatabase(), reference);
 
     expect(before?.messages.map((message) => message.isCut)).toEqual([false]);

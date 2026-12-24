@@ -16,7 +16,7 @@ import {
   createSerialQueue,
   defaultRetryDelaysMs,
   handleReliably,
-  pushWithOriginal,
+  resumeStored,
 } from "../reliable-handling.ts";
 import { isPermanentSlackError } from "./errors.ts";
 import { parseSlackEvent, type SlackMessage } from "./events.ts";
@@ -202,11 +202,11 @@ export async function startSlackAdapter(
       listUnhandledMessages(db, "SLACK"),
     ]);
     for (const { messageId: id, reply } of pending) {
-      pushWithOriginal(
+      resumeStored(
         { db, queue, logger },
         id,
-        async (original) => {
-          const message = parseSlackEvent(original, context);
+        async (stored) => {
+          const message = parseSlackEvent(stored?.raw, context);
           await (message === undefined ? markReplySent(db, id) : answer(message, id, reply));
         },
         options.unrecordedRetryDelayMs,
@@ -214,11 +214,11 @@ export async function startSlackAdapter(
     }
     // Queued in their order, oldest first.
     for (const { messageId: id } of unhandled) {
-      pushWithOriginal(
+      resumeStored(
         { db, queue, logger },
         id,
-        async (original) => {
-          const message = parseSlackEvent(original, context);
+        async (stored) => {
+          const message = parseSlackEvent(stored?.raw, context);
           await (message === undefined ? markHandled(db, id) : process(message, id));
         },
         options.unrecordedRetryDelayMs,

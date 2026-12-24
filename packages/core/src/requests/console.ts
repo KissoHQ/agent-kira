@@ -253,8 +253,7 @@ async function requestMessages(db: Database, requestId: string) {
       subject: messages.subject,
       bodyText: messages.bodyText,
       sentAt: messages.sentAt,
-      // Null when the original was emptied, or does not come from an email.
-      isCut: sql<boolean | null>`${messages.raw} -> 'isCut' = 'true'::jsonb`,
+      isCut: messages.isCut,
     })
     .from(messages)
     .leftJoin(contacts, eq(contacts.id, messages.authorContactId))
@@ -288,7 +287,7 @@ async function requestMessages(db: Database, requestId: string) {
     subject: row.subject,
     bodyText: row.bodyText,
     sentAt: row.sentAt.toISOString(),
-    isCut: row.isCut ?? false,
+    isCut: row.isCut,
     attachments: files
       .filter((file) => file.messageId === row.id)
       .map(({ id, filename, contentType, sizeBytes, storageRef }) => ({

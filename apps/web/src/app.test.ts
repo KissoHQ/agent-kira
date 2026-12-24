@@ -529,7 +529,7 @@ describe("pages", () => {
     expect(await page()).not.toContain("E-mail trop volumineux");
     await getDatabase()
       .update(messages)
-      .set({ raw: { isCut: true } });
+      .set({ isCut: true });
     expect(await page()).toContain("E-mail trop volumineux : seul son début a été lu.");
   });
 

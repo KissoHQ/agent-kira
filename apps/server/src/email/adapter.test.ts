@@ -323,15 +323,35 @@ describe("startEmailAdapter", () => {
     ]);
   });
 
-  it("handles at startup the emails stored before a restart, from their original source", async () => {
+  it("handles at startup the emails stored before a restart, without reading them again", async () => {
     const first = await fakeMail(() => new Promise(() => {}));
-    await first.deliverOnly({ messageId: "<pending@acme.example>" });
+    await first.deliverOnly({
+      messageId: "<pending@acme.example>",
+      to: ["shop@requests.example", address],
+      subject: "Panier",
+      references: ["<root@acme.example>", "<last@acme.example>"],
+    });
+    // An email that could no longer be read, such as after stricter limits, is still handled.
+    const [stored] = await getDatabase().select().from(messages);
+    await getDatabase()
+      .update(messages)
+      .set({ raw: { ...Object(stored?.raw), source: "not an email" } });
 
     const restarted = await fakeMail(answered("ok"));
     await restarted.idle();
 
-    expect(restarted.handled).toHaveLength(1);
-    expect(restarted.sent[0]).toMatchObject({ inReplyTo: "<pending@acme.example>" });
+    expect(restarted.handled).toEqual([
+      { messageId: expect.any(String), trust: "VERIFIED", channelAddress: "shop@requests.example" },
+    ]);
+    expect(restarted.sent).toEqual([
+      {
+        to: "alice.martin@acme.example",
+        subject: "Re: Panier",
+        text: "ok",
+        inReplyTo: "<pending@acme.example>",
+        references: ["<root@acme.example>", "<last@acme.example>", "<pending@acme.example>"],
+      },
+    ]);
   });
 
   it("loads each email waiting at startup when its turn comes, in their order", async () => {
@@ -375,6 +395,30 @@ describe("startEmailAdapter", () => {
     expect(await listUnhandledMessages(getAppDatabase(), "EMAIL")).toEqual([]);
   });
 
+  it("sends an answer kept before a restart even when the database fails just before", async () => {
+    // An answer kept for a sender who is not verified: its request is looked for before sending.
+    const stored = await storeInboundMessage(getAppDatabase(), {
+      channel: "EMAIL",
+      conversationExternalId: "<kept@acme.example>",
+      externalId: "<kept@acme.example>",
+      sender: "alice.martin@acme.example",
+      bodyText: "Bonjour",
+      raw: { headers: [], recipients: [address] },
+      sentAt: new Date(),
+    });
+    await markHandled(getAppDatabase(), stored.messageId, "not used");
+    let selects = 0;
+    // The lists of the waiting messages and the message are read, then the database goes away.
+    const db = failingWhen(getAppDatabase(), "select", () => (selects += 1) === 4);
+
+    const restarted = await fakeMail(answered("not used"), db, receivingServer);
+    await restarted.idle();
+
+    expect(selects).toBeGreaterThan(4);
+    expect(restarted.sent.map((email) => email.text)).toEqual([acknowledgementOf(undefined)]);
+    expect(await listPendingReplies(getAppDatabase(), "EMAIL")).toEqual([]);
+  });
+
   it("gives up an answer kept for an email whose original is gone", async () => {
     const stored = await storeInboundMessage(getAppDatabase(), {
       channel: "EMAIL",
@@ -401,18 +445,17 @@ describe("startEmailAdapter", () => {
     await mail.idle();
 
     const stored = await getDatabase().select().from(messages).orderBy(messages.receivedAt);
-    expect(stored[0]?.raw).toMatchObject({ isCut: true });
+    expect(stored.map((message) => message.isCut)).toEqual([true, false]);
   });
 
   it("sends at startup an answer that was kept but not sent before a restart", async () => {
-    const source = await rawEmail({ messageId: "<kept@acme.example>" });
     const stored = await storeInboundMessage(getAppDatabase(), {
       channel: "EMAIL",
       conversationExternalId: "<kept@acme.example>",
       externalId: "<kept@acme.example>",
       sender: "alice.martin@acme.example",
       bodyText: "Le bouton de validation ne fonctionne plus.",
-      raw: { source: Buffer.from(source).toString("base64") },
+      raw: { headers: [], recipients: [address] },
       sentAt: new Date(),
     });
     await markHandled(getAppDatabase(), stored.messageId, "Votre demande est REQ-0001.");

@@ -318,6 +318,21 @@ describe("startSlackAdapter", () => {
     expect(await listUnhandledMessages(getAppDatabase(), "SLACK")).toEqual([]);
   });
 
+  it("closes at startup the messages whose original is gone, such as after an erasure", async () => {
+    const kept = await storeMention("1793000000.000100");
+    await markHandled(getAppDatabase(), kept.messageId, "Votre demande est REQ-0001.");
+    await storeMention("1793000000.000200");
+    await getDatabase().update(messages).set({ raw: {} });
+
+    const slack = await fakeSlack(answered("not used"));
+    await slack.idle();
+
+    expect(slack.handled).toEqual([]);
+    expect(slack.posted).toEqual([]);
+    expect(await listPendingReplies(getAppDatabase(), "SLACK")).toEqual([]);
+    expect(await listUnhandledMessages(getAppDatabase(), "SLACK")).toEqual([]);
+  });
+
   it("handles at startup the messages stored before a restart but never handled", async () => {
     await storeMention("1793000000.000100");
 

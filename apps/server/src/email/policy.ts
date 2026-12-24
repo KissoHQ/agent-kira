@@ -10,7 +10,7 @@ export interface TrustSettings {
   trustAllSenders: boolean;
 }
 
-const header = (email: ParsedEmail, key: string) =>
+const header = (email: Pick<ParsedEmail, "headers">, key: string) =>
   email.headers.find((field) => field.key.toLowerCase() === key)?.value;
 
 const domainOf = (address: string) => address.slice(address.lastIndexOf("@") + 1).toLowerCase();
@@ -39,7 +39,10 @@ export interface SenderCheck {
 // A sender is verified only by the Authentication-Results header that the receiving server added,
 // which is the first one of the message: anyone can write such headers in the email they send.
 // DMARC must pass for the domain of the From address.
-export function checkSender(email: ParsedEmail, settings: TrustSettings): SenderCheck {
+export function checkSender(
+  email: Pick<ParsedEmail, "headers" | "from">,
+  settings: TrustSettings,
+): SenderCheck {
   if (settings.trustAllSenders) {
     return { trust: "VERIFIED", forged: false };
   }

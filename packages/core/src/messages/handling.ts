@@ -43,14 +43,35 @@ export async function handledAtOf(db: Database, messageId: string): Promise<Date
   return row?.handledAt ?? undefined;
 }
 
-// The original payload of a message, as its channel adapter stored it. It is read one message at a
-// time, and not with the lists below: an email can take megabytes, and many can wait together.
-export async function originalOf(db: Database, messageId: string): Promise<unknown> {
+// What a channel adapter needs to go on with a stored message.
+export interface MessageToResume {
+  externalId: string;
+  conversationExternalId: string;
+  sender: string;
+  subject: string | null;
+  // The original payload without its `source`, the whole text of an email: it can take 33 MB, and
+  // the other fields say what is needed to go on.
+  raw: unknown;
+}
+
+// Loads a stored message to go on with it, or undefined when it is gone. It is read one message at
+// a time, and not with the lists below, since many can wait together.
+export async function messageToResume(
+  db: Database,
+  messageId: string,
+): Promise<MessageToResume | undefined> {
   const [row] = await db
-    .select({ raw: messages.raw })
+    .select({
+      externalId: messages.externalId,
+      conversationExternalId: conversations.externalId,
+      sender: messages.sender,
+      subject: messages.subject,
+      raw: sql<unknown>`${messages.raw} - 'source'`,
+    })
     .from(messages)
+    .innerJoin(conversations, eq(conversations.id, messages.conversationId))
     .where(eq(messages.id, messageId));
-  return row?.raw;
+  return row;
 }
 
 // The reference of the request a message is filed under, as recorded by the system, or undefined.

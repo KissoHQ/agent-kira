@@ -7,6 +7,7 @@ import {
   markHandled,
   markReplySent,
   type Database,
+  type MessageToResume,
   storeInboundMessage,
   storeOutboundMessage,
   type RateLimit,
@@ -22,10 +23,10 @@ import {
   createSerialQueue,
   defaultRetryDelaysMs,
   handleReliably,
-  pushWithOriginal,
+  resumeStored,
 } from "../reliable-handling.ts";
 import { isPermanentSmtpError } from "./errors.ts";
-import { type ParsedEmail, parseEmail } from "./parse.ts";
+import { messageIds, type ParsedEmail, parseEmail } from "./parse.ts";
 import { checkSender, isAutomatic, type SenderCheck, type TrustSettings } from "./policy.ts";
 
 export interface ReceivedEmail {
@@ -82,7 +83,34 @@ export interface EmailAdapterOptions {
 export const unavailableReply =
   "Le service est momentanément indisponible et votre message n'a pas pu être traité. Merci de le renvoyer un peu plus tard.";
 
-const storedSource = z.object({ source: z.string() });
+// What the agent needs of an email to handle it and to answer it.
+type HandledEmail = Pick<
+  ParsedEmail,
+  "messageId" | "from" | "recipients" | "subject" | "references" | "headers"
+>;
+
+const storedFields = z.object({
+  headers: z.array(z.object({ key: z.string(), value: z.string() })),
+  recipients: z.array(z.string()),
+});
+
+// An email as it was read at reception. It is not read again from its source: that takes long for a
+// large email, and could fail. Undefined when its original is gone, such as after an erasure.
+function storedEmail(stored: MessageToResume | undefined): HandledEmail | undefined {
+  const fields = storedFields.safeParse(stored?.raw);
+  if (stored === undefined || !fields.success) {
+    return undefined;
+  }
+  const { headers, recipients } = fields.data;
+  return {
+    messageId: stored.externalId,
+    from: stored.sender,
+    recipients,
+    subject: stored.subject,
+    references: messageIds(headers.find(({ key }) => key === "references")?.value),
+    headers,
+  };
+}
 
 // The From address of an email that is not verified can be forged, to make the agent write to
 // someone else from the domain of the company. Such a sender never gets a text written from their
@@ -153,7 +181,7 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
     text: string;
   }
 
-  async function send(email: ParsedEmail, text: string): Promise<SentEmail> {
+  async function send(email: HandledEmail, text: string): Promise<SentEmail> {
     const subject = replySubject(email.subject, text);
     const sent = await options.sender.send({
       to: email.from,
@@ -165,7 +193,7 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
     return { messageId: sent.messageId, subject, text };
   }
 
-  async function record(email: ParsedEmail, thread: string, sent: SentEmail): Promise<void> {
+  async function record(email: HandledEmail, thread: string, sent: SentEmail): Promise<void> {
     await storeOutboundMessage(db, {
       channel: "EMAIL",
       conversationExternalId: thread,
@@ -184,7 +212,7 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
   // emails to one address. A fixed text of the system, such as the unavailability notice, is sent
   // as it is. Undefined when nothing is sent.
   function answerText(
-    email: ParsedEmail,
+    email: HandledEmail,
     sender: SenderCheck,
     text: { kind: "agent" | "system"; value: string },
     reference: string | undefined,
@@ -202,7 +230,7 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
   }
 
   // Sends the answer kept with a handled email, again later if the mail server refuses it.
-  async function answer(email: ParsedEmail, thread: string, messageId: string, reply: string) {
+  async function answer(email: HandledEmail, thread: string, messageId: string, reply: string) {
     const sender = checkSender(email, options.trust);
     const reference =
       sender.trust === "VERIFIED" ? undefined : await requestReferenceOf(db, messageId);
@@ -215,7 +243,7 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
     });
   }
 
-  async function process(email: ParsedEmail, thread: string, messageId: string): Promise<void> {
+  async function process(email: HandledEmail, thread: string, messageId: string): Promise<void> {
     const ownAddress = options.address.toLowerCase();
     const sender = checkSender(email, options.trust);
     try {
@@ -262,6 +290,9 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
     if (mail.isCut) {
       logger.info(`Email ${mail.uid} is too large to be read whole: only its beginning was read`);
     }
+    if (email.historyKeptBecause !== undefined) {
+      logger.info(`Email ${mail.uid} keeps its quoted history: ${email.historyKeptBecause}`);
+    }
     const thread = await threadOf(db, email);
     const stored = await storeInboundMessage(db, {
       channel: "EMAIL",
@@ -276,8 +307,8 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
         headers: email.headers,
         recipients: email.recipients,
         attachments: email.attachments,
-        isCut: mail.isCut,
       },
+      isCut: mail.isCut,
       sentAt: email.sentAt,
       inReplyTo: email.inReplyTo,
       attachments: email.attachments,
@@ -293,17 +324,6 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
     await options.mailbox.markSeen(mail.uid);
   }
 
-  // Reads a stored email again from its original source. Undefined when the source is gone, such as
-  // after an erasure: the email cannot be read again.
-  async function readAgain(payload: unknown) {
-    const original = storedSource.safeParse(payload);
-    if (!original.success) {
-      return undefined;
-    }
-    const email = await parseEmail(Buffer.from(original.data.source, "base64"));
-    return { email, thread: await threadOf(db, email) };
-  }
-
   // Emails stored before a restart but never handled are handled first, in their order, after the
   // answers that were kept but not sent yet. Each one is loaded when its turn comes: many emails
   // waiting together do not have to fit in memory.
@@ -313,27 +333,27 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
       listUnhandledMessages(db, "EMAIL"),
     ]);
     for (const { messageId, reply } of pending) {
-      pushWithOriginal(
+      resumeStored(
         { db, queue, logger },
         messageId,
-        async (original) => {
-          const stored = await readAgain(original);
-          await (stored === undefined
+        async (stored) => {
+          const email = storedEmail(stored);
+          await (stored === undefined || email === undefined
             ? markReplySent(db, messageId)
-            : answer(stored.email, stored.thread, messageId, reply));
+            : answer(email, stored.conversationExternalId, messageId, reply));
         },
         options.unrecordedRetryDelayMs,
       );
     }
     for (const { messageId } of unhandled) {
-      pushWithOriginal(
+      resumeStored(
         { db, queue, logger },
         messageId,
-        async (original) => {
-          const stored = await readAgain(original);
-          await (stored === undefined
+        async (stored) => {
+          const email = storedEmail(stored);
+          await (stored === undefined || email === undefined
             ? markHandled(db, messageId)
-            : process(stored.email, stored.thread, messageId));
+            : process(email, stored.conversationExternalId, messageId));
         },
         options.unrecordedRetryDelayMs,
       );

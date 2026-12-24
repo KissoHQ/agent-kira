@@ -28,7 +28,7 @@ import {
   createSerialQueue,
   defaultRetryDelaysMs,
   handleReliably,
-  pushWithOriginal,
+  resumeStored,
   unrecordedRetryDelayMs,
 } from "../reliable-handling.ts";
 import {
@@ -570,18 +570,18 @@ export async function createWidgetApp(options: WidgetOptions) {
       answer(stored.messageId, stored.conversationExternalId, stored.externalId, stored.reply),
     );
   }
-  for (const stored of unhandledAtStart) {
-    pushWithOriginal(
+  for (const { messageId, conversationExternalId, externalId } of unhandledAtStart) {
+    resumeStored(
       { db, queue, logger },
-      stored.messageId,
-      async (original) => {
-        const raw = rawSchema.safeParse(original);
+      messageId,
+      async (stored) => {
+        const raw = rawSchema.safeParse(stored?.raw);
         const input: TurnInput = {
-          messageId: stored.messageId,
+          messageId,
           trust: raw.success && raw.data.verified ? "VERIFIED" : "UNVERIFIED",
           channelAddress: raw.success ? raw.data.project : null,
         };
-        await process(input, stored.conversationExternalId, stored.externalId, null);
+        await process(input, conversationExternalId, externalId, null);
       },
       unrecordedDelayMs,
     );

@@ -248,6 +248,8 @@ export const messages = pgTable(
     bodyText: text("body_text").notNull(),
     // Original payload received from the channel, kept to always be able to go back to the source.
     raw: jsonb("raw").notNull(),
+    // Only the beginning of the message was read, because of its size: files are missing from it.
+    isCut: boolean("is_cut").notNull().default(false),
     inReplyTo: text("in_reply_to"),
     sentAt: timestamp("sent_at", { withTimezone: true }).notNull(),
     receivedAt: timestamp("received_at", { withTimezone: true }).notNull().defaultNow(),

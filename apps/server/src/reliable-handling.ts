@@ -5,7 +5,8 @@ import {
   markHandled,
   markReplySent,
   maxHandlingAttempts,
-  originalOf,
+  type MessageToResume,
+  messageToResume,
   prepareTurn,
   recordFailedAttempt,
   type TurnInput,
@@ -92,28 +93,22 @@ export interface DeliveryLogger {
   error(message: string, error: unknown): void;
 }
 
-// Runs a task on the original of a stored message when its turn comes in the queue, so the
-// originals of all the waiting messages are never in memory together. While the database cannot give
-// it, the message waits and is tried again: it does not need a restart of the server.
-export function pushWithOriginal(
+// Goes on with a stored message when its turn comes in the queue, so the originals of all the
+// waiting messages are never in memory together. While the database cannot be read, the message
+// waits and is tried again: it does not need a restart of the server. The task only fails before it
+// handled or answered anything, so running it again does nothing twice.
+export function resumeStored(
   { db, queue, logger }: { db: Database; queue: SerialQueue; logger: DeliveryLogger },
   messageId: string,
-  task: (original: unknown) => Promise<void>,
+  task: (stored: MessageToResume | undefined) => Promise<void>,
   retryDelayMs = unrecordedRetryDelayMs,
 ): void {
   const run = async (): Promise<void> => {
-    let original: unknown;
     try {
-      original = await originalOf(db, messageId);
+      await task(await messageToResume(db, messageId));
     } catch (error) {
-      logger.error(`Message ${messageId} could not be loaded, tried again later`, error);
+      logger.error(`Message ${messageId} could not be resumed, tried again later`, error);
       queue.later(retryDelayMs, run);
-      return;
-    }
-    try {
-      await task(original);
-    } catch (error) {
-      logger.error(`Message ${messageId} could not be resumed`, error);
     }
   };
   queue.push(run);

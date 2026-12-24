@@ -110,7 +110,7 @@ A message received or sent, on any channel.
 | `sent_at`           | When the author sent it                                                                                             |
 | `received_at`       | When the system received it                                                                                         |
 | `handled_at`        | When the system finished with an inbound message. Empty while it waits to be handled, so a restart handles it again |
-| `handling_attempts` | Failed attempts to handle the message                                                                               |
+| `handling_attempts` | Attempts to handle the message, counted when they start                                                             |
 | `pending_reply`     | The answer to an inbound message, kept from the moment it is handled until the channel has sent it                  |
 
 A message is stored only once for a given channel and external ID, so an email processed twice does not create a second request.

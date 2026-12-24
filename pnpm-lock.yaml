@@ -192,8 +192,8 @@ catalogs:
       specifier: 0.45.4
       version: 0.45.4
     email-reply-parser:
-      specifier: 2.3.9
-      version: 2.3.9
+      specifier: 3.0.1
+      version: 3.0.1
     eve:
       specifier: 1.5.0
       version: 1.5.0
@@ -219,8 +219,8 @@ catalogs:
       specifier: 8.23.1
       version: 8.23.1
     postal-mime:
-      specifier: 4.1.4
-      version: 4.1.4
+      specifier: 4.3.0
+      version: 4.3.0
     prettier:
       specifier: 3.9.10
       version: 3.9.10
@@ -311,7 +311,7 @@ importers:
         version: 8.2.0
       email-reply-parser:
         specifier: 'catalog:'
-        version: 2.3.9
+        version: 3.0.1
       hono:
         specifier: 'catalog:'
         version: 4.13.28
@@ -323,7 +323,7 @@ importers:
         version: 10.2.1
       postal-mime:
         specifier: 'catalog:'
-        version: 4.1.4
+        version: 4.3.0
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -1544,14 +1544,9 @@ packages:
       sqlite3:
         optional: true
 
-  email-reply-parser@2.3.9:
-    resolution: {integrity: sha512-k5w4cjqLSZABTyxkFHQLnMKJgrK2l6mPptmOnQHlwIosw86S05Xnupy4PPdw8XdXv/kXzn2PAnLfFMNFVUH4YQ==}
+  email-reply-parser@3.0.1:
+    resolution: {integrity: sha512-av/gT6PqI0Q5kVUFEHIHmahUnzlgUZIfF5QW47l/Ub6O0H9KcWG2MuziwjIe4IR2Fr/E+iS/3j6zumAouCOCIA==}
     engines: {node: '>= 22.0.0'}
-    peerDependencies:
-      re2: 1.x
-    peerDependenciesMeta:
-      re2:
-        optional: true
 
   encoding-japanese@2.4.0:
     resolution: {integrity: sha512-PE0KjlsDy9JSsoU4C2Q8NXb1kC4c+bZRac9ZvHXUE4q1Ht63gScKMdEy9jst9+Fi3M4eDkqzkEhBZvix4blP2A==}
@@ -2038,8 +2033,8 @@ packages:
     resolution: {integrity: sha512-r34yH/GlQpKZbU1BvFFqOjhISRo1MNx1tWYsYvmj6KIRHSPMT2+yHOEb1SG6NMvRoHRF0a07kCOox/9yakl1vg==}
     hasBin: true
 
-  postal-mime@4.1.4:
-    resolution: {integrity: sha512-+6Qsn7Q2TSLMScfN4X2VQIclPRKgDAtKhytQex3fVSV/+HgVaawtsQGzKYDQLQIBR7b4Vfg+88WRGvuF/kwLSw==}
+  postal-mime@4.3.0:
+    resolution: {integrity: sha512-RWFFAuKoC0VT8o13xIEwZSUO96xF3/H0Ig1rZ9hJX/RVU4BTWihTYrSR7zGbZHzIfEJPutFb6ideC7n+w3oA+A==}
     engines: {node: '>=20'}
 
   postcss@8.5.35:
@@ -3022,7 +3017,7 @@ snapshots:
       '@types/pg': 8.23.1
       pg: 8.23.1
 
-  email-reply-parser@2.3.9: {}
+  email-reply-parser@3.0.1: {}
 
   encoding-japanese@2.4.0: {}
 
@@ -3711,7 +3706,7 @@ snapshots:
       sonic-boom: 4.2.1
       thread-stream: 4.2.0
 
-  postal-mime@4.1.4: {}
+  postal-mime@4.3.0: {}
 
   postcss@8.5.35:
     dependencies:

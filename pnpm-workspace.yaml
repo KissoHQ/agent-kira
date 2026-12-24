@@ -24,7 +24,7 @@ catalog:
   ai: 7.0.177
   drizzle-kit: 0.31.11
   drizzle-orm: 0.45.4
-  email-reply-parser: 2.3.9
+  email-reply-parser: 3.0.1
   eve: 1.5.0
   hono: 4.13.28
   imapflow: 2.9.1
@@ -33,7 +33,7 @@ catalog:
   oxlint: 1.89.0
   oxlint-tsgolint: 7.0.2005
   pg: 8.23.1
-  postal-mime: 4.1.4
+  postal-mime: 4.3.0
   prettier: 3.9.10
   typescript: 7.0.2
   vitest: 4.1.12

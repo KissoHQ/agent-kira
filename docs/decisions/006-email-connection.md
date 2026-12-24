@@ -56,6 +56,20 @@ Following RFC 3834, an email is neither handled nor answered when it has an `Aut
 - A reply is attached to its conversation through `References`, or through the message named by `In-Reply-To` when a mail client keeps only that header.
 - The model reads the new part of the email. The whole text, the headers and the description of the attachments are kept with the message.
 
+## Emails made to block the agent
+
+Anyone can write to the agent, and the libraries that read an email can be slowed down on purpose: 100 KB of blank lines kept `email-reply-parser`, whose time grows with the square of the number of lines, busy for 90 seconds, during which the server answered nobody. The options compared:
+
+| Option                                                             | Result                                                                                                                             |
+| ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
+| Clean the text first, such as joining blank lines                  | Only covers the slow texts already known: the library tries about 30 patterns, several of which can be slow on other texts         |
+| The `re2` engine, which the library uses when it is installed      | Bounded time for the patterns, but a native module to compile and keep up to date, and the reading of the email itself stays apart |
+| **A thread of its own for each email, stopped after a time limit** | Covers every slow email, known or not, with Node.js alone (`node:worker_threads`), for about 30 ms per email                       |
+
+The thread gets the email and none of the settings of the server, and its memory is bounded: an email that fills it stops the thread, not the server. It hands over the email first, then the text without the quoted history, so an email whose history takes more than 2 seconds to find is still handled, with its whole text.
+
+An email is read up to 25 MB, asked for as a partial fetch (RFC 9051, section 6.4.5), and the emails waiting after a restart are loaded one at a time. Measured with an email of 25 MB made of blank lines, the worst case found, the process that read it took 620 MB at most, under the 1 GB of the container of the server.
+
 ## Consequences
 
 - Checked with the real model and the agent's Gmail account: an email from a registered contact, verified by DMARC, was added to the open request about the same problem, the answer arrived in the sender's Gmail thread, and the reply "Où en êtes-vous ?" in that thread was added to the same request.
@@ -72,6 +86,7 @@ Following RFC 3834, an email is neither handled nor answered when it has an `Aut
 - [Transition from less secure apps to OAuth](https://knowledge.workspace.google.com/admin/sync/transition-from-less-secure-apps-to-oauth) and [refresh token expiration](https://developers.google.com/identity/protocols/oauth2#expiration)
 - [RFC 9051, IMAP4rev2](https://www.rfc-editor.org/rfc/rfc9051.html): UIDs and UIDVALIDITY
 - [Outlook.com and Basic authentication](https://support.microsoft.com/en-us/office/f4202ebf-89c6-4a8a-bec3-3d60cf7deaef)
+- [Worker threads of Node.js](https://nodejs.org/api/worker_threads.html), with `resourceLimits` and `terminate`
 - [`imapflow`](https://imapflow.com/docs/), [`postal-mime`](https://github.com/postalsys/postal-mime), [`nodemailer`](https://nodemailer.com/), [`email-reply-parser`](https://github.com/crisp-oss/email-reply-parser)
 - [RFC 3834, Recommendations for Automatic Responses to Electronic Mail](https://www.rfc-editor.org/rfc/rfc3834.html)
 - [RFC 8601, Message Header Field for Indicating Message Authentication Status](https://www.rfc-editor.org/rfc/rfc8601.html)

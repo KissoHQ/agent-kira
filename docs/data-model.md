@@ -104,7 +104,8 @@ A message received or sent, on any channel.
 | `sender`            | Sender as given by the channel: email address or Slack user ID                                                      |
 | `subject`           | Email subject                                                                                                       |
 | `body_text`         | Text of the message                                                                                                 |
-| `raw`               | Original payload received from the channel, to always be able to go back to the source                              |
+| `raw`               | Original payload received from the channel, to always be able to go back to the source, up to 25 MB for an email    |
+| `is_cut`            | Whether only the beginning of the message was read, because of its size                                             |
 | `in_reply_to`       | External ID of the message it answers: the email Message-ID, or the Slack message an answer of the agent replies to |
 | `sent_at`           | When the author sent it                                                                                             |
 | `received_at`       | When the system received it                                                                                         |

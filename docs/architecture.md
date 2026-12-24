@@ -131,7 +131,7 @@ A new channel, such as Microsoft Teams, is a new adapter in `apps/server`. The a
 3. Decide whether the channel verified the sender, from what the channel itself proves, never from the content of the message.
 4. Handle each stored message through `handleReliably` with the shared `handle` of `createChannelHandler`, one message at a time, so a failure is retried and then filed for a person.
 5. Send the answer, then store it with `storeOutboundMessage`, with `inReplyTo` set to the external ID of the message it answers.
-6. At startup, handle again the messages returned by `listUnhandledMessages` for the channel, each one through `pushWithOriginal`, which loads its original when its turn comes and waits while the database is down.
+6. At startup, handle again the messages returned by `listUnhandledMessages` for the channel, each one through `resumeStored`, which loads it when its turn comes and waits while the database is down.
 7. Start in `apps/server/src/main.ts` only when its configuration is present, like Slack and Email.
 
 The Slack adapter (`apps/server/src/slack/`), the Email adapter (`apps/server/src/email/`) and the web widget (`apps/server/src/widget/`, [decision 011](decisions/011-web-widget.md)) follow these steps, and their tests show how to test an adapter with a fake channel. The widget was added this way, without changing the agent: its answer is stored in the conversation, which the browser reads.

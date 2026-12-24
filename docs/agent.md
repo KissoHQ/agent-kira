@@ -105,7 +105,7 @@ measures the judge again on these messages and their candidates, kept in [`packa
 
 Each inbound message records when it was handled (`handled_at`) and how many attempts failed (`handling_attempts`):
 
-- A message is marked as handled only once the agent handled it, or once it was filed for a person. A message still unhandled when the server restarts is handled again: the Slack adapter reads it from its stored event, and the email adapter from the original email, which is kept with the message.
+- A message is marked as handled only once the agent handled it, or once it was filed for a person. A message still unhandled when the server restarts is handled again: the Slack adapter reads it from its stored event, and the email adapter from what was read of the email at reception.
 - A failed attempt is retried after 1 minute, then after 5 minutes. After the third failure, the message is filed as an `OTHER` request with no confidence, waiting for a person, and the sender receives its reference.
 - Automatic emails, such as out-of-office replies, are marked as handled as soon as they are stored.
 

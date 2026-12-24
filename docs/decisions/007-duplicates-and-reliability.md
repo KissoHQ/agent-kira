@@ -46,7 +46,7 @@ Three operations of the business core serve the web interface: list the requests
 - A failed message is retried after 1 minute, then after 5 minutes. After the third failure, it is filed for a person as an `OTHER` request with no confidence, and the sender receives its reference.
 - At startup, each channel takes up again the messages that were stored but not handled, in their order, then the answers that were not sent. A message already handled is not handled twice, even when the channel delivers it again.
 - A connection to the database that is lost, waiting or in the middle of a transaction, such as when PostgreSQL restarts, fails the work that used it, and never stops the process. It is replaced by a new one. `drizzle-orm` 0.45 keeps the connection of a transaction whose first statement failed: it is given back after a second, or ten of them would leave no connection to anyone.
-- A database that is down never loses a message. At startup, the waiting messages are listed again every 5 minutes until it answers. A message whose turn comes meanwhile waits too, and Slack or the mailbox gives again a message that could not be stored. An email that the database refuses three times while it answers stays unread in the mailbox, so it does not stop the next ones.
+- A database that is down never loses a message. At startup, the waiting messages are listed again every 5 minutes until it answers. A message whose turn comes meanwhile waits too, and Slack or the mailbox gives again a message that could not be stored. An email that the database refuses three times while it answers is given to the team as an unreadable one ([decision 006](006-email-connection.md#emails-that-cannot-be-read)), so it does not stop the next ones.
 
 ### Order of the messages
 

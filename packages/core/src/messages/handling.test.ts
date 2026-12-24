@@ -57,6 +57,7 @@ describe("message handling", () => {
       conversationExternalId: "<thread@acme.example>",
       sender: "alice.martin@acme.example",
       subject: "Panier",
+      receivedAt: expect.any(Date),
       raw: { id: "<1@acme.example>" },
     });
     expect(await messageToResume(getAppDatabase(), randomUUID())).toBeUndefined();

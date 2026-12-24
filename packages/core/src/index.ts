@@ -93,6 +93,7 @@ export {
 } from "./requests/queries.ts";
 export { formatReference, parseReference } from "./requests/reference.ts";
 export {
+  dedicatedAddresses,
   prepareTurn,
   type Actor,
   type ProjectIdentification,

@@ -4,7 +4,7 @@ import type { Database } from "../db/client.ts";
 import { contacts, messages, projectChannels, projectContacts, projects } from "../db/schema.ts";
 
 // Set by the channel adapter: VERIFIED only when the channel proved who sent the message, such as a
-// valid Slack signature or an email that passed DMARC. The language model never sets it.
+// valid Slack signature or an email signed by the company of its sender. The language model never sets it.
 export type Trust = "VERIFIED" | "UNVERIFIED";
 
 // Who the agent acts for while it handles one message. Only a verified, known contact has rights.
@@ -89,6 +89,15 @@ async function findDedicatedProject(
       ),
     );
   return link?.projectId;
+}
+
+// Every address of a channel that is dedicated to a project, such as a forwarded email address.
+export async function dedicatedAddresses(db: Database, channel: Channel): Promise<string[]> {
+  const rows = await db
+    .select({ address: projectChannels.externalId })
+    .from(projectChannels)
+    .where(eq(projectChannels.channel, channel));
+  return rows.map(({ address }) => address);
 }
 
 // Project keys of the contact's projects written in the message, such as "SHOP" or "shop".

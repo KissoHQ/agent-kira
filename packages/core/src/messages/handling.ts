@@ -49,6 +49,7 @@ export interface MessageToResume {
   conversationExternalId: string;
   sender: string;
   subject: string | null;
+  receivedAt: Date;
   // The original payload without its `source`, the whole text of an email: it can take 33 MB, and
   // the other fields say what is needed to go on.
   raw: unknown;
@@ -66,6 +67,7 @@ export async function messageToResume(
       conversationExternalId: conversations.externalId,
       sender: messages.sender,
       subject: messages.subject,
+      receivedAt: messages.receivedAt,
       raw: sql<unknown>`${messages.raw} - 'source'`,
     })
     .from(messages)

@@ -1,0 +1,106 @@
+// A task gives the time to wait before it runs again, in milliseconds, or undefined once it is done.
+export type Task = () => Promise<number | undefined>;
+
+export interface Place {
+  // Lanes move at the same time: what waits in one never slows the others.
+  lane: string;
+  // Inside a lane, one task runs at a time, and each sender has their turn: someone who sends fifty
+  // messages does not make the others wait for all of them.
+  sender: string;
+}
+
+interface Lane {
+  // The senders with a task ready to run, in the order of their turns.
+  turns: string[];
+  // The tasks of each sender, in their order of arrival. The first one keeps its place while it
+  // waits to run again, so the messages of a person are always handled in the order they wrote them.
+  tasks: Map<string, Task[]>;
+  isRunning: boolean;
+}
+
+// Runs the tasks of many senders. A task that fails is reported, then runs again after a delay: only
+// a task that says it is done leaves the queue, so nothing is lost while the process lives.
+export function createFairQueue(options: {
+  onError: (error: unknown) => void;
+  errorDelayMs: number;
+}) {
+  const lanes = new Map<string, Lane>();
+  let count = 0;
+  const whenIdle: (() => void)[] = [];
+
+  async function attempt(task: Task): Promise<number | undefined> {
+    try {
+      return await task();
+    } catch (error) {
+      options.onError(error);
+      return options.errorDelayMs;
+    }
+  }
+
+  function finish(lane: Lane, sender: string, tasks: Task[]): void {
+    tasks.shift();
+    if (tasks.length === 0) {
+      lane.tasks.delete(sender);
+    } else {
+      lane.turns.push(sender);
+    }
+    count -= 1;
+    if (count === 0) {
+      for (const listener of whenIdle.splice(0)) {
+        listener();
+      }
+    }
+  }
+
+  async function run(lane: Lane): Promise<void> {
+    if (lane.isRunning) {
+      return;
+    }
+    lane.isRunning = true;
+    for (let sender = lane.turns.shift(); sender !== undefined; sender = lane.turns.shift()) {
+      const tasks = lane.tasks.get(sender) ?? [];
+      const [task] = tasks;
+      if (task !== undefined) {
+        // One at a time: this is what a lane is for.
+        // oxlint-disable-next-line no-await-in-loop
+        const delayMs = await attempt(task);
+        if (delayMs === undefined) {
+          finish(lane, sender, tasks);
+        } else {
+          const waiting = sender;
+          setTimeout(() => {
+            lane.turns.push(waiting);
+            void run(lane);
+          }, delayMs);
+        }
+      }
+    }
+    lane.isRunning = false;
+  }
+
+  return {
+    push({ lane: name, sender }: Place, task: Task): void {
+      const lane: Lane = lanes.get(name) ?? { turns: [], tasks: new Map(), isRunning: false };
+      lanes.set(name, lane);
+      count += 1;
+      const tasks = lane.tasks.get(sender);
+      if (tasks === undefined) {
+        lane.tasks.set(sender, [task]);
+        lane.turns.push(sender);
+      } else {
+        tasks.push(task);
+      }
+      void run(lane);
+    },
+    // Resolves once no task is left, those that wait to run again included.
+    async idle(): Promise<void> {
+      if (count > 0) {
+        await new Promise<void>((resolve) => {
+          whenIdle.push(resolve);
+        });
+      }
+    },
+  };
+}
+
+export type FairQueue = ReturnType<typeof createFairQueue>;

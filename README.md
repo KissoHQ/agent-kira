@@ -275,7 +275,7 @@ To erase a person on the server (see [Personal data](#personal-data)):
 docker compose -f compose.production.yaml run --rm tools node packages/core/scripts/erase-contact.ts --email bruno.leroy@globex.example --confirm
 ```
 
-The server, the agent and the web interface each run as one container: the server and the web interface keep the queue of messages and the limits of sign-in and of the widget in memory, and the agent keeps the session of each message in its own volume until the message is handled.
+The server, the agent and the web interface each run as one container: the server and the web interface keep the order of the waiting messages and the limits of sign-in and of the widget in memory, and the agent keeps the session of each message in its own volume until the message is handled.
 
 ## Web interface
 
@@ -473,6 +473,8 @@ agent-kira/
 │           ├── config.ts           Environment variables validation
 │           ├── logger.ts           One line per event on the standard output
 │           ├── channel-handler.ts  Database and agent shared by the channel adapters
+│           ├── inbox.ts            Waiting messages of a channel, taken up again after a restart
+│           ├── fair-queue.ts       Lanes that move at the same time, and turns between senders
 │           ├── reliable-handling.ts  Retries, and filing for a person after the last failure
 │           ├── retry.ts            Waits before reaching again a service that is down
 │           ├── readiness.ts        /health and /ready: database, model, agent and channels
@@ -523,7 +525,7 @@ agent-kira/
 │       │   ├── messages/
 │       │   │   ├── inbox.ts        Stores channel messages once, with their conversation
 │       │   │   ├── conversation.ts What a conversation said, where it started, who wrote in it
-│       │   │   ├── handling.ts     Which messages are handled, and the failed attempts
+│       │   │   ├── handling.ts     Which messages are handled, and the attempts
 │       │   │   └── mailbox-cursor.ts  How far the agent has read its mailbox
 │       │   ├── contacts/
 │       │   │   ├── save-contact.ts Registers a person who writes to the agent
@@ -597,7 +599,7 @@ All dependency versions are declared once in the `catalog` of `pnpm-workspace.ya
 
 ## Known limitations
 
-- Slack messages, emails and widget messages are handled one at a time. A message left unhandled by a restart is handled again at the next start.
+- On each channel, the people the company knows and the others are handled apart, one message at a time each, and each sender has their turn. A message left unhandled by a restart is handled again at the next start.
 - The agent works at most 2000 seconds (about 33 minutes) on one message, its rewrite included. Beyond, the message is filed for a person, who gets its reference.
 - An answer is kept with its message until the channel takes it. When Slack or the mail server refuses it, it is sent again after 1, 5 and 15 minutes, then every 15 minutes, and again after a restart. It is given up a day after its message was handled, counted from the database so a restart does not start again, or at once when the refusal is final: a Slack channel deleted or archived, the bot removed from it, an address or a message the mail server refuses for good. The log says so, and the request stays in the web interface. A Slack call waits at most 30 seconds.
 - When Slack or the mail server is unreachable at startup, the server tries again after 10 seconds, then waits longer each time, up to every 5 minutes.

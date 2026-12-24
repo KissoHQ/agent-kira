@@ -30,7 +30,7 @@ The P2 bonus of the brief asks for a widget that the client applications embed a
 
 - **Origins.** The routes answer the browsers of the allowed applications only, `WIDGET_ALLOWED_ORIGINS`.
 - **Files** ([OWASP File Upload Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html)): at most 3 files of 5 MB. The type is read from the first bytes of the file, never from what the browser declares: PNG, JPEG, PDF or UTF-8 text without null bytes. Files are written under random names in `ATTACHMENTS_DIR`, outside the code. The team downloads them from the web interface, behind its sign-in, always as a download and never shown in a page.
-- **Load.** Beyond 20 messages waiting for the agent, the widget asks people to come back later, since the model handles one message at a time.
+- **Load.** Beyond 20 messages waiting for the agent, the widget asks people to come back later, since the model takes minutes for each one on a CPU.
 - **Text.** The widget sets every text with `textContent`, so nothing the server returns can run in the page.
 
 ## Consequences

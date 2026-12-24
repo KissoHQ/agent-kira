@@ -26,7 +26,7 @@ Collaborators must be able to drive the system from Slack: create a request, add
 
 - The agent handles mentions, direct messages, and replies in threads it already follows. Other channel messages are acknowledged and ignored, without being stored.
 - Each message is stored before Slack is acknowledged, and queued before the acknowledgement, so a delivered message is not lost and a failed acknowledgement cannot leave it unhandled. A repeated delivery, including a mention that Slack sends both as a mention and as a channel message, is handled once, thanks to the unique message ID in the database.
-- Messages are handled one at a time, since the model runs on a CPU. A 👀 reaction tells the sender the message is being handled.
+- Messages are handled in turn, those of verified members of the organization apart from the others ([decision 007](007-duplicates-and-reliability.md#order-of-the-messages)). A 👀 reaction tells the sender the message is being handled.
 - The sender is verified, since the connection is authenticated, except for a member of another Slack organization, such as in a Slack Connect channel. Rights still come from the contact linked to the Slack member ID: an unknown user has none.
 - Slack only starts when both tokens are configured, so the server runs without it otherwise.
 
@@ -34,7 +34,7 @@ Collaborators must be able to drive the system from Slack: create a request, add
 
 - No public address, no tunnel, and no signature secret to manage.
 - The bot receives every message of the channels it is invited to, but only stores those addressed to it or continuing its threads.
-- The queue lives in memory: a message received while the server restarts stays stored, but is not handled again automatically.
+- A message whose handling is interrupted by a restart is handled again at the next start.
 
 ## Sources
 

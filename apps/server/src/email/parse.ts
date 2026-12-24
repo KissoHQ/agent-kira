@@ -1,4 +1,4 @@
-import { startReader } from "./process.ts";
+import { readInTurn, startReader } from "./process.ts";
 
 export interface EmailAttachment {
   filename: string;
@@ -53,10 +53,6 @@ export const defaultReadingLimits: ReadingLimits = {
 // The program that reads one email.
 const emailReader = new URL("parse-process.ts", import.meta.url);
 
-// The end of the last reading, so emails are read one at a time: a large one made to be slow takes
-// more than half of the memory of the server.
-let lastReading: Promise<unknown> = Promise.resolve();
-
 // Reads an email in a process of its own: anyone can write to the agent, and an email made to be slow
 // can take seconds or minutes to read, during which the server would answer nobody.
 export function parseEmail(
@@ -64,10 +60,7 @@ export function parseEmail(
   limits: Partial<ReadingLimits> = {},
   program = emailReader,
 ): Promise<ParsedEmail> {
-  const read = () => readApart(program, source, { ...defaultReadingLimits, ...limits });
-  const reading = lastReading.then(read, read);
-  lastReading = reading.catch(() => {});
-  return reading;
+  return readInTurn(() => readApart(program, source, { ...defaultReadingLimits, ...limits }));
 }
 
 async function readApart(

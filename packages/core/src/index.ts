@@ -117,6 +117,7 @@ export {
   type ConversationThread,
 } from "./messages/conversation.ts";
 export {
+  emailSourceOf,
   handledAtOf,
   listPendingReplies,
   listUnhandledMessages,

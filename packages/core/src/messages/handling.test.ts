@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
 import { type ChannelMessage, storeInboundMessage, storeOutboundMessage } from "./inbox.ts";
 import {
+  emailSourceOf,
   handledAtOf,
   listPendingReplies,
   listUnhandledMessages,
@@ -59,6 +60,7 @@ describe("message handling", () => {
       raw: { id: "<1@acme.example>" },
     });
     expect(await messageToResume(getAppDatabase(), randomUUID())).toBeUndefined();
+    expect(await emailSourceOf(getAppDatabase(), stored.messageId)).toBe("RnJvbTog");
     const [listed] = await listUnhandledMessages(getAppDatabase(), "EMAIL");
     expect(listed).not.toHaveProperty("raw");
   });

@@ -61,3 +61,14 @@ export function startReader<Step>(
     }
   };
 }
+
+// The end of the last reading, so emails are read one at a time: a large one made to be slow takes
+// half of the memory of the server.
+let lastReading: Promise<unknown> = Promise.resolve();
+
+// Runs a reading when the ones before it are over, whether they succeeded or not.
+export function readInTurn<Result>(read: () => Promise<Result>): Promise<Result> {
+  const reading = lastReading.then(read, read);
+  lastReading = reading.catch(() => {});
+  return reading;
+}

@@ -101,7 +101,12 @@ async function emailChannel(handle: Handler) {
     sent,
     receive: async (options: Parameters<typeof rawEmail>[0]) => {
       uid += 1;
-      await deliver?.({ uid, source: await rawEmail(options), isCut: false });
+      await deliver?.({
+        uid,
+        source: await rawEmail(options),
+        receivedAt: new Date(),
+        isCut: false,
+      });
       await adapter.idle();
     },
   };

@@ -74,6 +74,16 @@ export async function messageToResume(
   return row;
 }
 
+// The whole original of an email, in base64, or undefined when it is gone. It can take 33 MB: only for
+// what needs every byte, such as the check of a signature.
+export async function emailSourceOf(db: Database, messageId: string): Promise<string | undefined> {
+  const [row] = await db
+    .select({ source: sql<string | null>`${messages.raw} ->> 'source'` })
+    .from(messages)
+    .where(eq(messages.id, messageId));
+  return row?.source ?? undefined;
+}
+
 // The reference of the request a message is filed under, as recorded by the system, or undefined.
 // Unlike a reference in a text, it cannot name a request the sender did not make.
 export async function requestReferenceOf(

@@ -1,0 +1,117 @@
+import { generateKeyPairSync } from "node:crypto";
+import { createSocket } from "node:dgram";
+
+import { dkimSign } from "mailauth/lib/dkim/sign";
+import { afterAll, beforeAll } from "vitest";
+
+const selector = "s1";
+
+// A company that signs its emails, as its mail server does.
+export function signingCompany(domain: string) {
+  // A short key: it fits in one DNS answer.
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const rawPublicKey = publicKey.export({ type: "spki", format: "der" }).subarray(-32);
+  return {
+    dnsName: `${selector}._domainkey.${domain}`,
+    dnsText: `v=DKIM1; k=ed25519; p=${rawPublicKey.toString("base64")}`,
+    // The email with the signature of the company, over its whole text unless a length is given.
+    sign: async (
+      email: Uint8Array,
+      options: { maxBodyLength?: number; signedAt?: Date; expiresAt?: Date } = {},
+    ): Promise<Uint8Array> => {
+      // An email is sent with CRLF line ends, and the signature covers them.
+      const sent = Buffer.from(Buffer.from(email).toString().replaceAll(/\r?\n/g, "\r\n"));
+      const { signatures } = await dkimSign(sent, {
+        signTime: options.signedAt,
+        expires: options.expiresAt,
+        signatureData: [
+          {
+            signingDomain: domain,
+            selector,
+            algorithm: "ed25519-sha256",
+            privateKey: privateKey.export({ type: "pkcs8", format: "pem" }),
+            maxBodyLength: options.maxBodyLength,
+          },
+        ],
+      });
+      return Buffer.concat([Buffer.from(signatures), sent]);
+    },
+  };
+}
+
+export type SigningCompany = ReturnType<typeof signingCompany>;
+
+const headerLength = 12;
+const notFound = 3;
+const textRecord = 16;
+
+// Reads the name a DNS question asks about (RFC 1035, section 4.1.2).
+function questionOf(message: Buffer) {
+  const labels: string[] = [];
+  let offset = headerLength;
+  while ((message[offset] ?? 0) > 0) {
+    const length = message.readUInt8(offset);
+    labels.push(message.toString("latin1", offset + 1, offset + 1 + length));
+    offset += length + 1;
+  }
+  // The name ends with an empty label, then come the type and the class.
+  return { name: labels.join(".").toLowerCase(), end: offset + 5 };
+}
+
+function answerTo(message: Buffer, text: string | undefined): Buffer {
+  const { end } = questionOf(message);
+  const header = Buffer.alloc(headerLength);
+  message.copy(header, 0, 0, 2);
+  // An answer, with recursion available, and its code.
+  header.writeUInt16BE(0x81_80 + (text === undefined ? notFound : 0), 2);
+  header.writeUInt16BE(1, 4);
+  header.writeUInt16BE(text === undefined ? 0 : 1, 6);
+  const parts = [header, message.subarray(headerLength, end)];
+  if (text !== undefined) {
+    const record = Buffer.alloc(13);
+    // The name of the question, the type, the class, the lifetime, then the length of the text.
+    record.writeUInt16BE(0xc0_0c, 0);
+    record.writeUInt16BE(textRecord, 2);
+    record.writeUInt16BE(1, 4);
+    record.writeUInt16BE(text.length + 1, 10);
+    record.writeUInt8(text.length, 12);
+    parts.push(record, Buffer.from(text, "latin1"));
+  }
+  return Buffer.concat(parts);
+}
+
+// A DNS server on this machine that publishes the keys of the companies, for the tests of a file.
+// While `isDown` is true, it fails to answer, as a DNS server in trouble does.
+export function useCompanyDns(companies: SigningCompany[]) {
+  const socket = createSocket("udp4");
+  const serverFailure = 2;
+  const dns = { servers: [] as string[], isDown: false, questions: 0 };
+  socket.on("message", (message, from) => {
+    dns.questions += 1;
+    const { name } = questionOf(message);
+    const answer = answerTo(message, companies.find((c) => c.dnsName === name)?.dnsText);
+    if (dns.isDown) {
+      answer.writeUInt16BE(0x81_80 + serverFailure, 2);
+      answer.writeUInt16BE(0, 6);
+    }
+    socket.send(
+      dns.isDown ? answer.subarray(0, questionOf(message).end) : answer,
+      from.port,
+      from.address,
+    );
+  });
+  beforeAll(async () => {
+    await new Promise<void>((resolve) => {
+      socket.bind(0, "127.0.0.1", resolve);
+    });
+    dns.servers.push(`127.0.0.1:${socket.address().port}`);
+  });
+  afterAll(async () => {
+    await new Promise<void>((resolve) => {
+      socket.close(() => {
+        resolve();
+      });
+    });
+  });
+  return dns;
+}

@@ -17,6 +17,7 @@ import { useServerTestDatabase, useTestDatabase } from "@request-agent/core/test
 import type Mail from "nodemailer/lib/mailer";
 import { afterAll, describe, expect, it } from "vitest";
 
+import { signingCompany, useCompanyDns } from "../../test/company.ts";
 import { rawEmail } from "../../test/emails.ts";
 import { failingWhen } from "../../test/failing-database.ts";
 import type { HandledMessage } from "../agent/handle-message.ts";
@@ -44,10 +45,23 @@ afterAll(async () => {
 // A mailbox the test fills, and a sender that records what the adapter sends.
 // Every sender is verified, as with a receiving server that checked DMARC, unless a test says so.
 const everySenderVerified: TrustSettings = { trustedAuthservId: undefined, trustAllSenders: true };
+const acme = signingCompany("acme.example");
+const dns = useCompanyDns([acme]);
 const receivingServer: TrustSettings = {
   trustedAuthservId: "mx.requests.example",
   trustAllSenders: false,
+  dnsServers: dns.servers,
 };
+
+// An email of Alice that both proofs verify: the result of our receiving server, and the signature.
+async function signedByAcme(options: Mail.Options): Promise<Uint8Array> {
+  return Buffer.concat([
+    Buffer.from(
+      "Authentication-Results: mx.requests.example; dmarc=pass header.from=acme.example\r\n",
+    ),
+    await acme.sign(await rawEmail(options)),
+  ]);
+}
 
 async function fakeMail(
   handle: (input: TurnInput) => Promise<HandledMessage>,
@@ -98,17 +112,28 @@ async function fakeMail(
     sendRetryDelaysMs: [1, 1],
   });
 
-  async function deliverOnly(options: Mail.Options, isCut = false) {
+  async function deliverSource(source: Uint8Array, isCut = false) {
     uid += 1;
-    await deliver?.({ uid, source: await rawEmail(options), isCut });
+    await deliver?.({ uid, source, receivedAt: new Date(), isCut });
     return uid;
   }
+  const deliverOnly = async (options: Mail.Options, isCut = false) =>
+    deliverSource(await rawEmail(options), isCut);
   async function receive(options: Mail.Options) {
     const delivered = await deliverOnly(options);
     await adapter.idle();
     return delivered;
   }
-  return { receive, deliverOnly, seen, sent, handled, infos, idle: adapter.idle };
+  return {
+    receive,
+    deliverOnly,
+    deliverSource,
+    seen,
+    sent,
+    handled,
+    infos,
+    idle: adapter.idle,
+  };
 }
 
 const answered = (reply: string | null) => () => Promise.resolve({ reply, filedBySystem: false });
@@ -268,6 +293,60 @@ describe("startEmailAdapter", () => {
 
     expect(mail.handled).toHaveLength(1);
     expect(mail.sent).toEqual([]);
+  });
+
+  it("answers a verified sender with the text of the agent", async () => {
+    const mail = await fakeMail(answered("Votre demande REQ-0001."), undefined, receivingServer);
+
+    await mail.deliverSource(await signedByAcme({ messageId: "<signed@acme.example>" }));
+    await mail.idle();
+
+    expect(mail.handled[0]?.trust).toBe("VERIFIED");
+    expect(mail.sent.map((email) => email.text)).toEqual(["Votre demande REQ-0001."]);
+  });
+
+  it("checks a sender again later when the keys of their company cannot be asked", async () => {
+    const mail = await fakeMail(answered("Votre demande REQ-0001."), undefined, receivingServer);
+
+    dns.isDown = true;
+    const uid = await mail.deliverSource(await signedByAcme({ messageId: "<later@acme.example>" }));
+    dns.isDown = false;
+    // Stored and read at once, so it is not lost, but not handled yet.
+    expect(mail.seen).toEqual([uid]);
+    expect(mail.handled).toEqual([]);
+    await mail.idle();
+
+    expect(mail.handled.map((input) => input.trust)).toEqual(["VERIFIED"]);
+  });
+
+  it("gives an email to the team when its sender can never be checked", async () => {
+    const mail = await fakeMail(answered("Votre demande REQ-0001."), undefined, receivingServer);
+
+    dns.isDown = true;
+    try {
+      await mail.deliverSource(await signedByAcme({ messageId: "<never@acme.example>" }));
+      await mail.idle();
+    } finally {
+      dns.isDown = false;
+    }
+
+    expect(mail.handled.map((input) => input.trust)).toEqual(["UNVERIFIED"]);
+    expect(mail.sent.map((email) => email.text)).toEqual([acknowledgementOf(undefined)]);
+  });
+
+  it("keeps the check of a sender after a restart, even when the company changed its keys", async () => {
+    const first = await fakeMail(() => new Promise(() => {}), undefined, receivingServer);
+    await first.deliverSource(await signedByAcme({ messageId: "<kept@acme.example>" }));
+
+    dns.isDown = true;
+    try {
+      const restarted = await fakeMail(answered("Votre demande."), undefined, receivingServer);
+      await restarted.idle();
+      expect(restarted.handled.map((input) => input.trust)).toEqual(["VERIFIED"]);
+      expect(restarted.sent.map((email) => email.text)).toEqual(["Votre demande."]);
+    } finally {
+      dns.isDown = false;
+    }
   });
 
   it("sends at most one notice a day to a sender who is not verified", async () => {
@@ -454,29 +533,21 @@ describe("startEmailAdapter", () => {
     ]);
   });
 
-  it.each([
-    ["pass", "VERIFIED", ["ok"]],
-    // The address belongs to someone else: they must not get an answer.
-    ["fail", "UNVERIFIED", []],
-  ])(
-    "keeps after a restart what the mail server found about the sender: dmarc=%s",
-    async (result, trust, answers) => {
-      const first = await fakeMail(() => new Promise(() => {}));
-      await first.deliverOnly({
-        headers: {
-          "Authentication-Results": `mx.requests.example; dmarc=${result} header.from=acme.example`,
-        },
-      });
+  it("answers nobody after a restart when the mail server found that the sender is forged", async () => {
+    const first = await fakeMail(() => new Promise(() => {}), undefined, receivingServer);
+    await first.deliverOnly({
+      headers: {
+        "Authentication-Results": "mx.requests.example; dmarc=fail header.from=acme.example",
+      },
+    });
 
-      const restarted = await fakeMail(answered("ok"), undefined, receivingServer);
-      await restarted.idle();
+    const restarted = await fakeMail(answered("ok"), undefined, receivingServer);
+    await restarted.idle();
 
-      expect(restarted.handled).toMatchObject([{ trust }]);
-      expect(restarted.sent.map((email) => email.text)).toEqual(answers);
-      // The answer goes to the conversation of the email.
-      expect(await getDatabase().select().from(conversations)).toHaveLength(1);
-    },
-  );
+    expect(restarted.handled).toMatchObject([{ trust: "UNVERIFIED" }]);
+    expect(restarted.sent).toEqual([]);
+    expect(await getDatabase().select().from(conversations)).toHaveLength(1);
+  });
 
   it("sends at startup an answer that was kept but not sent before a restart", async () => {
     const stored = await storeInboundMessage(getAppDatabase(), {

@@ -219,6 +219,8 @@ describe("imapMailbox, after a restart", { timeout: 30_000 }, () => {
     expect(size).toBeGreaterThan(300);
     expect([whole?.isCut, exact?.isCut, cut?.isCut]).toEqual([false, false, true]);
     expect(cut?.source.byteLength).toBe(size - 1);
+    // The time the mail server got it, to the second.
+    expect(Math.abs(Date.now() - Number(whole?.receivedAt))).toBeLessThan(60_000);
   });
 
   it("reads 25 MB of an email at most when it is not told otherwise", async () => {

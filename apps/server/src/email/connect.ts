@@ -91,7 +91,7 @@ export function imapMailbox(
             // oxlint-disable-next-line no-await-in-loop
             const message = await current.fetchOne(
               String(uid),
-              { source: { start: 0, maxLength: maxBytes + 1 } },
+              { internalDate: true, source: { start: 0, maxLength: maxBytes + 1 } },
               { uid: true },
             );
             if (message !== false && message.source !== undefined) {
@@ -100,6 +100,7 @@ export function imapMailbox(
               await listener({
                 uid,
                 source: message.source.subarray(0, maxBytes),
+                receivedAt: new Date(message.internalDate ?? Date.now()),
                 isCut: message.source.byteLength > maxBytes,
               });
             }

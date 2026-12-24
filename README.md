@@ -475,6 +475,7 @@ agent-kira/
 │           ├── email/
 │           │   ├── parse.ts        Reads an email in a process of its own, with a time limit
 │           │   ├── parse-process.ts  That process: sender, thread, new text, attachments
+│           │   ├── address.ts      The usual form of an address, so a disguised domain is recognized
 │           │   ├── process.ts      Starts and stops such a process
 │           │   ├── policy.ts       Verified senders and automatic emails
 │           │   ├── adapter.ts      Stores, queues and answers emails

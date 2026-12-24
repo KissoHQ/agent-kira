@@ -1,3 +1,5 @@
+import type { Readable } from "node:stream";
+
 import type { Trust } from "@request-agent/core";
 
 import { usualDomain } from "./address.ts";
@@ -84,7 +86,18 @@ export interface SenderCheck {
   forged: boolean;
 }
 
-const unverified: SenderCheck = { trust: "UNVERIFIED", forged: false };
+export interface SenderOutcome {
+  // Undefined when the check cannot be made now, such as while DNS is down: it must be made again
+  // later.
+  sender: SenderCheck | undefined;
+  // Why the sender is not verified, for the log. Nothing of the email but the domain of the sender.
+  because?: string;
+}
+
+const unverified = (because: string): SenderOutcome => ({
+  sender: { trust: "UNVERIFIED", forged: false },
+  because,
+});
 
 // A sender is verified by two proofs, and one is not enough:
 // 1. our receiving server found that DMARC passed for the domain of the From address. Only the first
@@ -92,42 +105,53 @@ const unverified: SenderCheck = { trust: "UNVERIFIED", forged: false };
 //    in the email they send.
 // 2. the domain of the From address signed the email (DKIM), which is checked here: nobody else has
 //    its key, even someone who finds how to deceive the first proof.
-// Undefined when the second proof cannot be checked now, such as while DNS is down: the check must
-// be made again later.
 export async function checkSender(
   {
     email,
     source,
+    openWhole,
     receivedAt,
-  }: { email: Pick<ParsedEmail, "headers" | "from">; source: Uint8Array; receivedAt: Date },
+  }: {
+    email: Pick<ParsedEmail, "headers" | "from">;
+    source: Uint8Array;
+    // Gives the whole email when the source is only its beginning.
+    openWhole?: (() => Promise<Readable>) | undefined;
+    receivedAt: Date;
+  },
   settings: TrustSettings,
-): Promise<SenderCheck | undefined> {
+): Promise<SenderOutcome> {
   if (settings.trustAllSenders) {
-    return { trust: "VERIFIED", forged: false };
+    return { sender: { trust: "VERIFIED", forged: false } };
   }
   const added = header(email, "authentication-results");
   if (settings.trustedAuthservId === undefined || added === undefined) {
-    return unverified;
+    return unverified("no mail server is trusted to check it, or it wrote no result");
   }
   const dmarc = dmarcOf(added, settings.trustedAuthservId);
   // The server may keep the accents of a domain, or write it as in the DNS.
   const checked = usualDomain(dmarc?.domain ?? "");
   if (dmarc === undefined || checked === "" || checked !== usualDomain(domainOf(email.from))) {
-    return unverified;
+    return unverified("the trusted mail server gave no clear DMARC result for its domain");
   }
   if (dmarc.result !== "pass") {
-    return { trust: "UNVERIFIED", forged: dmarc.result === "fail" };
+    return {
+      sender: { trust: "UNVERIFIED", forged: dmarc.result === "fail" },
+      because: "DMARC did not pass for its domain",
+    };
   }
   const signature = await checkSignature({
     source,
+    openWhole,
     address: email.from,
     receivedAt,
     dnsServers: settings.dnsServers,
   });
-  if (signature === "unknown") {
-    return undefined;
+  if (signature.status === "valid") {
+    return { sender: { trust: "VERIFIED", forged: false } };
   }
-  return signature === "valid" ? { trust: "VERIFIED", forged: false } : unverified;
+  return signature.status === "unknown"
+    ? { sender: undefined, because: signature.because }
+    : unverified(signature.because);
 }
 
 // Robot addresses. The "no reply" ones are also recognized with a prefix, such as

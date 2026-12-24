@@ -1,3 +1,5 @@
+import type { Readable } from "node:stream";
+
 import type { MailboxCursor } from "@request-agent/core";
 
 import { ImapFlow, type SearchObject } from "imapflow";
@@ -55,6 +57,27 @@ async function emailsToRead(
 // to read the message, and the original stays in the mailbox. It bounds the memory of the server.
 export const maxEmailBytes = 25 * 1024 * 1024;
 
+// The whole email is asked for in parts of this size, to check the signature of one that is cut.
+const wholePartBytes = 1024 * 1024;
+
+// The whole email, read from the mailbox part after part.
+async function openWhole(client: ImapFlow, uid: number): Promise<Readable> {
+  const { content } = await client.download(String(uid), undefined, {
+    uid: true,
+    chunkSize: wholePartBytes,
+  });
+  if (content === undefined) {
+    throw new Error(`Email ${uid} is no longer in the mailbox`);
+  }
+  return content;
+}
+
+// When the mail server got the email. A server may give a date that cannot be read.
+export function receptionDate(internalDate: Date | string | undefined): Date {
+  const date = new Date(internalDate ?? Number.NaN);
+  return Number.isNaN(date.getTime()) ? new Date() : date;
+}
+
 // Waits between two connection attempts, so a mail server that is down is not flooded.
 const reconnectDelayMs = 10_000;
 
@@ -96,12 +119,14 @@ export function imapMailbox(
             );
             if (message !== false && message.source !== undefined) {
               // Emails are handed over one at a time, in the order of the mailbox.
+              const isCut = message.source.byteLength > maxBytes;
               // oxlint-disable-next-line no-await-in-loop
               await listener({
                 uid,
                 source: message.source.subarray(0, maxBytes),
-                receivedAt: new Date(message.internalDate ?? Date.now()),
-                isCut: message.source.byteLength > maxBytes,
+                receivedAt: receptionDate(message.internalDate),
+                isCut,
+                ...(isCut && { openWhole: () => openWhole(current, uid) }),
               });
             }
             // Saved once the email is handed over: after a crash, it is read again, and the

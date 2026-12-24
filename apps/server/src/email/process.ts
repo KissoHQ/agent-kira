@@ -1,5 +1,6 @@
 import { fork } from "node:child_process";
 import { once } from "node:events";
+import { type Readable, pipeline } from "node:stream";
 
 export interface ReaderListener<Step> {
   // What the program sends, in its order.
@@ -21,19 +22,21 @@ export function causeIn(written: string): string {
 // or to fill the memory keeps or stops this process, never the server. A thread is not enough: Node.js
 // does not always stop only the thread that exceeds its memory. The process gets the data to read
 // and none of the settings of the server, which hold its secrets. Gives the function that stops it,
-// which waits until it is gone, so its memory is free before the next one starts.
+// which waits until it is gone, so its memory is free before the next one starts. What is too large to
+// be sent at once comes as an input, which the process reads on its standard input.
 export function startReader<Step>(
   program: URL,
   data: object,
   memoryMb: number,
   { onStep, onStopped }: ReaderListener<Step>,
+  input?: Readable,
 ): () => Promise<void> {
   const reader = fork(program, {
     env: {},
     execArgv: [`--max-old-space-size=${memoryMb}`],
     // Keeps the bytes of the email and the dates as they are.
     serialization: "advanced",
-    stdio: ["ignore", "ignore", "pipe", "ipc"],
+    stdio: [input === undefined ? "ignore" : "pipe", "ignore", "pipe", "ipc"],
   });
   let written = "";
   reader.stderr?.setEncoding("utf8").on("data", (text: string) => {
@@ -50,6 +53,14 @@ export function startReader<Step>(
   if (reader.connected) {
     // A process that stopped before it got the data says so with its "close" event.
     reader.send(data, () => {});
+  }
+  if (input !== undefined && reader.stdin !== null) {
+    pipeline(input, reader.stdin, (error) => {
+      // The end of an input that failed looks like the end of the data: the process must not answer.
+      if (error) {
+        onStopped(error);
+      }
+    });
   }
   return async () => {
     const isRunning =

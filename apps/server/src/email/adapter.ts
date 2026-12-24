@@ -1,3 +1,5 @@
+import type { Readable } from "node:stream";
+
 import {
   conversationOfMessage,
   conversationSenderDomains,
@@ -37,6 +39,9 @@ export interface ReceivedEmail {
   receivedAt: Date;
   // The email is larger than what is read of it: the source is only its beginning.
   isCut: boolean;
+  // Gives the whole email, for the check of its signature. Only for an email that is cut, and only
+  // until the listener is done with it.
+  openWhole?: () => Promise<Readable>;
 }
 
 // The parts of the mail clients the adapter uses, so tests can replace them.
@@ -91,6 +96,8 @@ type HandledEmail = Pick<
   ParsedEmail,
   "messageId" | "from" | "recipients" | "subject" | "references" | "headers"
 >;
+
+const notVerified: SenderCheck = { trust: "UNVERIFIED", forged: false };
 
 // An email with the conversation it belongs to and the outcome of the check of its sender.
 interface CheckedEmail {
@@ -301,11 +308,21 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
   }
 
   // Undefined when the sender cannot be checked now: the check is made again later.
-  async function checkNow(email: HandledEmail, source: Uint8Array, receivedAt: Date) {
-    return checkSender({ email, source, receivedAt }, options.trust).catch((error: unknown) => {
+  async function checkNow(
+    email: HandledEmail,
+    mail: Pick<ReceivedEmail, "source" | "receivedAt" | "openWhole">,
+  ): Promise<SenderCheck | undefined> {
+    try {
+      const { sender, because } = await checkSender({ email, ...mail }, options.trust);
+      if (because !== undefined) {
+        const outcome = sender === undefined ? "could not be checked" : "is not verified";
+        logger.info(`The sender of ${email.messageId} ${outcome}: ${because}`);
+      }
+      return sender;
+    } catch (error) {
       logger.error(`The sender of ${email.messageId} could not be checked`, error);
       return undefined;
-    });
+    }
   }
 
   // Gives a stored email to the task when its turn comes, with its sender checked. While the sender
@@ -327,7 +344,10 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
       let { sender } = stored;
       if (sender === undefined) {
         const source = Buffer.from((await emailSourceOf(db, messageId)) ?? "", "base64");
-        sender = await checkNow(email, source, new Date(stored.receivedAt ?? Date.now()));
+        sender = await checkNow(email, {
+          source,
+          receivedAt: new Date(stored.receivedAt ?? Date.now()),
+        });
       }
       const delayMs = retryDelaysMs[attempt];
       if (sender === undefined && delayMs !== undefined) {
@@ -337,7 +357,7 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
         });
         return;
       }
-      await task({ email, thread, sender: sender ?? { trust: "UNVERIFIED", forged: false } });
+      await task({ email, thread, sender: sender ?? notVerified });
     };
     resumeStored({ db, queue, logger }, messageId, run, options.unrecordedRetryDelayMs);
   }
@@ -362,7 +382,11 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
     }
     const thread = await threadOf(db, email);
     const automatic = isAutomatic(email, options.address);
-    const sender = automatic ? undefined : await checkNow(email, mail.source, mail.receivedAt);
+    let sender = automatic ? undefined : await checkNow(email, mail);
+    // Only the beginning of an email that is cut is stored: its signature cannot be checked later.
+    if (mail.isCut && !automatic) {
+      sender ??= notVerified;
+    }
     const stored = await storeInboundMessage(db, {
       channel: "EMAIL",
       conversationExternalId: thread,

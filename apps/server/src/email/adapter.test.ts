@@ -1,3 +1,5 @@
+import { Readable } from "node:stream";
+
 import {
   attachments,
   connectDatabase,
@@ -17,7 +19,7 @@ import { useServerTestDatabase, useTestDatabase } from "@request-agent/core/test
 import type Mail from "nodemailer/lib/mailer";
 import { afterAll, describe, expect, it } from "vitest";
 
-import { signingCompany, useCompanyDns } from "../../test/company.ts";
+import { type SigningOptions, signingCompany, useCompanyDns } from "../../test/company.ts";
 import { rawEmail } from "../../test/emails.ts";
 import { failingWhen } from "../../test/failing-database.ts";
 import type { HandledMessage } from "../agent/handle-message.ts";
@@ -54,12 +56,12 @@ const receivingServer: TrustSettings = {
 };
 
 // An email of Alice that both proofs verify: the result of our receiving server, and the signature.
-async function signedByAcme(options: Mail.Options): Promise<Uint8Array> {
+async function signedByAcme(options: Mail.Options, signing?: SigningOptions): Promise<Uint8Array> {
   return Buffer.concat([
     Buffer.from(
       "Authentication-Results: mx.requests.example; dmarc=pass header.from=acme.example\r\n",
     ),
-    await acme.sign(await rawEmail(options)),
+    await acme.sign(await rawEmail(options), signing),
   ]);
 }
 
@@ -112,9 +114,13 @@ async function fakeMail(
     sendRetryDelaysMs: [1, 1],
   });
 
-  async function deliverSource(source: Uint8Array, isCut = false) {
+  async function deliverSource(
+    source: Uint8Array,
+    isCut = false,
+    more: Partial<ReceivedEmail> = {},
+  ) {
     uid += 1;
-    await deliver?.({ uid, source, receivedAt: new Date(), isCut });
+    await deliver?.({ uid, source, receivedAt: new Date(), isCut, ...more });
     return uid;
   }
   const deliverOnly = async (options: Mail.Options, isCut = false) =>
@@ -317,6 +323,74 @@ describe("startEmailAdapter", () => {
     await mail.idle();
 
     expect(mail.handled.map((input) => input.trust)).toEqual(["VERIFIED"]);
+    expect(mail.infos.slice(1)).toEqual([
+      "The sender of <later@acme.example> could not be checked: the signature of acme.example gave: temperror DNS failure: ESERVFAIL",
+    ]);
+  });
+
+  it("judges the signature at the time the mail server got the email, also after a restart", async () => {
+    const day = 24 * 60 * 60 * 1000;
+    const signedAt = new Date(Date.now() - 30 * day);
+    const source = await signedByAcme(
+      { messageId: "<old@acme.example>" },
+      { signedAt, expiresAt: new Date(signedAt.getTime() + 7 * day) },
+    );
+    const receivedAt = new Date(signedAt.getTime() + day);
+    const mail = await fakeMail(answered("Votre demande."), undefined, receivingServer);
+
+    // The check fails at first: the next one uses the date kept with the email.
+    dns.isDown = true;
+    await mail.deliverSource(source, false, { receivedAt });
+    dns.isDown = false;
+    await mail.idle();
+
+    expect(mail.handled.map((input) => input.trust)).toEqual(["VERIFIED"]);
+  });
+
+  it("gives an email at once to the team when the company of its sender did not sign it", async () => {
+    const mail = await fakeMail(answered("Votre demande."), undefined, receivingServer);
+    const header =
+      "Authentication-Results: mx.requests.example; dmarc=pass header.from=acme.example\r\n";
+
+    await mail.deliverSource(
+      Buffer.concat([
+        Buffer.from(header),
+        await rawEmail({ messageId: "<unsigned@acme.example>", text: "Un secret" }),
+      ]),
+    );
+    await mail.idle();
+
+    expect(mail.handled.map((input) => input.trust)).toEqual(["UNVERIFIED"]);
+    expect(mail.infos.slice(1)).toEqual([
+      "The sender of <unsigned@acme.example> is not verified: acme.example did not sign it",
+    ]);
+  });
+
+  it("verifies the sender of an email that is too large to be read whole", async () => {
+    const whole = Buffer.from(
+      await signedByAcme({ messageId: "<large@acme.example>", text: "Bonjour. ".repeat(1000) }),
+    );
+    const cut = whole.subarray(0, 2000);
+    const mail = await fakeMail(answered("Votre demande."), undefined, receivingServer);
+
+    await mail.deliverSource(cut, true, { openWhole: () => Promise.resolve(Readable.from(whole)) });
+    await mail.idle();
+
+    expect(mail.handled.map((input) => input.trust)).toEqual(["VERIFIED"]);
+  });
+
+  it("gives such an email to the team when it cannot be read again from the mailbox", async () => {
+    const whole = Buffer.from(
+      await signedByAcme({ messageId: "<gone@acme.example>", text: "Bonjour. ".repeat(1000) }),
+    );
+    const mail = await fakeMail(answered("Votre demande."), undefined, receivingServer);
+
+    await mail.deliverSource(whole.subarray(0, 2000), true, {
+      openWhole: () => Promise.reject(new Error("The email is gone")),
+    });
+    await mail.idle();
+
+    expect(mail.handled.map((input) => input.trust)).toEqual(["UNVERIFIED"]);
   });
 
   it("gives an email to the team when its sender can never be checked", async () => {

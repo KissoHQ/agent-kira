@@ -1,16 +1,20 @@
+import type { Readable } from "node:stream";
+
 import { readInTurn, startReader } from "./process.ts";
 
 // Whether the company of the sender signed the email (DKIM, RFC 6376):
-// - "valid": its domain signed this sender and the whole text, and neither changed since;
+// - "valid": its domain signed this sender, the subject and the whole text, and none changed since;
 // - "absent": no such signature, or a wrong one;
-// - "unknown": the public key of the company could not be asked now, such as when DNS is down.
-export type Signature = "valid" | "absent" | "unknown";
-
-const timeLimitMs = 20_000;
-const memoryMb = 128;
+// - "unknown": it could not be checked now, such as when DNS is down.
+export type Signature =
+  | { status: "valid" }
+  // The reason is for the log, and holds nothing of the email but the domain of the sender.
+  | { status: "absent" | "unknown"; because: string };
 
 export interface SignatureCheck {
   source: Uint8Array;
+  // Gives the whole email when the source is only its beginning: a signature covers every byte.
+  openWhole?: (() => Promise<Readable>) | undefined;
   // Address of the sender, in its usual form (see address.ts).
   address: string;
   // When our receiving server got the email. A signature lasts a few days, a week for Gmail: it must
@@ -20,29 +24,53 @@ export interface SignatureCheck {
   dnsServers?: string[] | undefined;
 }
 
+export interface SignatureLimits {
+  checkMs: number;
+  // For an email that must be read again whole from the mailbox.
+  wholeCheckMs: number;
+}
+
+const defaultLimits: SignatureLimits = { checkMs: 20_000, wholeCheckMs: 60_000 };
+const memoryMb = 128;
+
 // The program that checks the signature of one email.
 const signatureReader = new URL("signature-process.ts", import.meta.url);
 
 // Checks the signature in a process of its own: 25 MB of spaces keep the check busy for 9 seconds.
-export function checkSignature(check: SignatureCheck, limitMs = timeLimitMs): Promise<Signature> {
-  return readInTurn(() => checkApart(check, limitMs));
+export function checkSignature(
+  check: SignatureCheck,
+  limits: Partial<SignatureLimits> = {},
+  program = signatureReader,
+): Promise<Signature> {
+  return readInTurn(() => checkApart(check, { ...defaultLimits, ...limits }, program));
 }
 
-async function checkApart(check: SignatureCheck, limitMs: number): Promise<Signature> {
+async function checkApart(
+  { openWhole, ...check }: SignatureCheck,
+  limits: SignatureLimits,
+  program: URL,
+): Promise<Signature> {
+  const limitMs = openWhole === undefined ? limits.checkMs : limits.wholeCheckMs;
+  const whole = await openWhole?.();
   let stopReader: (() => Promise<void>) | undefined;
   let timer: NodeJS.Timeout | undefined;
   try {
     return await new Promise<Signature>((resolve, reject) => {
       timer = setTimeout(() => {
-        resolve("unknown");
+        resolve({ status: "unknown", because: `the check took more than ${limitMs} ms` });
       }, limitMs);
-      stopReader = startReader(signatureReader, check, memoryMb, {
-        onStep: resolve,
-        onStopped: reject,
-      });
+      const data = { ...check, isWhole: whole === undefined };
+      stopReader = startReader(
+        program,
+        data,
+        memoryMb,
+        { onStep: resolve, onStopped: reject },
+        whole,
+      );
     });
   } finally {
     clearTimeout(timer);
     await stopReader?.();
+    whole?.destroy();
   }
 }

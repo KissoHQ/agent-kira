@@ -8,7 +8,13 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import type { ReceivedEmail } from "./adapter.ts";
-import { type CursorStore, type MailServerSettings, imapMailbox, smtpSender } from "./connect.ts";
+import {
+  type CursorStore,
+  type MailServerSettings,
+  imapMailbox,
+  receptionDate,
+  smtpSender,
+} from "./connect.ts";
 import { parseEmail } from "./parse.ts";
 
 // Runs against the local mail server started by `pnpm db:up`, on the mailbox kept for the tests.
@@ -219,8 +225,28 @@ describe("imapMailbox, after a restart", { timeout: 30_000 }, () => {
     expect(size).toBeGreaterThan(300);
     expect([whole?.isCut, exact?.isCut, cut?.isCut]).toEqual([false, false, true]);
     expect(cut?.source.byteLength).toBe(size - 1);
+    expect([whole?.openWhole, exact?.openWhole]).toEqual([undefined, undefined]);
     // The time the mail server got it, to the second.
     expect(Math.abs(Date.now() - Number(whole?.receivedAt))).toBeLessThan(60_000);
+  });
+
+  it("gives the whole of an email that is cut, while it is handed over", async () => {
+    await emptyTestMailbox();
+    await deliver("Un e-mail trop gros");
+    const [whole] = await watchOnce(memoryCursorStore());
+    const parts: Buffer[] = [];
+    const mailbox = imapMailbox(settings, { error: () => {} }, memoryCursorStore(), undefined, 100);
+
+    await mailbox.watch(async (mail) => {
+      const content = await mail.openWhole?.();
+      for await (const part of content ?? []) {
+        parts.push(Buffer.from(part));
+      }
+    });
+    await mailbox.close();
+
+    expect(whole?.source.byteLength).toBeGreaterThan(300);
+    expect(Buffer.concat(parts).equals(Buffer.from(whole?.source ?? []))).toBe(true);
   });
 
   it("reads 25 MB of an email at most when it is not told otherwise", async () => {
@@ -235,6 +261,18 @@ describe("imapMailbox, after a restart", { timeout: 30_000 }, () => {
       ]);
     } finally {
       fetchOne.mockRestore();
+    }
+  });
+});
+
+describe("receptionDate", () => {
+  it("reads the date of the mail server, and takes the current time without a valid one", () => {
+    const date = new Date("2026-10-26T08:00:00Z");
+
+    expect(receptionDate(date)).toEqual(date);
+    expect(receptionDate("26-Oct-2026 08:00:00 +0000")).toEqual(date);
+    for (const wrong of [undefined, "yesterday"]) {
+      expect(Math.abs(Date.now() - receptionDate(wrong).getTime())).toBeLessThan(10_000);
     }
   });
 });

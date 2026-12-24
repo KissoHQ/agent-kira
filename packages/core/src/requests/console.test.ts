@@ -185,6 +185,18 @@ describe("listRequests", () => {
 });
 
 describe("getRequestRecord", () => {
+  it("tells that an email was too large to be read whole", async () => {
+    const reference = await portalRequest("Panier vide");
+    const before = await getRequestRecord(getAppDatabase(), reference);
+    await getDatabase()
+      .update(messages)
+      .set({ raw: { isCut: true } });
+    const after = await getRequestRecord(getAppDatabase(), reference);
+
+    expect(before?.messages.map((message) => message.isCut)).toEqual([false]);
+    expect(after?.messages.map((message) => message.isCut)).toEqual([true]);
+  });
+
   it("gives the fields, requester, messages with attachments and full history", async () => {
     const reference = await portalRequest("Erreur 500 sur le portail");
     const [message] = await getDatabase().select({ id: messages.id }).from(messages);

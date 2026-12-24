@@ -30,7 +30,7 @@ export interface ChannelMessage {
 
 // Texts written outside the system are cut to these lengths when stored, so every later step
 // (classification, duplicate search, the model, the web interface) reads a text of bounded size.
-// The original payload stays whole in `raw`.
+// The original payload stays in `raw`, whole but for the emails cut by their size when read.
 export const maxBodyTextLength = 10_000;
 export const maxSubjectLength = 500;
 const cutMark = " […]";

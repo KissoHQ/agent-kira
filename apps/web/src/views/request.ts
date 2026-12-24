@@ -244,6 +244,14 @@ function messageList(view: ViewContext, record: RequestRecord): Fragment {
         ${message.subject === null ? "" : html`<strong>${message.subject}</strong>`}
         <pre>${message.bodyText}</pre>
         ${
+          message.isCut
+            ? html`<p class="muted">
+                E-mail trop volumineux : seul son début a été lu. Des fichiers joints peuvent
+                manquer ou être incomplets. L'original est dans la boîte e-mail de l'agent.
+              </p>`
+            : ""
+        }
+        ${
           message.attachments.length === 0
             ? ""
             : html`<div class="muted">Pièces jointes :</div>

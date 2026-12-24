@@ -520,6 +520,19 @@ describe("pages", () => {
     expect(body).toContain(`<aside class="detail-side">`);
   });
 
+  it("tells the team when an email was too large to be read whole", async () => {
+    const cookie = await signIn();
+    const reference = await portalRequest("Le portail plante.");
+    const page = async () =>
+      (await app.request(`/requests/${reference}`, { headers: { cookie } })).text();
+
+    expect(await page()).not.toContain("E-mail trop volumineux");
+    await getDatabase()
+      .update(messages)
+      .set({ raw: { isCut: true } });
+    expect(await page()).toContain("E-mail trop volumineux : seul son début a été lu.");
+  });
+
   it("answers not found for an unknown request", async () => {
     const cookie = await signIn();
 

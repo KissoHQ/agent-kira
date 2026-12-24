@@ -87,6 +87,8 @@ export interface RequestRecord extends ConsoleRequest {
     subject: string | null;
     bodyText: string;
     sentAt: string;
+    // The email was too large to be read whole: files at its end may be missing.
+    isCut: boolean;
     // Stored is false when the channel only described the file, such as an email attachment.
     attachments: {
       id: string;
@@ -251,6 +253,8 @@ async function requestMessages(db: Database, requestId: string) {
       subject: messages.subject,
       bodyText: messages.bodyText,
       sentAt: messages.sentAt,
+      // Null when the original was emptied, or does not come from an email.
+      isCut: sql<boolean | null>`${messages.raw} -> 'isCut' = 'true'::jsonb`,
     })
     .from(messages)
     .leftJoin(contacts, eq(contacts.id, messages.authorContactId))
@@ -284,6 +288,7 @@ async function requestMessages(db: Database, requestId: string) {
     subject: row.subject,
     bodyText: row.bodyText,
     sentAt: row.sentAt.toISOString(),
+    isCut: row.isCut ?? false,
     attachments: files
       .filter((file) => file.messageId === row.id)
       .map(({ id, filename, contentType, sizeBytes, storageRef }) => ({

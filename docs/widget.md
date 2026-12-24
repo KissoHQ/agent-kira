@@ -58,7 +58,7 @@ const signature = createHmac("sha256", process.env.PORTAL_WIDGET_SECRET)
   .digest("hex");
 ```
 
-The agent then recognizes the person as a verified contact, with their organization and projects, as for an email that passed DMARC. The person is unverified, and their message filed for a review, when:
+The agent then recognizes the person as a verified contact, with their organization and projects, as for an email whose sender is verified. The person is unverified, and their message filed for a review, when:
 
 - the signature is missing, wrong or expired;
 - it was made with the secret of another project, so an application cannot vouch for the people of another client;

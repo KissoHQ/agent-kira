@@ -72,6 +72,55 @@ describe("parseEmail", () => {
     }
   });
 
+  it("answers other people while it reads an email made to block it, then keeps its whole text", async () => {
+    // 100 KB of blank lines: finding the quoted history in them takes more than a minute.
+    const source = new TextEncoder().encode(
+      `From: alice.martin@acme.example\r\nSubject: Panier\r\n\r\nLe panier se vide.${"\r\n".repeat(99_000)}Merci`,
+    );
+    let longestWaitMs = 0;
+    let last = performance.now();
+    const heartbeat = setInterval(() => {
+      longestWaitMs = Math.max(longestWaitMs, performance.now() - last);
+      last = performance.now();
+    }, 10);
+
+    const email = await parseEmail(source, { readMs: 20_000, quoteMs: 300 });
+    clearInterval(heartbeat);
+
+    expect(email.text).toMatch(/^Le panier se vide\.\s+Merci$/);
+    // The server kept running: without a thread of its own, this email stops everything.
+    expect(longestWaitMs).toBeLessThan(250);
+  });
+
+  it("gives up an email that takes too long to read", async () => {
+    await expect(parseEmail(await rawEmail({}), { readMs: 1, quoteMs: 300 })).rejects.toThrow(
+      "could not be read within 1 ms",
+    );
+  });
+
+  it("refuses an email made of too many parts inside each other", async () => {
+    const levels = Array.from(
+      { length: 60 },
+      (_, i) => `Content-Type: multipart/mixed; boundary=b${i}\r\n\r\n--b${i}\r\n`,
+    );
+    const source = new TextEncoder().encode(
+      `From: alice.martin@acme.example\r\n${levels.join("")}\r\nBonjour`,
+    );
+
+    await expect(parseEmail(source)).rejects.toThrow(/nesting/i);
+  });
+
+  it("reads the text of an email cut in the middle of an attached file", async () => {
+    const source = await rawEmail({
+      attachments: [{ filename: "video.mp4", content: Buffer.alloc(100_000, 1) }],
+    });
+
+    const email = await parseEmail(source.subarray(0, 50_000));
+
+    expect(email.text).toBe("Le bouton de validation ne fonctionne plus.");
+    expect(email.attachments).toMatchObject([{ filename: "video.mp4" }]);
+  });
+
   it("gives a stable identity to an email without Message-ID", async () => {
     const source = new TextEncoder().encode(
       "From: alice.martin@acme.example\r\nTo: agent@requests.example\r\nSubject: Test\r\n\r\nBonjour\r\n",

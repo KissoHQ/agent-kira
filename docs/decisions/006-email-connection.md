@@ -40,7 +40,21 @@ The agent watches a dedicated mailbox. For each email it identifies the project,
 
 ## Verifying the sender
 
-A test email carrying a forged `Authentication-Results: dmarc=pass` header arrived unchanged in the mailbox. A sender is therefore verified only by the first `Authentication-Results` header of the email, the one the receiving server adds, when its `authserv-id` is the configured one (`EMAIL_TRUSTED_AUTHSERV_ID`), DMARC passed, and the checked domain is the domain of the `From` address. Any other such header is ignored (RFC 8601, sections 5 and 7).
+A test email carrying a forged `Authentication-Results: dmarc=pass` header arrived unchanged in the mailbox. So only the first such header of the email counts, the one the receiving server adds, when its `authserv-id` is the configured one (`EMAIL_TRUSTED_AUTHSERV_ID`), DMARC passed, and the checked domain is the domain of the `From` address. Any other such header is ignored (RFC 8601, sections 5 and 7).
+
+This header alone is not enough. The receiving server copies in it what the sender chose, such as the address they send from: `smtp.mailfrom="x; dmarc=pass header.from=acme.example"@evil.example`, in quotes, was first read here as a result, and the sender verified. This attack is known as authentication results injection: a study of 2020 made it work at iCloud, Naver, Zoho, Tutanota and ProtonMail. It does not list Gmail, and whether Gmail would copy such an address could not be tested: it writes no result on an email that an account sends to itself. The options compared:
+
+| Option                                                                | Result                                                                                                                                 |
+| --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| Read the header strictly: quotes, comments and duplicates             | Stops the attacks known, but the only proof stays a text in which a stranger writes                                                    |
+| Do the whole check again: SPF, DKIM and DMARC                         | SPF needs the address of the server that sent the email, which only the receiving server knows for certain                             |
+| **Read the header strictly, and check the signature (DKIM) here too** | Two proofs that do not depend on each other. A stranger cannot make the signature of another domain, whatever is written in the header |
+
+A header that can be understood in two ways verifies nobody. The signature must be the one of the `From` domain or of a parent domain, cover the whole text, and be valid when the receiving server got the email: Gmail signs for seven days, and an agent stopped for longer must not refuse its clients. The email must have one `From` address. The outcome is kept with the email, since companies change their keys. The check runs in a thread of its own, as an email of 25 MB of spaces keeps it busy for 9 seconds.
+
+The signature is checked by [`mailauth`](https://github.com/postalsys/mailauth) 8.2.3 (MIT, updated on 2026-12-22), from the publisher of `postal-mime` and `imapflow`. Writing the check by hand would mean writing cryptography. It brings 34 other packages, none with a known vulnerability (`pnpm audit`).
+
+What it costs: a sender whose company does not sign with its own domain is not verified, and their requests go through the team.
 
 GreenMail checks no sender. For local tests, `EMAIL_TRUST_LOCAL_SENDERS=true` makes every sender verified, and the configuration refuses it when the mailbox is not on this machine.
 
@@ -90,6 +104,8 @@ An email is read up to 25 MB, asked for as a partial fetch (RFC 9051, section 6.
 - [RFC 9051, IMAP4rev2](https://www.rfc-editor.org/rfc/rfc9051.html): UIDs and UIDVALIDITY
 - [Outlook.com and Basic authentication](https://support.microsoft.com/en-us/office/f4202ebf-89c6-4a8a-bec3-3d60cf7deaef)
 - [Child processes of Node.js](https://nodejs.org/api/child_process.html#child_processforkmodulepath-args-options), with `fork`, and [worker threads](https://nodejs.org/api/worker_threads.html), with `resourceLimits`, for the comparison
+- [RFC 6376, DKIM signatures](https://www.rfc-editor.org/rfc/rfc6376)
+- J. Chen, V. Paxson and J. Jiang, [Composition Kills: A Case Study of Email Sender Authentication](https://www.usenix.org/conference/usenixsecurity20/presentation/chen-jianjun), USENIX Security 2020, section 4.3
 - [`imapflow`](https://imapflow.com/docs/), [`postal-mime`](https://github.com/postalsys/postal-mime), [`nodemailer`](https://nodemailer.com/), [`email-reply-parser`](https://github.com/crisp-oss/email-reply-parser)
 - [RFC 3834, Recommendations for Automatic Responses to Electronic Mail](https://www.rfc-editor.org/rfc/rfc3834.html)
 - [RFC 8601, Message Header Field for Indicating Message Authentication Status](https://www.rfc-editor.org/rfc/rfc8601.html)

@@ -6,7 +6,6 @@ import {
   listUnhandledMessages,
   markHandled,
   markReplySent,
-  originalOf,
   type Database,
   storeInboundMessage,
   storeOutboundMessage,
@@ -23,6 +22,7 @@ import {
   createSerialQueue,
   defaultRetryDelaysMs,
   handleReliably,
+  pushWithOriginal,
 } from "../reliable-handling.ts";
 import { isPermanentSmtpError } from "./errors.ts";
 import { type ParsedEmail, parseEmail } from "./parse.ts";
@@ -71,6 +71,8 @@ export interface EmailAdapterOptions {
   logger: EmailAdapterLogger;
   // Waits before handling a failed email again, after the first and second failures.
   retryDelaysMs?: number[];
+  // Waits before loading again a stored message that the database could not give.
+  unrecordedRetryDelayMs?: number;
   // Waits before sending an answer again when the mail server refused it.
   sendRetryDelaysMs?: number[];
 }
@@ -293,8 +295,8 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
 
   // Reads a stored email again from its original source. Undefined when the source is gone, such as
   // after an erasure: the email cannot be read again.
-  async function readStored(messageId: string) {
-    const original = storedSource.safeParse(await originalOf(db, messageId));
+  async function readAgain(payload: unknown) {
+    const original = storedSource.safeParse(payload);
     if (!original.success) {
       return undefined;
     }
@@ -311,20 +313,30 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
       listUnhandledMessages(db, "EMAIL"),
     ]);
     for (const { messageId, reply } of pending) {
-      queue.push(async () => {
-        const stored = await readStored(messageId);
-        await (stored === undefined
-          ? markReplySent(db, messageId)
-          : answer(stored.email, stored.thread, messageId, reply));
-      });
+      pushWithOriginal(
+        { db, queue, logger },
+        messageId,
+        async (original) => {
+          const stored = await readAgain(original);
+          await (stored === undefined
+            ? markReplySent(db, messageId)
+            : answer(stored.email, stored.thread, messageId, reply));
+        },
+        options.unrecordedRetryDelayMs,
+      );
     }
     for (const { messageId } of unhandled) {
-      queue.push(async () => {
-        const stored = await readStored(messageId);
-        await (stored === undefined
-          ? markHandled(db, messageId)
-          : process(stored.email, stored.thread, messageId));
-      });
+      pushWithOriginal(
+        { db, queue, logger },
+        messageId,
+        async (original) => {
+          const stored = await readAgain(original);
+          await (stored === undefined
+            ? markHandled(db, messageId)
+            : process(stored.email, stored.thread, messageId));
+        },
+        options.unrecordedRetryDelayMs,
+      );
     }
   }
 

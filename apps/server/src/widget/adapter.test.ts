@@ -19,6 +19,7 @@ import {
 } from "@request-agent/core/testing";
 import { beforeEach, describe, expect, it } from "vitest";
 
+import { failingWhen } from "../../test/failing-database.ts";
 import type { HandledMessage } from "../agent/handle-message.ts";
 import { conversationLifetimeMs, createWidgetApp, quotaRecountIntervalMs } from "./adapter.ts";
 import { maxWaitingMessages, maxWaitingPerAddress, messageRate } from "./admission.ts";
@@ -73,23 +74,6 @@ function newMessage(fields: Record<string, string>, files: File[] = []) {
     form.append("files", file);
   }
   return { method: "POST", body: form, headers: { origin: portal } };
-}
-
-// The database of the agent server, whose given method fails while `down` says so, as when the
-// connection is lost.
-function failingWhen(method: "transaction" | "update", down: () => boolean): Database {
-  const db = getAppDatabase();
-  return new Proxy(db, {
-    get(target, property) {
-      if (property === method && down()) {
-        return () => {
-          throw new Error("Connection terminated");
-        };
-      }
-      const value: unknown = Reflect.get(target, property, target);
-      return typeof value === "function" ? value.bind(target) : value;
-    },
-  });
 }
 
 // Where a request comes from, as the Node.js server gives it to the app.
@@ -568,7 +552,7 @@ describe("the widget channel", () => {
 
   it("removes the files of a message the database could not store, so they take no room", async () => {
     const widget = await widgetFor(undefined, png.length, {
-      db: failingWhen("transaction", () => true),
+      db: failingWhen(getAppDatabase(), "transaction", () => true),
     });
 
     const failed = await widget.app.request(
@@ -599,7 +583,7 @@ describe("the widget channel", () => {
         return Promise.resolve({ reply: answer, filedBySystem: false });
       },
       undefined,
-      { db: failingWhen("update", () => down) },
+      { db: failingWhen(getAppDatabase(), "update", () => down) },
     );
 
     const sent = await widget.app.request(
@@ -619,6 +603,42 @@ describe("the widget channel", () => {
       messages: [{ fromAgent: false }, { fromAgent: true, text: answer }],
       waiting: false,
     });
+  });
+
+  it("resumes the messages waiting at a restart even when the database is down at their turn", async () => {
+    const stopped = await widgetFor(() => new Promise(() => {}));
+    // One after the other, as a person sends them.
+    for (const text of ["Un", "Deux", "Trois"]) {
+      // oxlint-disable-next-line no-await-in-loop
+      await stopped.app.request(
+        "/widget/messages",
+        newMessage({ kind: "BUG", text, ...signed() }),
+        fromAddress("203.0.113.7"),
+      );
+    }
+    let failures = 0;
+    let started = false;
+    const handled: string[] = [];
+    const restarted = await widgetFor(
+      (input) => {
+        started = true;
+        handled.push(input.messageId);
+        return Promise.resolve({ reply: answer, filedBySystem: false });
+      },
+      undefined,
+      {
+        // The database goes away after the first message, for the two next ones.
+        db: failingWhen(getAppDatabase(), "select", () => {
+          const down = started && failures < 2;
+          failures += down ? 1 : 0;
+          return down;
+        }),
+      },
+    );
+    await restarted.idle();
+
+    expect(failures).toBe(2);
+    expect(new Set(handled).size).toBe(3);
   });
 
   it("counts each address apart once it listens, so one sender cannot block the others", async () => {

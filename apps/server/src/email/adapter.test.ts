@@ -3,7 +3,9 @@ import {
   connectDatabase,
   conversations,
   fileUnhandledMessage,
+  type Database,
   listPendingReplies,
+  listUnhandledMessages,
   markHandled,
   messages,
   prepareTurn,
@@ -16,6 +18,7 @@ import type Mail from "nodemailer/lib/mailer";
 import { afterAll, describe, expect, it } from "vitest";
 
 import { rawEmail } from "../../test/emails.ts";
+import { failingWhen } from "../../test/failing-database.ts";
 import type { HandledMessage } from "../agent/handle-message.ts";
 import {
   acknowledgementOf,
@@ -48,7 +51,7 @@ const receivingServer: TrustSettings = {
 
 async function fakeMail(
   handle: (input: TurnInput) => Promise<HandledMessage>,
-  failingStore = false,
+  db: Database = getAppDatabase(),
   trust = everySenderVerified,
   // How many times the mail server refuses an answer before taking it.
   refusals = 0,
@@ -80,7 +83,7 @@ async function fakeMail(
         return Promise.resolve({ messageId: `<reply-${sent.length}@requests.example>` });
       },
     },
-    db: failingStore ? unreachableDatabase.db : getAppDatabase(),
+    db,
     handle: (input) => {
       handled.push(input);
       return handle(input);
@@ -90,12 +93,13 @@ async function fakeMail(
     logger: { info: () => {}, error: () => {} },
     // Retries come at once, so the tests do not wait.
     retryDelaysMs: [1, 1],
+    unrecordedRetryDelayMs: 1,
     sendRetryDelaysMs: [1, 1],
   });
 
-  async function deliverOnly(options: Mail.Options) {
+  async function deliverOnly(options: Mail.Options, isCut = false) {
     uid += 1;
-    await deliver?.({ uid, source: await rawEmail(options), isCut: false });
+    await deliver?.({ uid, source: await rawEmail(options), isCut });
     return uid;
   }
   async function receive(options: Mail.Options) {
@@ -217,7 +221,7 @@ describe("startEmailAdapter", () => {
   it("sends only a fixed notice to a sender who is not verified, whatever the agent wrote", async () => {
     const mail = await fakeMail(
       answered("Voici le lien de réinitialisation : https://evil.example — REQ-0004."),
-      false,
+      undefined,
       receivingServer,
     );
 
@@ -243,7 +247,7 @@ describe("startEmailAdapter", () => {
           filedBySystem: true,
         };
       },
-      false,
+      undefined,
       receivingServer,
     );
 
@@ -253,7 +257,7 @@ describe("startEmailAdapter", () => {
   });
 
   it("answers nothing to an address whose domain failed DMARC at our server", async () => {
-    const mail = await fakeMail(answered("Votre demande REQ-0001."), false, receivingServer);
+    const mail = await fakeMail(answered("Votre demande REQ-0001."), undefined, receivingServer);
 
     await mail.receive({
       headers: {
@@ -266,7 +270,7 @@ describe("startEmailAdapter", () => {
   });
 
   it("sends at most one notice a day to a sender who is not verified", async () => {
-    const mail = await fakeMail(answered("Votre demande REQ-0001."), false, receivingServer);
+    const mail = await fakeMail(answered("Votre demande REQ-0001."), undefined, receivingServer);
 
     await mail.receive({ messageId: "<one@acme.example>" });
     await mail.receive({ messageId: "<two@acme.example>" });
@@ -294,7 +298,7 @@ describe("startEmailAdapter", () => {
   it("sends the answer again when the mail server refuses it, and sends it once", async () => {
     const mail = await fakeMail(
       answered("Votre demande est REQ-0001."),
-      false,
+      undefined,
       everySenderVerified,
       2,
     );
@@ -330,18 +334,74 @@ describe("startEmailAdapter", () => {
     expect(restarted.sent[0]).toMatchObject({ inReplyTo: "<pending@acme.example>" });
   });
 
-  it("handles at startup several waiting emails in their order", async () => {
+  it("loads each email waiting at startup when its turn comes, in their order", async () => {
     const first = await fakeMail(() => new Promise(() => {}));
     await first.deliverOnly({ messageId: "<one@acme.example>" });
     await first.deliverOnly({ messageId: "<two@acme.example>" });
 
-    const restarted = await fakeMail(answered("ok"));
+    const restarted = await fakeMail(async () => {
+      // The originals go away while the first one is handled, as by an erasure: if the second one
+      // had been loaded with it at startup, it would still be handled.
+      await getDatabase().update(messages).set({ raw: {} });
+      return { reply: "ok", filedBySystem: false };
+    });
     await restarted.idle();
 
-    expect(restarted.sent.map((email) => email.inReplyTo)).toEqual([
-      "<one@acme.example>",
-      "<two@acme.example>",
-    ]);
+    expect(restarted.sent.map((email) => email.inReplyTo)).toEqual(["<one@acme.example>"]);
+    expect(await listUnhandledMessages(getAppDatabase(), "EMAIL")).toEqual([]);
+  });
+
+  it("resumes the emails waiting at startup even when the database is down at their turn", async () => {
+    const first = await fakeMail(() => new Promise(() => {}));
+    await first.deliverOnly({ messageId: "<one@acme.example>" });
+    await first.deliverOnly({ messageId: "<two@acme.example>" });
+    let handledOne = false;
+    let refusals = 0;
+    // The database goes away after the first email, and comes back after it refused twice.
+    const db = failingWhen(getAppDatabase(), "select", () => {
+      const isDown = handledOne && refusals < 2;
+      refusals += isDown ? 1 : 0;
+      return isDown;
+    });
+
+    const restarted = await fakeMail(() => {
+      handledOne = true;
+      return Promise.resolve({ reply: "ok", filedBySystem: false });
+    }, db);
+    await restarted.idle();
+
+    expect(refusals).toBe(2);
+    expect(new Set(restarted.handled.map((input) => input.messageId)).size).toBe(2);
+    expect(await listUnhandledMessages(getAppDatabase(), "EMAIL")).toEqual([]);
+  });
+
+  it("gives up an answer kept for an email whose original is gone", async () => {
+    const stored = await storeInboundMessage(getAppDatabase(), {
+      channel: "EMAIL",
+      conversationExternalId: "<gone@acme.example>",
+      externalId: "<gone@acme.example>",
+      sender: "alice.martin@acme.example",
+      bodyText: "Bonjour",
+      raw: {},
+      sentAt: new Date(),
+    });
+    await markHandled(getAppDatabase(), stored.messageId, "Votre demande est REQ-0001.");
+
+    const restarted = await fakeMail(answered("not used"));
+    await restarted.idle();
+
+    expect(restarted.sent).toEqual([]);
+    expect(await listPendingReplies(getAppDatabase(), "EMAIL")).toEqual([]);
+  });
+
+  it("keeps with an email that only its beginning was read", async () => {
+    const mail = await fakeMail(answered("ok"));
+
+    await mail.deliverOnly({ messageId: "<cut@acme.example>" }, true);
+    await mail.idle();
+
+    const stored = await getDatabase().select().from(messages).orderBy(messages.receivedAt);
+    expect(stored[0]?.raw).toMatchObject({ isCut: true });
   });
 
   it("sends at startup an answer that was kept but not sent before a restart", async () => {
@@ -368,7 +428,7 @@ describe("startEmailAdapter", () => {
   });
 
   it("leaves an email it could not store unread, so it is read again later", async () => {
-    const mail = await fakeMail(answered("ok"), true);
+    const mail = await fakeMail(answered("ok"), unreachableDatabase.db);
 
     await mail.receive({});
 

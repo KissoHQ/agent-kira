@@ -1,7 +1,17 @@
-import { messages, requests, storeInboundMessage, type TurnInput } from "@request-agent/core";
+import {
+  type Database,
+  listPendingReplies,
+  listUnhandledMessages,
+  markHandled,
+  messages,
+  requests,
+  storeInboundMessage,
+  type TurnInput,
+} from "@request-agent/core";
 import { useServerTestDatabase, useTestDatabase } from "@request-agent/core/testing";
 import { describe, expect, it } from "vitest";
 
+import { failingWhen } from "../../test/failing-database.ts";
 import type { HandledMessage } from "../agent/handle-message.ts";
 import { type SlackEventSource, startSlackAdapter } from "./adapter.ts";
 
@@ -14,7 +24,10 @@ const teamId = "T1";
 type Listener = Parameters<SlackEventSource["on"]>[1];
 
 // A Slack that delivers the events the test sends, and records what the adapter posts.
-async function fakeSlack(handle: (input: TurnInput) => Promise<HandledMessage>) {
+async function fakeSlack(
+  handle: (input: TurnInput) => Promise<HandledMessage>,
+  db: Database = getAppDatabase(),
+) {
   const listeners = new Map<string, Listener>();
   const posted: { channel: string; threadTs: string; text: string }[] = [];
   const reactions: string[] = [];
@@ -33,7 +46,7 @@ async function fakeSlack(handle: (input: TurnInput) => Promise<HandledMessage>) 
         return Promise.resolve();
       },
     },
-    db: getAppDatabase(),
+    db,
     handle: (input) => {
       handled.push(input);
       return handle(input);
@@ -43,6 +56,7 @@ async function fakeSlack(handle: (input: TurnInput) => Promise<HandledMessage>) 
     logger: { info: () => {}, error: () => {} },
     // Retries come at once, so the tests do not wait.
     retryDelaysMs: [1, 1],
+    unrecordedRetryDelayMs: 1,
   });
 
   async function deliver(type: "app_mention" | "message", event: Record<string, unknown>) {
@@ -74,6 +88,24 @@ async function fakeSlack(handle: (input: TurnInput) => Promise<HandledMessage>) 
 }
 
 const answered = (reply: string | null) => () => Promise.resolve({ reply, filedBySystem: false });
+
+// A mention of the agent stored before a restart.
+const storeMention = (ts: string) =>
+  storeInboundMessage(getAppDatabase(), {
+    channel: "SLACK",
+    conversationExternalId: `C1:${ts}`,
+    externalId: `C1:${ts}`,
+    sender: "UALICE",
+    bodyText: "le panier se vide",
+    raw: {
+      type: "app_mention",
+      channel: "C1",
+      ts,
+      user: "UALICE",
+      text: "<@UBOT> le panier se vide",
+    },
+    sentAt: new Date(),
+  });
 
 describe("startSlackAdapter", () => {
   it("stores a mention, handles it, and answers in its thread", async () => {
@@ -250,22 +282,44 @@ describe("startSlackAdapter", () => {
     expect(request).toMatchObject({ type: "OTHER", needsReview: true });
   });
 
-  it("handles at startup the messages stored before a restart but never handled", async () => {
-    await storeInboundMessage(getAppDatabase(), {
-      channel: "SLACK",
-      conversationExternalId: "C1:1793000000.000100",
-      externalId: "C1:1793000000.000100",
-      sender: "UALICE",
-      bodyText: "le panier se vide",
-      raw: {
-        type: "app_mention",
-        channel: "C1",
-        ts: "1793000000.000100",
-        user: "UALICE",
-        text: "<@UBOT> le panier se vide",
-      },
-      sentAt: new Date(),
+  it("posts at startup an answer that was kept but not posted before a restart", async () => {
+    const stored = await storeMention("1793000000.000100");
+    await markHandled(getAppDatabase(), stored.messageId, "Votre demande est REQ-0001.");
+
+    const slack = await fakeSlack(answered("not used"));
+    await slack.idle();
+
+    expect(slack.handled).toEqual([]);
+    expect(slack.posted).toMatchObject([
+      { threadTs: "1793000000.000100", text: "Votre demande est REQ-0001." },
+    ]);
+    expect(await listPendingReplies(getAppDatabase(), "SLACK")).toEqual([]);
+  });
+
+  it("resumes the messages waiting at startup even when the database is down at their turn", async () => {
+    const kept = await storeMention("1793000000.000100");
+    await markHandled(getAppDatabase(), kept.messageId, "Votre demande est REQ-0001.");
+    await storeMention("1793000000.000200");
+    let listed = 0;
+    // The two lists are read at startup, then the database goes away and refuses twice.
+    const db = failingWhen(getAppDatabase(), "select", () => {
+      listed += 1;
+      return listed === 3 || listed === 4;
     });
+
+    const slack = await fakeSlack(answered("ok"), db);
+    await slack.idle();
+
+    expect(listed).toBeGreaterThan(4);
+    expect(slack.posted.map((message) => message.text).toSorted()).toEqual([
+      "Votre demande est REQ-0001.",
+      "ok",
+    ]);
+    expect(await listUnhandledMessages(getAppDatabase(), "SLACK")).toEqual([]);
+  });
+
+  it("handles at startup the messages stored before a restart but never handled", async () => {
+    await storeMention("1793000000.000100");
 
     const slack = await fakeSlack(answered("ok"));
     await slack.idle();

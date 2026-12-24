@@ -5,7 +5,6 @@ import {
   listUnhandledMessages,
   markHandled,
   markReplySent,
-  originalOf,
   storeInboundMessage,
   storeOutboundMessage,
   type TurnInput,
@@ -17,6 +16,7 @@ import {
   createSerialQueue,
   defaultRetryDelaysMs,
   handleReliably,
+  pushWithOriginal,
 } from "../reliable-handling.ts";
 import { isPermanentSlackError } from "./errors.ts";
 import { parseSlackEvent, type SlackMessage } from "./events.ts";
@@ -54,6 +54,8 @@ export interface SlackAdapterOptions {
   logger: SlackAdapterLogger;
   // Waits before handling a failed message again, after the first and second failures.
   retryDelaysMs?: number[];
+  // Waits before loading again a stored message that the database could not give.
+  unrecordedRetryDelayMs?: number;
   // Waits before posting an answer again when Slack refused it.
   sendRetryDelaysMs?: number[];
 }
@@ -199,23 +201,28 @@ export async function startSlackAdapter(
       listPendingReplies(db, "SLACK"),
       listUnhandledMessages(db, "SLACK"),
     ]);
-    const readStored = async (id: string) => parseSlackEvent(await originalOf(db, id), context);
-    for (const stored of pending) {
-      queue.push(async () => {
-        const message = await readStored(stored.messageId);
-        await (message === undefined
-          ? markReplySent(db, stored.messageId)
-          : answer(message, stored.messageId, stored.reply));
-      });
+    for (const { messageId: id, reply } of pending) {
+      pushWithOriginal(
+        { db, queue, logger },
+        id,
+        async (original) => {
+          const message = parseSlackEvent(original, context);
+          await (message === undefined ? markReplySent(db, id) : answer(message, id, reply));
+        },
+        options.unrecordedRetryDelayMs,
+      );
     }
     // Queued in their order, oldest first.
-    for (const stored of unhandled) {
-      queue.push(async () => {
-        const message = await readStored(stored.messageId);
-        await (message === undefined
-          ? markHandled(db, stored.messageId)
-          : process(message, stored.messageId));
-      });
+    for (const { messageId: id } of unhandled) {
+      pushWithOriginal(
+        { db, queue, logger },
+        id,
+        async (original) => {
+          const message = parseSlackEvent(original, context);
+          await (message === undefined ? markHandled(db, id) : process(message, id));
+        },
+        options.unrecordedRetryDelayMs,
+      );
     }
   }
 

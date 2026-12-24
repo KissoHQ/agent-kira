@@ -10,7 +10,6 @@ import {
   type Database,
   listPendingReplies,
   listUnhandledMessages,
-  originalOf,
   readConversation,
   storeInboundMessage,
   storeOutboundMessage,
@@ -29,6 +28,8 @@ import {
   createSerialQueue,
   defaultRetryDelaysMs,
   handleReliably,
+  pushWithOriginal,
+  unrecordedRetryDelayMs,
 } from "../reliable-handling.ts";
 import {
   createSlots,
@@ -68,7 +69,8 @@ export interface WidgetOptions {
   retryDelaysMs?: number[];
   // Waits before writing an answer again when the database refused it.
   sendRetryDelaysMs?: number[];
-  // Waits before handling again a message whose failure could not even be recorded.
+  // Waits before handling again a message whose failure could not even be recorded, or which could
+  // not be loaded.
   unrecordedRetryDelayMs?: number;
   now?: () => Date;
 }
@@ -109,9 +111,6 @@ const conversationToken = z.string().regex(/^[\w-]{43}$/);
 // A conversation without a message for this long is closed to its token, so a token left in a
 // browser or copied somewhere stops working. The requests themselves stay, for the team.
 export const conversationLifetimeMs = 90 * 24 * 60 * 60 * 1000;
-// A message whose handling could not even be recorded, such as while the database is down, is
-// tried again after this delay, until the database answers.
-export const unrecordedRetryDelayMs = 5 * 60 * 1000;
 // Once the files seem to fill the quota, the folder is measured again at most this often, so files
 // deleted meanwhile, such as by an erasure, give their room back without a restart.
 export const quotaRecountIntervalMs = 60 * 1000;
@@ -180,6 +179,7 @@ export async function createWidgetApp(options: WidgetOptions) {
     logger.error("A widget task failed", error);
   });
   const deliver = createReplyDelivery(db, queue, logger, options.sendRetryDelaysMs);
+  const unrecordedDelayMs = options.unrecordedRetryDelayMs ?? unrecordedRetryDelayMs;
   const trustProxy = options.trustProxy ?? false;
   const messageLimiter = createRateLimiter(messageRate);
   const readLimiter = createRateLimiter(readRate);
@@ -269,9 +269,7 @@ export async function createWidgetApp(options: WidgetOptions) {
       // Nothing could be recorded, so the message is still unhandled: it keeps its place and is
       // tried again later, instead of waiting for a restart while its sender sees no answer.
       logger.error(`Widget message ${externalId} could not be handled, tried again later`, error);
-      queue.later(options.unrecordedRetryDelayMs ?? unrecordedRetryDelayMs, () =>
-        process(input, conversation, externalId, address),
-      );
+      queue.later(unrecordedDelayMs, () => process(input, conversation, externalId, address));
     }
   }
 
@@ -573,15 +571,20 @@ export async function createWidgetApp(options: WidgetOptions) {
     );
   }
   for (const stored of unhandledAtStart) {
-    queue.push(async () => {
-      const raw = rawSchema.safeParse(await originalOf(db, stored.messageId));
-      const input: TurnInput = {
-        messageId: stored.messageId,
-        trust: raw.success && raw.data.verified ? "VERIFIED" : "UNVERIFIED",
-        channelAddress: raw.success ? raw.data.project : null,
-      };
-      await process(input, stored.conversationExternalId, stored.externalId, null);
-    });
+    pushWithOriginal(
+      { db, queue, logger },
+      stored.messageId,
+      async (original) => {
+        const raw = rawSchema.safeParse(original);
+        const input: TurnInput = {
+          messageId: stored.messageId,
+          trust: raw.success && raw.data.verified ? "VERIFIED" : "UNVERIFIED",
+          channelAddress: raw.success ? raw.data.project : null,
+        };
+        await process(input, stored.conversationExternalId, stored.externalId, null);
+      },
+      unrecordedDelayMs,
+    );
   }
 
   return { app, idle: queue.idle };

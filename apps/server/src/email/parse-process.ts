@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
-import { domainToASCII } from "node:url";
 
 import EmailReplyParser from "email-reply-parser";
-import PostalMime from "postal-mime";
+import PostalMime, { addressParser } from "postal-mime";
 import { z } from "zod";
 
+import { usualAddress } from "./address.ts";
 import { messageIds, type ParsedEmail, type ReadingStep } from "./parse.ts";
 
 // Runs in a process of its own, started by parseEmail for one email: reading an email written to be
@@ -55,27 +55,6 @@ function addressIn(mailbox: { address?: string }, text: string | undefined): str
   return usualAddress(mailbox.address || nameThenAddress.exec(text ?? "")?.[1] || "");
 }
 
-// The longest address that can be written to (RFC 5321, 4.5.3.1.3, without its brackets).
-const maxAddressLength = 254;
-// Characters nobody sees: an address that holds one looks like another address.
-const invisible = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
-const domainName = /^[a-z0-9_-]+(\.[a-z0-9_-]+)*$/;
-
-// The address in its usual form, or an empty text when nobody can be written to there. A domain has
-// several forms that lead to the same mailbox, with capitals, accents or invisible characters: only
-// one is kept, so a domain in disguise is checked, and its answers counted, like the real one.
-function usualAddress(address: string): string {
-  const at = address.lastIndexOf("@");
-  const local = address.slice(0, at).toLowerCase();
-  const written = address.slice(at + 1);
-  // domainToASCII reads what comes before these characters, as in a URL.
-  const domain = /[/?#%:\\]/.test(written) ? "" : domainToASCII(written);
-  const usual = `${local}@${domain}`;
-  const isUsable =
-    at > 0 && !invisible.test(local) && domainName.test(domain) && usual.length <= maxAddressLength;
-  return isUsable ? usual : "";
-}
-
 async function readEmail(source: Uint8Array): Promise<ParsedEmail> {
   const email = await PostalMime.parse(source, {
     maxNestingDepth: maxPartLevels,
@@ -83,8 +62,12 @@ async function readEmail(source: Uint8Array): Promise<ParsedEmail> {
   });
   // Read from the header itself: the name that postal-mime gives is decoded, and could hide brackets.
   const senders = email.headers.filter(({ key }) => key === "from");
-  // An email has one sender header (RFC 5322, 3.6). With two, each server could check another one.
-  const from = senders.length === 1 ? addressIn(email.from ?? {}, senders[0]?.value) : "";
+  const [sender] = senders;
+  // One header, which names one sender. RFC 5322 (3.6) allows several addresses in it, but each server
+  // could then check another one than the one read here.
+  const isOneSender =
+    senders.length === 1 && addressParser(sender?.value ?? "", { flatten: true }).length === 1;
+  const from = isOneSender ? addressIn(email.from ?? {}, sender?.value) : "";
   if (from === "") {
     throw new Error("The email has no sender address");
   }

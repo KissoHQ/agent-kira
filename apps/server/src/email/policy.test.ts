@@ -11,6 +11,40 @@ async function emailWith(headers: Record<string, string>, from = "alice.martin@a
 }
 
 describe("checkSender", () => {
+  it.each(["société.example", "xn--socit-esab.example"])(
+    "recognizes a domain with accents that the server writes %s",
+    (domain) => {
+      const read = (result: string) =>
+        checkSender(
+          {
+            from: "jean@xn--socit-esab.example",
+            headers: [
+              {
+                key: "authentication-results",
+                value: `mx.requests.example; dmarc=${result} header.from=${domain}`,
+              },
+            ],
+          },
+          trusted,
+        );
+
+      expect(read("pass")).toEqual({ trust: "VERIFIED", forged: false });
+      expect(read("fail")).toEqual({ trust: "UNVERIFIED", forged: true });
+    },
+  );
+
+  it.each([
+    "acme.example#.evil.example",
+    "acme.example/x.evil.example",
+    "acme.example?.evil.example",
+  ])("does not take %s for acme.example", async (domain) => {
+    const email = await emailWith({
+      "Authentication-Results": `mx.requests.example; dmarc=pass header.from=${domain}`,
+    });
+
+    expect(checkSender(email, trusted)).toEqual({ trust: "UNVERIFIED", forged: false });
+  });
+
   it("verifies a sender that passed DMARC at our receiving server", async () => {
     const email = await emailWith({
       "Authentication-Results":

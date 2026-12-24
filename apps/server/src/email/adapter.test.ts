@@ -294,7 +294,8 @@ describe("startEmailAdapter", () => {
 
     expect(mail.handled).toHaveLength(verifiedReplyRate.max + 1);
     expect(mail.sent).toHaveLength(verifiedReplyRate.max);
-  });
+    // Each email is read in a process of its own.
+  }, 30_000);
 
   it("sends the answer again when the mail server refuses it, and sends it once", async () => {
     const mail = await fakeMail(

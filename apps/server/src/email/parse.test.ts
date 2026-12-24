@@ -201,6 +201,15 @@ describe("parseEmail", () => {
     });
   });
 
+  it("keeps the email when the search of the quoted history says it failed", async () => {
+    const reader = new URL("../../test/refusing-reader.ts", import.meta.url);
+
+    expect(await parseEmail(new Uint8Array(1), {}, reader)).toMatchObject({
+      text: "Bonjour",
+      historyKeptBecause: "the search failed: Too deep",
+    });
+  });
+
   it("limits each email by default, and still reads one of 25 MB with its files", async () => {
     // What keeps the server under its memory: a change needs a new measure (see decision 006).
     expect(defaultReadingLimits).toEqual({ readMs: 20_000, quoteMs: 2000, memoryMb: 128 });
@@ -281,6 +290,9 @@ describe("parseEmail", () => {
     // Two headers: each server could read another one.
     "<alice@acme.example>\r\nFrom: <mallory@evil.example>",
     "client@x.example <form@site.example>\r\nFrom: client@x.example <mallory@evil.example>",
+    // Two senders in one header: the same.
+    "alice@acme.example, x@acme.example#.evil.example",
+    "Team: alice@acme.example, mallory@evil.example;",
   ])("refuses an address that is not usable, or two senders: %j", async (from) => {
     const source = new TextEncoder().encode(`From: ${from}\r\n\r\nBonjour`);
 

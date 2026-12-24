@@ -1,0 +1,29 @@
+import { domainToASCII } from "node:url";
+
+// The longest address that can be written to (RFC 5321, 4.5.3.1.3, without its brackets).
+const maxAddressLength = 254;
+// Characters nobody sees: an address that holds one looks like another address.
+const invisible = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+const domainName = /^[a-z0-9_-]+(\.[a-z0-9_-]+)*$/;
+
+// The domain in its usual form, the one of the DNS, or an empty text when it is not a domain. A
+// domain has several forms that lead to the same mailbox, with capitals, accents or invisible
+// characters: only one is kept, so a domain in disguise is recognized.
+export function usualDomain(written: string): string {
+  // domainToASCII only reads what comes before these characters, as in the address of a page: another
+  // domain that starts like the real one would become the real one.
+  const domain = /[/?#%:\\]/.test(written) ? "" : domainToASCII(written);
+  return domainName.test(domain) ? domain : "";
+}
+
+// The address in its usual form, or an empty text when nobody can be written to there. It is the one
+// that is checked, stored, and whose answers are counted.
+export function usualAddress(address: string): string {
+  const at = address.lastIndexOf("@");
+  const local = address.slice(0, at).toLowerCase();
+  const domain = usualDomain(address.slice(at + 1));
+  const usual = `${local}@${domain}`;
+  const isUsable =
+    at > 0 && domain !== "" && !invisible.test(local) && usual.length <= maxAddressLength;
+  return isUsable ? usual : "";
+}

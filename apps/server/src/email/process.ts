@@ -8,12 +8,12 @@ export interface ReaderListener<Step> {
   onStopped: (error: Error) => void;
 }
 
-// The end of what a program writes when it stops is enough to know why.
+// The beginning of what a program writes when it stops is enough to know why.
 const maxErrorLength = 4096;
 
 // Why the program stopped, without the message of its own errors, which could quote the email.
-function causeIn(written: string): string {
-  const cause = /^(?:FATAL ERROR: .*|\w*Error(?=:|$))/m.exec(written)?.[0];
+export function causeIn(written: string): string {
+  const cause = /^(?:FATAL ERROR: .*|\w*Error(?: \[\w+\])?(?=:|$))/m.exec(written)?.[0];
   return cause === undefined ? "" : `, ${cause}`;
 }
 

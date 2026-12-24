@@ -31,12 +31,12 @@ The agent watches a dedicated mailbox. For each email it identifies the project,
 
 ## Libraries
 
-| Need                        | Options                                                                                                                | Choice                                                                                                                                                            |
-| --------------------------- | ---------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Watching the mailbox        | **`imapflow` 2.9** (MIT, updated 2026-10-22, TypeScript types, IDLE); `imap` and `imap-simple`, last released in 2022  | `imapflow`                                                                                                                                                        |
-| Reading an email            | **`postal-mime` 4.1** (MIT-0, no dependency); `mailparser`, in maintenance mode, whose author recommends `postal-mime` | `postal-mime`                                                                                                                                                     |
-| Sending answers             | **`nodemailer` 10.2** (MIT-0), the reference SMTP client for Node.js                                                   | `nodemailer`                                                                                                                                                      |
-| Removing the quoted history | **`email-reply-parser` 2.3** (MIT, no dependency); a hand-written rule                                                 | `email-reply-parser`. Tested on Gmail replies in French and English, an Outlook reply in French and a signature, and it left a line containing `10 > 8` untouched |
+| Need                        | Options                                                                                                                | Choice                                                                                                                                                                                                                   |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Watching the mailbox        | **`imapflow` 2.9** (MIT, updated 2026-10-22, TypeScript types, IDLE); `imap` and `imap-simple`, last released in 2022  | `imapflow`                                                                                                                                                                                                               |
+| Reading an email            | **`postal-mime` 4.1** (MIT-0, no dependency); `mailparser`, in maintenance mode, whose author recommends `postal-mime` | `postal-mime`                                                                                                                                                                                                            |
+| Sending answers             | **`nodemailer` 10.2** (MIT-0), the reference SMTP client for Node.js                                                   | `nodemailer`                                                                                                                                                                                                             |
+| Removing the quoted history | **`email-reply-parser` 3.0** (MIT, no dependency); a hand-written rule                                                 | `email-reply-parser`. Tested on Gmail replies in French and English, an Outlook reply in French and a signature, and it left a line containing `10 > 8` untouched. Version 3.0.1 gives the same results as 2.3.9 on them |
 
 ## Verifying the sender
 
@@ -58,17 +58,18 @@ Following RFC 3834, an email is neither handled nor answered when it has an `Aut
 
 ## Emails made to block the agent
 
-Anyone can write to the agent, and the libraries that read an email can be slowed down on purpose: 100 KB of blank lines kept `email-reply-parser`, whose time grows with the square of the number of lines, busy for 90 seconds, during which the server answered nobody. The options compared:
+Anyone can write to the agent, and the libraries that read an email can be slowed down on purpose: 100 KB of blank lines kept `email-reply-parser` 2.3.9, whose time grew with the square of the number of lines, busy for 90 seconds, during which the server answered nobody. `postal-mime` had the same kind of weakness (GHSA-q8wm-54mj-r36p). The options compared:
 
-| Option                                                             | Result                                                                                                                             |
-| ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
-| Clean the text first, such as joining blank lines                  | Only covers the slow texts already known: the library tries about 30 patterns, several of which can be slow on other texts         |
-| The `re2` engine, which the library uses when it is installed      | Bounded time for the patterns, but a native module to compile and keep up to date, and the reading of the email itself stays apart |
-| **A thread of its own for each email, stopped after a time limit** | Covers every slow email, known or not, with Node.js alone (`node:worker_threads`), for about 30 ms per email                       |
+| Option                                                                          | Result                                                                                                                                    |
+| ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| Update the libraries: `email-reply-parser` 3.0.1, `postal-mime` 4.3.0           | Corrects the weaknesses known: the 100 KB of blank lines take 0.2 second. Says nothing of the next one                                    |
+| Clean the text first, such as joining blank lines                               | Only covers the slow texts already known, and changes what the person wrote                                                               |
+| **A thread of its own for each email, stopped after a time limit, and updates** | Covers every slow email, known or not, with Node.js alone (`node:worker_threads`), for about 30 ms per email                              |
+| A process of its own for each email                                             | Also keeps its memory apart, but starts more slowly, and needs more code to exchange the email. The size limit below is enough for memory |
 
-The thread gets the email and none of the settings of the server, and its memory is bounded: an email that fills it stops the thread, not the server. It hands over the email first, then the text without the quoted history, so an email whose history takes more than 2 seconds to find is still handled, with its whole text.
+The thread gets the email and none of the settings of the server. When the texts it builds take more than 128 MB, it stops, and not the server. The bytes of the email and of its files are not in that count: the size read of an email bounds them. The thread hands over the email first, then the text without the quoted history, so an email whose history takes more than 2 seconds to find, or stops the thread, is still handled, with its whole text.
 
-An email is read up to 25 MB, asked for as a partial fetch (RFC 9051, section 6.4.5), and the emails waiting after a restart are loaded one at a time. Measured with an email of 25 MB made of blank lines, the worst case found, the process that read it took 620 MB at most, under the 1 GB of the container of the server.
+An email is read up to 25 MB, asked for as a partial fetch (RFC 9051, section 6.4.5), and one at a time. Measured with an email of 25 MB made of parts inside each other, the worst case found, the process that read it took 670 MB at most, under the 1 GB of the container of the server: two at once could exceed it. The emails waiting after a restart are loaded when their turn comes, and wait again when the database cannot give them.
 
 ## Consequences
 

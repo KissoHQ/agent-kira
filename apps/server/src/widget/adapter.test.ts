@@ -568,22 +568,25 @@ describe("the widget channel", () => {
     expect(await readdir(widget.folder)).toEqual([]);
   });
 
-  it("tries a message again later when not even its failure could be recorded", async () => {
-    let down = false;
+  it("tries a message again later when not even its outcome could be recorded", async () => {
+    let isDown = false;
+    let refusals = 0;
     let calls = 0;
     const widget = await widgetFor(
       () => {
         calls += 1;
-        if (calls === 1) {
-          // The model fails while the database is down: the failure cannot be recorded.
-          down = true;
-          return Promise.reject(new Error("Model unavailable"));
-        }
-        down = false;
+        // The database goes away while the model works, and comes back after it refused twice.
+        isDown = calls === 1;
         return Promise.resolve({ reply: answer, filedBySystem: false });
       },
       undefined,
-      { db: failingWhen(getAppDatabase(), "update", () => down) },
+      {
+        db: failingWhen(getAppDatabase(), "update", () => {
+          const refuses = isDown && refusals < 2;
+          refusals += refuses ? 1 : 0;
+          return refuses;
+        }),
+      },
     );
 
     const sent = await widget.app.request(
@@ -598,6 +601,7 @@ describe("the widget channel", () => {
       fromAddress("203.0.113.7"),
     );
 
+    expect(refusals).toBe(2);
     expect(calls).toBe(2);
     expect(await conversation.json()).toMatchObject({
       messages: [{ fromAgent: false }, { fromAgent: true, text: answer }],

@@ -5,30 +5,22 @@ import {
   conversationSenderDomains,
   createRateLimiter,
   dedicatedAddresses,
-  listPendingReplies,
-  listUnhandledMessages,
-  markHandled,
-  markReplySent,
   type Database,
   emailSourceOf,
+  isContactEmail,
   type MessageToResume,
+  pingDatabase,
   storeInboundMessage,
   storeOutboundMessage,
   type RateLimit,
   requestReferenceOf,
+  type Trust,
   type TurnInput,
 } from "@request-agent/core";
-
 import { z } from "zod";
 
 import type { HandledMessage } from "../agent/handle-message.ts";
-import {
-  createReplyDelivery,
-  createSerialQueue,
-  defaultRetryDelaysMs,
-  handleReliably,
-  resumeStored,
-} from "../reliable-handling.ts";
+import { createInbox, type Identity, type RetryDelays } from "../inbox.ts";
 import { isPermanentSmtpError } from "./errors.ts";
 import { messageIds, type ParsedEmail, parseEmail } from "./parse.ts";
 import { checkSender, isAutomatic, type SenderCheck, type TrustSettings } from "./policy.ts";
@@ -47,7 +39,8 @@ export interface ReceivedEmail {
 
 // The parts of the mail clients the adapter uses, so tests can replace them.
 export interface Mailbox {
-  // Calls the listener for every unread email, then for each new one as it arrives.
+  // Calls the listener for every unread email, then for each new one as it arrives. An email whose
+  // listener fails is given again later, before the next ones.
   watch(listener: (mail: ReceivedEmail) => Promise<void>): Promise<void>;
   markSeen(uid: number): Promise<void>;
 }
@@ -69,7 +62,7 @@ export interface EmailAdapterLogger {
   error(message: string, error: unknown): void;
 }
 
-export interface EmailAdapterOptions {
+export interface EmailAdapterOptions extends RetryDelays {
   mailbox: Mailbox;
   sender: MailSender;
   db: Database;
@@ -79,18 +72,7 @@ export interface EmailAdapterOptions {
   address: string;
   trust: TrustSettings;
   logger: EmailAdapterLogger;
-  // Waits before handling a failed email again, after the first and second failures.
-  retryDelaysMs?: number[];
-  // Waits before loading again a stored message that the database could not give.
-  unrecordedRetryDelayMs?: number;
-  // Waits before sending an answer again when the mail server refused it.
-  sendRetryDelaysMs?: number[];
 }
-
-// Sent when an email could not even be filed for a person, for example when the database is down.
-// The email stays unhandled and is handled again when the server restarts.
-export const unavailableReply =
-  "Le service est momentanément indisponible et votre message n'a pas pu être traité. Merci de le renvoyer un peu plus tard.";
 
 // What the agent needs of an email to handle it and to answer it.
 type HandledEmail = Pick<
@@ -99,13 +81,6 @@ type HandledEmail = Pick<
 >;
 
 const notVerified: SenderCheck = { trust: "UNVERIFIED", forged: false };
-
-// An email with the conversation it belongs to and the outcome of the check of its sender.
-interface CheckedEmail {
-  email: HandledEmail;
-  thread: string;
-  sender: SenderCheck;
-}
 
 // The sender is missing when it could not be checked at reception, or when an earlier version stored
 // the email.
@@ -117,23 +92,32 @@ const storedFields = z.object({
 });
 
 // An email as it was read at reception. It is not read again from its source: that takes long for a
-// large email, and could fail. Undefined when its original is gone, such as after an erasure.
-function storedEmail(stored: MessageToResume | undefined) {
-  const fields = storedFields.safeParse(stored?.raw);
-  if (stored === undefined || !fields.success) {
+// large email, and could fail.
+interface StoredEmail extends HandledEmail {
+  thread: string;
+  receivedAt: Date;
+  sender: SenderCheck | undefined;
+}
+
+// Undefined when the original of the email is gone, such as after an erasure.
+function storedEmail(stored: MessageToResume): StoredEmail | undefined {
+  const fields = storedFields.safeParse(stored.raw);
+  if (!fields.success) {
     return undefined;
   }
   const { headers, recipients, sender } = fields.data;
   const receivedAt = new Date(fields.data.receivedAt ?? stored.receivedAt);
-  const email: HandledEmail = {
+  return {
     messageId: stored.externalId,
     from: stored.sender,
     recipients,
     subject: stored.subject,
     references: messageIds(headers.find(({ key }) => key === "references")?.value),
     headers,
+    thread: stored.conversationExternalId,
+    receivedAt,
+    sender,
   };
-  return { email, thread: stored.conversationExternalId, receivedAt, sender };
 }
 
 // The From address of an email that is not verified can be forged, to make the agent write to
@@ -159,6 +143,10 @@ export const unverifiedReplyRate: RateLimit = {
   windowMs: 24 * 60 * 60 * 1000,
   maxKeys: 100_000,
 };
+
+// Times an email is stored while the database answers. After that the email itself is the cause, and
+// it must not stop the next ones.
+export const maxStoreAttempts = 3;
 
 // The thread an email belongs to, named after its first message. A reply that lost its References
 // header is still attached through the message it answers. The sender chooses these headers: an
@@ -187,16 +175,11 @@ function replySubject(subject: string | null, reply: string): string {
 }
 
 // Connects a mailbox to the agent. Each email is stored before it is marked as read, so a read
-// email is never lost, then handled one at a time, since the model runs on a CPU.
+// email is never lost, then handled in its turn (see inbox.ts).
 export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
   idle: () => Promise<void>;
 }> {
   const { db, logger } = options;
-  const queue = createSerialQueue((error) => {
-    logger.error("An email task failed", error);
-  });
-  const deliver = createReplyDelivery(db, queue, logger, options.sendRetryDelaysMs);
-  const retryDelaysMs = options.retryDelaysMs ?? defaultRetryDelaysMs;
   const verifiedReplies = createRateLimiter(verifiedReplyRate);
   const unverifiedReplies = createRateLimiter(unverifiedReplyRate);
 
@@ -218,10 +201,10 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
     return { messageId: sent.messageId, subject, text };
   }
 
-  async function record(email: HandledEmail, thread: string, sent: SentEmail): Promise<void> {
+  async function record(email: StoredEmail, sent: SentEmail): Promise<void> {
     await storeOutboundMessage(db, {
       channel: "EMAIL",
-      conversationExternalId: thread,
+      conversationExternalId: email.thread,
       externalId: sent.messageId,
       sender: options.address,
       subject: sent.subject,
@@ -234,79 +217,23 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
 
   // The text to send within the rules for the sender, decided once: nothing to an address whose
   // domain failed DMARC, the fixed notice to a sender who is not verified, and a bounded number of
-  // emails to one address. A fixed text of the system, such as the unavailability notice, is sent
-  // as it is. Undefined when nothing is sent.
+  // emails to one address. Undefined when nothing is sent.
   function answerText(
-    email: HandledEmail,
-    sender: SenderCheck,
-    text: { kind: "agent" | "system"; value: string },
+    email: StoredEmail,
+    trust: Trust,
+    reply: string,
     reference: string | undefined,
   ): string | undefined {
-    if (sender.forged) {
+    if (email.sender?.forged === true) {
       logger.info(`No answer to ${email.messageId}: DMARC failed for the domain of its sender`);
       return undefined;
     }
-    const verified = sender.trust === "VERIFIED";
-    if (!(verified ? verifiedReplies : unverifiedReplies).take(email.from).allowed) {
+    const replies = trust === "VERIFIED" ? verifiedReplies : unverifiedReplies;
+    if (!replies.take(email.from).allowed) {
       logger.info(`No answer to ${email.messageId}: its sender reached the limit of answers`);
       return undefined;
     }
-    return verified || text.kind === "system" ? text.value : acknowledgementOf(reference);
-  }
-
-  // Sends the answer kept with a handled email, again later if the mail server refuses it.
-  async function answer({ email, thread, sender }: CheckedEmail, messageId: string, reply: string) {
-    const reference =
-      sender.trust === "VERIFIED" ? undefined : await requestReferenceOf(db, messageId);
-    const text = answerText(email, sender, { kind: "agent", value: reply }, reference);
-    return deliver({
-      messageId,
-      send: async () => (text === undefined ? undefined : send(email, text)),
-      record: (sent) => record(email, thread, sent),
-      isPermanent: isPermanentSmtpError,
-    });
-  }
-
-  async function process(checked: CheckedEmail, messageId: string): Promise<void> {
-    const { email, thread, sender } = checked;
-    const ownAddress = options.address.toLowerCase();
-    try {
-      const outcome = await handleReliably(
-        db,
-        options.handle,
-        {
-          messageId,
-          trust: sender.trust,
-          // An address dedicated to a project, such as one forwarded to the agent's mailbox.
-          channelAddress: email.recipients.find((address) => address !== ownAddress) ?? ownAddress,
-        },
-        retryDelaysMs,
-      );
-      if (outcome.kind === "retry") {
-        logger.error(`Email ${email.messageId} will be handled again`, outcome.error);
-        queue.later(outcome.delayMs, () => process(checked, messageId));
-        return;
-      }
-      if (outcome.reply !== null) {
-        await answer(checked, messageId, outcome.reply);
-      }
-    } catch (error) {
-      // Nothing could be kept for this email: the notice is sent once, as it is.
-      logger.error(`Email ${email.messageId} could not be handled`, error);
-      const text = answerText(
-        email,
-        sender,
-        { kind: "system", value: unavailableReply },
-        undefined,
-      );
-      if (text !== undefined) {
-        await send(email, text)
-          .then((sent) => record(email, thread, sent))
-          .catch((replyError: unknown) => {
-            logger.error("The unavailability reply could not be sent", replyError);
-          });
-      }
-    }
+    return trust === "VERIFIED" ? reply : acknowledgementOf(reference);
   }
 
   // Undefined when the sender cannot be checked now: the check is made again later.
@@ -331,55 +258,47 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
     }
   }
 
-  // Gives a stored email to the task when its turn comes, with its sender checked. While the sender
-  // cannot be checked, the email waits and the next ones go on; after the last attempt, it is handled
-  // as one whose sender is not verified, so the team reviews it. The task gets undefined when the
-  // original is gone, such as after an erasure.
-  function resume(
-    messageId: string,
-    task: (stored: CheckedEmail | undefined) => Promise<void>,
-    attempt = 0,
-  ): void {
-    const run = async (message: MessageToResume | undefined) => {
-      const stored = storedEmail(message);
-      if (stored === undefined) {
-        await task(undefined);
-        return;
-      }
-      const { email, thread } = stored;
-      let { sender } = stored;
-      if (sender === undefined) {
-        const source = Buffer.from((await emailSourceOf(db, messageId)) ?? "", "base64");
-        sender = await checkNow(email, {
-          source,
-          receivedAt: stored.receivedAt,
-        });
-      }
-      const delayMs = retryDelaysMs[attempt];
-      if (sender === undefined && delayMs !== undefined) {
-        logger.info(`The sender of ${email.messageId} will be checked again`);
-        queue.later(delayMs, async () => {
-          resume(messageId, task, attempt + 1);
-        });
-        return;
-      }
-      await task({ email, thread, sender: sender ?? notVerified });
-    };
-    resumeStored({ db, queue, logger }, messageId, run, options.unrecordedRetryDelayMs);
+  // From the check made at reception, or made now when it was not possible then.
+  async function identify(email: StoredEmail, messageId: string): Promise<Identity | undefined> {
+    if (email.sender === undefined) {
+      const source = Buffer.from((await emailSourceOf(db, messageId)) ?? "", "base64");
+      email.sender = await checkNow(email, { source, receivedAt: email.receivedAt });
+    }
+    const trust = email.sender?.trust;
+    return trust === undefined
+      ? undefined
+      : { trust, isKnown: trust === "VERIFIED" && (await isContactEmail(db, email.from)) };
   }
 
-  const resumeHandling = (messageId: string, attempt = 0) => {
-    resume(
-      messageId,
-      async (stored) => {
-        await (stored === undefined ? markHandled(db, messageId) : process(stored, messageId));
-      },
-      attempt,
-    );
-  };
+  const ownAddress = options.address.toLowerCase();
+  const inbox = createInbox<StoredEmail>({
+    ...options,
+    channel: "EMAIL",
+    // Automatic replies and mailing lists are kept, but neither handled nor answered.
+    read: (stored) => {
+      const email = storedEmail(stored);
+      return email === undefined || isAutomatic(email, options.address) ? undefined : email;
+    },
+    identify,
+    // An address dedicated to a project, such as one forwarded to the agent's mailbox.
+    channelAddress: ({ recipients }) =>
+      recipients.find((address) => address !== ownAddress) ?? ownAddress,
+    answer: async ({ message: email, messageId, trust, reply }) => {
+      const reference = trust === "VERIFIED" ? undefined : await requestReferenceOf(db, messageId);
+      const text = answerText(email, trust, reply, reference);
+      return text === undefined
+        ? undefined
+        : {
+            send: async () => {
+              const sent = await send(email, text);
+              return () => record(email, sent);
+            },
+            isPermanent: isPermanentSmtpError,
+          };
+    },
+  });
 
-  async function receive(mail: ReceivedEmail): Promise<void> {
-    const email = await parseEmail(mail.source);
+  async function store(mail: ReceivedEmail, email: ParsedEmail): Promise<void> {
     if (mail.isCut) {
       logger.info(`Email ${mail.uid} is too large to be read whole: only its beginning was read`);
     }
@@ -415,59 +334,46 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
       inReplyTo: email.inReplyTo,
       attachments: email.attachments,
     });
-    if (stored.isNew) {
-      // Automatic replies and mailing lists are kept, but neither handled nor answered.
-      if (automatic) {
-        logger.info(`Email ${mail.uid} was sent by a program: it is kept, and nobody answers it`);
-        await markHandled(db, stored.messageId);
-      } else if (sender === undefined) {
-        queue.later(retryDelaysMs[0] ?? 0, async () => {
-          resumeHandling(stored.messageId, 1);
-        });
-      } else {
-        queue.push(() => process({ email, thread, sender }, stored.messageId));
+    if (automatic && stored.isNew) {
+      logger.info(`Email ${mail.uid} was sent by a program: it is kept, and nobody answers it`);
+    }
+    inbox.accept(stored.messageId, email.from);
+  }
+
+  // The failed attempts to store each email while the database answered.
+  const refusals = new Map<number, number>();
+
+  // Whether the email is stored. It throws while it is worth trying again: the mailbox then gives
+  // the email again later, before the next ones.
+  async function isStored(mail: ReceivedEmail, email: ParsedEmail): Promise<boolean> {
+    try {
+      await store(mail, email);
+      refusals.delete(mail.uid);
+      return true;
+    } catch (error) {
+      const attempts = (refusals.get(mail.uid) ?? 0) + ((await pingDatabase(db)) ? 1 : 0);
+      refusals.set(mail.uid, attempts);
+      if (attempts < maxStoreAttempts) {
+        throw error;
       }
-    }
-    await options.mailbox.markSeen(mail.uid);
-  }
-
-  // Emails stored before a restart but never handled are handled first, in their order, after the
-  // answers that were kept but not sent yet. Each one is loaded when its turn comes: many emails
-  // waiting together do not have to fit in memory.
-  async function recoverUnhandled(): Promise<void> {
-    const [pending, unhandled] = await Promise.all([
-      listPendingReplies(db, "EMAIL"),
-      listUnhandledMessages(db, "EMAIL"),
-    ]);
-    for (const { messageId, reply } of pending) {
-      resume(messageId, async (stored) => {
-        await (stored === undefined
-          ? markReplySent(db, messageId)
-          : answer(stored, messageId, reply));
-      });
-    }
-    for (const { messageId } of unhandled) {
-      resumeHandling(messageId);
+      logger.error(`Email ${mail.uid} cannot be stored: it stays unread in the mailbox`, error);
+      return false;
     }
   }
-
-  // A database that is down at startup does not stop the channel: the messages stay unhandled and
-  // are handled again at the next start.
-  await recoverUnhandled().catch((error: unknown) => {
-    logger.error("Unhandled messages could not be resumed", error);
-  });
 
   return options.mailbox
     .watch(async (mail) => {
-      try {
-        await receive(mail);
-      } catch (error) {
-        // Left unread, so it is read again at the next start and not lost.
-        logger.error(`Email ${mail.uid} could not be stored`, error);
+      const email = await parseEmail(mail.source).catch((error: unknown) => {
+        // Left unread, so a person sees it in the mailbox.
+        logger.error(`Email ${mail.uid} could not be read`, error);
+        return undefined;
+      });
+      if (email !== undefined && (await isStored(mail, email))) {
+        await options.mailbox.markSeen(mail.uid);
       }
     })
     .then(() => {
       logger.info("Email adapter listening");
-      return { idle: queue.idle };
+      return { idle: () => inbox.idle() };
     });
 }

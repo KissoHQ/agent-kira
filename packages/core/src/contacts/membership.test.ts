@@ -5,7 +5,7 @@ import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
 import { alice, bruno } from "../../test/fixtures.ts";
 import { contacts, projects } from "../db/schema.ts";
 import { seedDatabase } from "../db/seed.ts";
-import { worksOnProjectByEmail } from "./membership.ts";
+import { isContactEmail, worksOnProjectByEmail } from "./membership.ts";
 
 const getDatabase = useTestDatabase();
 const getAppDatabase = useAppTestDatabase();
@@ -42,5 +42,18 @@ describe("worksOnProjectByEmail", () => {
     ]);
 
     expect(answers).toEqual([false, false, false]);
+  });
+});
+
+describe("isContactEmail", () => {
+  it("knows an active contact whatever the case of the email, and nobody else", async () => {
+    expect(await isContactEmail(getAppDatabase(), ` ${bruno.toUpperCase()}`)).toBe(true);
+    expect(await isContactEmail(getAppDatabase(), "nobody@globex.example")).toBe(false);
+
+    await getDatabase()
+      .update(contacts)
+      .set({ disabledAt: new Date() })
+      .where(eq(contacts.email, bruno));
+    expect(await isContactEmail(getAppDatabase(), bruno)).toBe(false);
   });
 });

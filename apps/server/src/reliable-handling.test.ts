@@ -1,23 +1,25 @@
 import {
+  countAttempt,
+  formatReference,
+  handledAtOf,
   listPendingReplies,
   markHandled,
+  maxHandlingAttempts,
   messages,
+  requests,
   storeInboundMessage,
+  type TurnInput,
 } from "@request-agent/core";
 import { useServerTestDatabase, useTestDatabase } from "@request-agent/core/testing";
 import { describe, expect, it } from "vitest";
 
-import {
-  createReplyDelivery,
-  createSerialQueue,
-  handleReliably,
-  maxSendDurationMs,
-} from "./reliable-handling.ts";
+import { failingWhen } from "../test/failing-database.ts";
+import { createReplyDelivery, handleReliably, maxSendDurationMs } from "./reliable-handling.ts";
 
 const getDatabase = useTestDatabase();
 const getAppDatabase = useServerTestDatabase();
 
-async function handledWithReply(reply: string): Promise<string> {
+async function received(): Promise<string> {
   const stored = await storeInboundMessage(getAppDatabase(), {
     channel: "SLACK",
     conversationExternalId: "C1:1",
@@ -27,8 +29,13 @@ async function handledWithReply(reply: string): Promise<string> {
     raw: {},
     sentAt: new Date(),
   });
-  await markHandled(getAppDatabase(), stored.messageId, reply);
   return stored.messageId;
+}
+
+async function handledWithReply(reply: string): Promise<string> {
+  const messageId = await received();
+  await markHandled(getAppDatabase(), messageId, reply);
+  return messageId;
 }
 
 function recordingLogger() {
@@ -36,48 +43,75 @@ function recordingLogger() {
   return { errors, logger: { error: (message: string) => errors.push(message) } };
 }
 
+const isSlackDown = () => Promise.reject(new Error("Slack is down"));
+const nothingToRecord = () => Promise.resolve(undefined);
+const isModelDown = () => Promise.reject(new Error("Model unavailable"));
+const input = (messageId: string): TurnInput => ({
+  messageId,
+  trust: "VERIFIED",
+  channelAddress: null,
+});
+
 describe("handleReliably", () => {
   it("sends no answer for a message closed while the agent handled it, such as by an erasure", async () => {
-    const stored = await storeInboundMessage(getAppDatabase(), {
-      channel: "SLACK",
-      conversationExternalId: "C1:2",
-      externalId: "C1:2",
-      sender: "U1",
-      bodyText: "Bonjour",
-      raw: {},
-      sentAt: new Date(),
-    });
+    const messageId = await received();
 
     const outcome = await handleReliably(
       getAppDatabase(),
       async () => {
         // Closed meanwhile, as an erasure does.
-        await markHandled(getDatabase(), stored.messageId);
+        await markHandled(getDatabase(), messageId);
         return { reply: "Votre demande est REQ-0001.", filedBySystem: false };
       },
-      { messageId: stored.messageId, trust: "VERIFIED", channelAddress: null },
+      input(messageId),
     );
 
     expect(outcome).toEqual({ kind: "handled", reply: null });
     expect(await listPendingReplies(getAppDatabase(), "SLACK")).toEqual([]);
   });
-});
 
-describe("createSerialQueue", () => {
-  it("runs the next tasks after one that fails, and reports the failure", async () => {
-    const failures: unknown[] = [];
-    const queue = createSerialQueue((error) => failures.push(error));
-    const ran: string[] = [];
+  it("waits longer after each failure, then files the message for a person with the cause", async () => {
+    const messageId = await received();
+    const attempt = () =>
+      handleReliably(getAppDatabase(), isModelDown, input(messageId), [1000, 2000]);
 
-    queue.push(() => Promise.reject(new Error("broken")));
-    queue.push(() => {
-      ran.push("next");
-      return Promise.resolve();
+    expect(await attempt()).toMatchObject({ kind: "retry", delayMs: 1000 });
+    expect(await attempt()).toMatchObject({ kind: "retry", delayMs: 2000 });
+    const last = await attempt();
+
+    expect(last).toMatchObject({ kind: "handled", failure: new Error("Model unavailable") });
+    const [request] = await getDatabase().select().from(requests);
+    expect(request?.needsReview).toBe(true);
+    expect(last).toHaveProperty(
+      "reply",
+      expect.stringContaining(formatReference(request?.number ?? 0)),
+    );
+  });
+
+  it("files without running the agent a message that stopped the server at each attempt", async () => {
+    const messageId = await received();
+    for (let attempt = 1; attempt <= maxHandlingAttempts; attempt += 1) {
+      // Counted when the work starts, then the process is killed.
+      // oxlint-disable-next-line no-await-in-loop
+      await countAttempt(getAppDatabase(), messageId);
+    }
+    let calls = 0;
+
+    const outcome = await handleReliably(
+      getAppDatabase(),
+      () => {
+        calls += 1;
+        return Promise.resolve({ reply: null, filedBySystem: false });
+      },
+      input(messageId),
+    );
+
+    expect(calls).toBe(0);
+    expect(outcome).toMatchObject({
+      kind: "handled",
+      failure: new Error("The process stopped each time it handled this message"),
     });
-    await queue.idle();
-
-    expect(ran).toEqual(["next"]);
-    expect(failures).toEqual([new Error("broken")]);
+    expect(await getDatabase().select().from(requests)).toHaveLength(1);
   });
 });
 
@@ -85,136 +119,111 @@ describe("createReplyDelivery", () => {
   it("sends the answer again until the channel takes it, then no longer keeps it", async () => {
     const messageId = await handledWithReply("Votre demande est REQ-0001.");
     const { logger, errors } = recordingLogger();
-    const queue = createSerialQueue(() => undefined);
-    const deliver = createReplyDelivery(getAppDatabase(), queue, logger, [1, 1]);
     let attempts = 0;
-    const recorded: string[] = [];
+    let recorded = 0;
+    const deliver = createReplyDelivery(
+      getAppDatabase(),
+      logger,
+      [1000, 2000],
+    )({
+      messageId,
+      send: () => {
+        attempts += 1;
+        return attempts < 4
+          ? isSlackDown()
+          : Promise.resolve(async () => {
+              await handledAtOf(getAppDatabase(), messageId);
+              recorded += 1;
+            });
+      },
+    });
 
-    queue.push(() =>
-      deliver({
-        messageId,
-        send: () => {
-          attempts += 1;
-          return attempts < 3 ? Promise.reject(new Error("Slack is down")) : Promise.resolve("ts");
-        },
-        record: (sent) => {
-          recorded.push(sent);
-          return Promise.resolve();
-        },
-      }),
-    );
-    await queue.idle();
+    // The last wait is the pace of the next attempts.
+    expect([await deliver(), await deliver(), await deliver()]).toEqual([1000, 2000, 2000]);
+    expect(await listPendingReplies(getAppDatabase(), "SLACK")).toHaveLength(1);
+    expect(await deliver()).toBeUndefined();
 
-    expect(attempts).toBe(3);
-    expect(recorded).toEqual(["ts"]);
-    expect(errors).toHaveLength(2);
+    expect(attempts).toBe(4);
+    expect(recorded).toBe(1);
+    expect(errors).toHaveLength(3);
     expect(await listPendingReplies(getAppDatabase(), "SLACK")).toEqual([]);
   });
 
   it("gives up at once an answer refused for good, and keeps the request for the team", async () => {
     const messageId = await handledWithReply("Votre demande est REQ-0001.");
     const { logger, errors } = recordingLogger();
-    const queue = createSerialQueue(() => undefined);
-    const deliver = createReplyDelivery(getAppDatabase(), queue, logger, [1]);
-    let attempts = 0;
+    const deliver = createReplyDelivery(
+      getAppDatabase(),
+      logger,
+    )({
+      messageId,
+      send: () => Promise.reject(new Error("is_archived")),
+      isPermanent: (error) => error instanceof Error && error.message === "is_archived",
+    });
 
-    queue.push(() =>
-      deliver({
-        messageId,
-        send: () => {
-          attempts += 1;
-          return Promise.reject(new Error("is_archived"));
-        },
-        record: () => Promise.resolve(),
-        isPermanent: (error) => error instanceof Error && error.message === "is_archived",
-      }),
-    );
-    await queue.idle();
+    expect(await deliver()).toBeUndefined();
 
-    expect(attempts).toBe(1);
     expect(errors).toEqual([
       `The answer to message ${messageId} was given up after 1 attempts: the request stays in the web interface`,
     ]);
     expect(await listPendingReplies(getAppDatabase(), "SLACK")).toEqual([]);
   });
 
-  it("gives up an answer that keeps failing a day after its message was handled", async () => {
+  it("gives up an answer that still fails a day after its message was handled", async () => {
     const messageId = await handledWithReply("Votre demande est REQ-0001.");
     const { logger, errors } = recordingLogger();
-    const queue = createSerialQueue(() => undefined);
     let clock = Date.now();
     const deliver = createReplyDelivery(
       getAppDatabase(),
-      queue,
       logger,
-      [0],
+      [1000],
+      1000,
       () => new Date(clock),
-    );
-    let attempts = 0;
+    )({ messageId, send: isSlackDown });
 
-    queue.push(() =>
-      deliver({
-        messageId,
-        send: () => {
-          attempts += 1;
-          if (attempts === 3) {
-            clock += maxSendDurationMs;
-          }
-          return Promise.reject(new Error("Slack is down"));
-        },
-        record: () => Promise.resolve(),
-      }),
-    );
-    await queue.idle();
+    expect(await deliver()).toBe(1000);
+    // Counted from the database, so a restart does not start the day again.
+    clock += maxSendDurationMs;
+    expect(await deliver()).toBeUndefined();
 
-    expect(attempts).toBe(3);
-    expect(errors.at(-1)).toContain("was given up after 3 attempts");
+    expect(errors.at(-1)).toContain("was given up after 2 attempts");
     expect(await listPendingReplies(getAppDatabase(), "SLACK")).toEqual([]);
   });
 
-  it("counts the day from the database, so a restart does not try an old answer again for a day", async () => {
+  it("does not send again an answer that went out while the database was down", async () => {
     const messageId = await handledWithReply("Votre demande est REQ-0001.");
     const { logger, errors } = recordingLogger();
-    // The server starts again a day after the message was handled: its first attempt fails.
-    const restarted = createReplyDelivery(
-      getAppDatabase(),
-      createSerialQueue(() => undefined),
-      logger,
-      [0],
-      () => new Date(Date.now() + maxSendDurationMs),
-    );
-
-    await restarted({
-      messageId,
-      send: () => Promise.reject(new Error("Slack is down")),
-      record: () => Promise.resolve(),
-    });
-
-    expect(errors).toEqual([
-      `The answer to message ${messageId} was given up after 1 attempts: the request stays in the web interface`,
-    ]);
-    expect(await listPendingReplies(getAppDatabase(), "SLACK")).toEqual([]);
-  });
-
-  it("does not send again an answer that went out but could not be stored", async () => {
-    const messageId = await handledWithReply("Votre demande est REQ-0001.");
-    const { logger, errors } = recordingLogger();
-    const queue = createSerialQueue(() => undefined);
-    const deliver = createReplyDelivery(getAppDatabase(), queue, logger, [1]);
     let sent = 0;
-
-    await deliver({
+    let recorded = 0;
+    let isDown = true;
+    const deliver = createReplyDelivery(
+      failingWhen(getAppDatabase(), "update", () => isDown),
+      logger,
+      [1000],
+      3000,
+    )({
       messageId,
       send: () => {
         sent += 1;
-        return Promise.resolve("ts");
+        return Promise.resolve(() => {
+          recorded += 1;
+          // The database goes away again between the two writes.
+          return recorded === 1 ? Promise.reject(new Error("down")) : Promise.resolve();
+        });
       },
-      record: () => Promise.reject(new Error("database down")),
     });
-    await queue.idle();
+
+    expect(await deliver()).toBe(3000);
+    isDown = false;
+    expect(await deliver()).toBe(3000);
+    expect(await deliver()).toBeUndefined();
 
     expect(sent).toBe(1);
-    expect(errors).toEqual([`The answer to message ${messageId} was sent but not stored`]);
+    expect(recorded).toBe(2);
+    expect(errors).toEqual([
+      `The end of the answer to message ${messageId} could not be stored`,
+      `The end of the answer to message ${messageId} could not be stored`,
+    ]);
     expect(await listPendingReplies(getAppDatabase(), "SLACK")).toEqual([]);
   });
 
@@ -222,15 +231,10 @@ describe("createReplyDelivery", () => {
     const messageId = await handledWithReply("Votre demande est REQ-0001.");
     const deliver = createReplyDelivery(
       getAppDatabase(),
-      createSerialQueue(() => undefined),
       recordingLogger().logger,
-    );
+    )({ messageId, send: nothingToRecord });
 
-    await deliver({
-      messageId,
-      send: () => Promise.resolve(undefined),
-      record: () => Promise.resolve(),
-    });
+    expect(await deliver()).toBeUndefined();
 
     const [row] = await getDatabase().select({ reply: messages.pendingReply }).from(messages);
     expect(row?.reply).toBeNull();

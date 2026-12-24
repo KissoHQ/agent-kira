@@ -14,6 +14,7 @@ export interface UnhandledMessage {
   // The message and its conversation, as named by their channel.
   externalId: string;
   conversationExternalId: string;
+  sender: string;
   handlingAttempts: number;
 }
 
@@ -50,6 +51,10 @@ export interface MessageToResume {
   sender: string;
   subject: string | null;
   receivedAt: Date;
+  // The system is done with the message, whatever the outcome.
+  isHandled: boolean;
+  // Its answer, while the channel has not sent it.
+  pendingReply: string | null;
   // The original payload without its `source`, the whole text of an email: it can take 33 MB, and
   // the other fields say what is needed to go on.
   raw: unknown;
@@ -68,6 +73,8 @@ export async function messageToResume(
       sender: messages.sender,
       subject: messages.subject,
       receivedAt: messages.receivedAt,
+      isHandled: sql<boolean>`${messages.handledAt} is not null`,
+      pendingReply: messages.pendingReply,
       raw: sql<unknown>`${messages.raw} - 'source'`,
     })
     .from(messages)
@@ -109,6 +116,7 @@ export interface PendingReply {
   messageId: string;
   externalId: string;
   conversationExternalId: string;
+  sender: string;
   reply: string;
 }
 
@@ -120,6 +128,7 @@ export async function listPendingReplies(db: Database, channel: Channel): Promis
       messageId: messages.id,
       externalId: messages.externalId,
       conversationExternalId: conversations.externalId,
+      sender: messages.sender,
       reply: messages.pendingReply,
     })
     .from(messages)
@@ -129,8 +138,9 @@ export async function listPendingReplies(db: Database, channel: Channel): Promis
   return rows.flatMap((row) => (row.reply === null ? [] : [{ ...row, reply: row.reply }]));
 }
 
-// Records a failed attempt and returns how many attempts have failed so far.
-export async function recordFailedAttempt(db: Database, messageId: string): Promise<number> {
+// Counts one more attempt to handle the message, and returns how many there have been. It is counted
+// before the work starts: a message that stops the whole process is then not handled forever.
+export async function countAttempt(db: Database, messageId: string): Promise<number> {
   const [row] = await db
     .update(messages)
     .set({ handlingAttempts: sql`${messages.handlingAttempts} + 1` })
@@ -153,6 +163,7 @@ export async function listUnhandledMessages(
       messageId: messages.id,
       externalId: messages.externalId,
       conversationExternalId: conversations.externalId,
+      sender: messages.sender,
       handlingAttempts: messages.handlingAttempts,
     })
     .from(messages)

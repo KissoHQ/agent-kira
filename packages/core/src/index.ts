@@ -118,6 +118,7 @@ export {
   type ConversationThread,
 } from "./messages/conversation.ts";
 export {
+  countAttempt,
   emailSourceOf,
   handledAtOf,
   listPendingReplies,
@@ -128,7 +129,6 @@ export {
   messageToResume,
   type PendingReply,
   maxHandlingAttempts,
-  recordFailedAttempt,
   requestReferenceOf,
   type UnhandledMessage,
 } from "./messages/handling.ts";
@@ -192,7 +192,7 @@ export {
   sessionDurationMs,
   sessionIdleMs,
 } from "./staff/sessions.ts";
-export { worksOnProjectByEmail } from "./contacts/membership.ts";
+export { isContactEmail, worksOnProjectByEmail } from "./contacts/membership.ts";
 export { addressKey } from "./limits/address-key.ts";
 export { cachedCheck, readinessCheckPeriodMs } from "./limits/cached-check.ts";
 export { type Admission, createRateLimiter, type RateLimit } from "./limits/rate-limiter.ts";

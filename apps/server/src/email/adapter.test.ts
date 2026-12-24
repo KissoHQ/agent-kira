@@ -27,6 +27,7 @@ import { failingWhen } from "../../test/failing-database.ts";
 import type { HandledMessage } from "../agent/handle-message.ts";
 import {
   acknowledgementOf,
+  maxStoreAttempts,
   type OutgoingEmail,
   type ReceivedEmail,
   startEmailAdapter,
@@ -117,14 +118,16 @@ async function fakeMail(
     sendRetryDelaysMs: [1, 1],
   });
 
+  // The mailbox gives an email it gave before under the same number.
   async function deliverSource(
     source: Uint8Array,
     isCut = false,
     more: Partial<ReceivedEmail> = {},
   ) {
-    uid += 1;
-    await deliver?.({ uid, source, receivedAt: new Date(), isCut, ...more });
-    return uid;
+    uid += more.uid === undefined ? 1 : 0;
+    const mail = { uid, source, receivedAt: new Date(), isCut, ...more };
+    await deliver?.(mail);
+    return mail.uid;
   }
   const deliverOnly = async (options: Mail.Options, isCut = false) =>
     deliverSource(await rawEmail(options), isCut);
@@ -533,6 +536,7 @@ describe("startEmailAdapter", () => {
 
   it("limits the answers to one verified address, which stops a loop with another robot", async () => {
     const mail = await fakeMail(answered("Votre demande REQ-0001."));
+    // Each email is read in a process of its own.
     for (let index = 0; index <= verifiedReplyRate.max; index += 1) {
       // One after the other, as the mailbox delivers them.
       // oxlint-disable-next-line no-await-in-loop
@@ -541,7 +545,6 @@ describe("startEmailAdapter", () => {
 
     expect(mail.handled).toHaveLength(verifiedReplyRate.max + 1);
     expect(mail.sent).toHaveLength(verifiedReplyRate.max);
-    // Each email is read in a process of its own.
   }, 30_000);
 
   it("sends the answer again when the mail server refuses it, and sends it once", async () => {
@@ -609,13 +612,16 @@ describe("startEmailAdapter", () => {
     await first.deliverOnly({ messageId: "<two@acme.example>" });
 
     const restarted = await fakeMail(async () => {
-      // The originals go away while the first one is handled, as by an erasure: if the second one
-      // had been loaded with it at startup, it would still be handled.
-      await getDatabase().update(messages).set({ raw: {} });
+      // The second one goes away while the first one is handled, as by an erasure: if it had been
+      // loaded with the first one at startup, it would still be handled.
+      await getDatabase().execute(
+        "update messages set raw = '{}' where external_id = '<two@acme.example>'",
+      );
       return { reply: "ok", filedBySystem: false };
     });
     await restarted.idle();
 
+    expect(restarted.handled).toHaveLength(1);
     expect(restarted.sent.map((email) => email.inReplyTo)).toEqual(["<one@acme.example>"]);
     expect(await listUnhandledMessages(getAppDatabase(), "EMAIL")).toEqual([]);
   });
@@ -746,8 +752,32 @@ describe("startEmailAdapter", () => {
   it("leaves an email it could not store unread, so it is read again later", async () => {
     const mail = await fakeMail(answered("ok"), unreachableDatabase.db);
 
-    await mail.receive({});
+    // The failure reaches the mailbox, which then does not move past this email.
+    for (let attempt = 0; attempt <= maxStoreAttempts; attempt += 1) {
+      // oxlint-disable-next-line no-await-in-loop
+      await expect(mail.receive({})).rejects.toThrow("ECONNREFUSED");
+    }
 
     expect(mail.seen).toHaveLength(0);
+  });
+
+  it("leaves unread an email the database refuses, so the next ones are not stopped by it", async () => {
+    const mail = await fakeMail(answered("ok"));
+    // PostgreSQL stores no text with a null character.
+    const refused = Buffer.from(
+      "From: alice.martin@acme.example\r\nMessage-ID: <nul@acme.example>\r\nSubject: =?utf-8?Q?a=00b?=\r\n\r\nBonjour",
+    );
+    const give = () => mail.deliverSource(refused, false, { uid: 7 });
+
+    for (let attempt = 1; attempt < maxStoreAttempts; attempt += 1) {
+      // oxlint-disable-next-line no-await-in-loop
+      await expect(give()).rejects.toThrow("Failed query");
+    }
+    await give();
+    await mail.receive({ messageId: "<next@acme.example>" });
+
+    expect(mail.seen).toHaveLength(1);
+    expect(mail.seen).not.toContain(7);
+    expect(mail.handled).toHaveLength(1);
   });
 });

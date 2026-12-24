@@ -10,8 +10,9 @@ import { z } from "zod";
 import type { ReceivedEmail } from "./adapter.ts";
 import {
   type CursorStore,
-  type MailServerSettings,
   imapMailbox,
+  type MailServerSettings,
+  maxEmailBytes,
   receptionDate,
   smtpSender,
 } from "./connect.ts";
@@ -179,9 +180,9 @@ async function subjectsOf(received: { source: Uint8Array }[]) {
 }
 
 // Starts a mailbox like the agent does at startup, keeps what it hands over, then stops it.
-async function watchOnce(store: CursorStore, maxBytes?: number) {
+async function watchOnce(store: CursorStore, maxBytes = maxEmailBytes) {
   const received: ReceivedEmail[] = [];
-  const mailbox = imapMailbox(settings, { error: () => {} }, store, undefined, maxBytes);
+  const mailbox = imapMailbox(settings, { error: () => {} }, store, { maxBytes });
   await mailbox.watch((mail) => {
     received.push(mail);
     return Promise.resolve();
@@ -247,7 +248,9 @@ describe("imapMailbox, after a restart", { timeout: 30_000 }, () => {
     await deliver("Un e-mail trop gros");
     const [whole] = await watchOnce(memoryCursorStore());
     const parts: Buffer[] = [];
-    const mailbox = imapMailbox(settings, { error: () => {} }, memoryCursorStore(), undefined, 100);
+    const mailbox = imapMailbox(settings, { error: () => {} }, memoryCursorStore(), {
+      maxBytes: 100,
+    });
 
     await mailbox.watch(async (mail) => {
       const content = await mail.openWhole?.();
@@ -289,6 +292,45 @@ describe("receptionDate", () => {
   });
 });
 
+describe("imapMailbox, while an email cannot be stored", { timeout: 30_000 }, () => {
+  it("gives the email again until it is stored, even once opened, without passing it", async () => {
+    await emptyTestMailbox();
+    const store = memoryCursorStore();
+    await deliver("Avant la panne");
+    await watchOnce(store);
+    const before = store.cursor;
+    const given: ReceivedEmail[] = [];
+    const errors: string[] = [];
+    let isDown = true;
+    const mailbox = imapMailbox(settings, { error: (message) => errors.push(message) }, store, {
+      readRetryDelayMs: 200,
+    });
+
+    try {
+      await openAllEmails();
+      await mailbox.watch((mail) => {
+        given.push(mail);
+        return isDown ? Promise.reject(new Error("Connection terminated")) : Promise.resolve();
+      });
+      await deliver("Pendant la panne");
+      await until(() => (given.length >= 2 ? true : undefined));
+      expect(store.cursor).toEqual(before);
+      await openAllEmails();
+      // Two failures at least, so the last one is planned after the email was opened.
+      const failures = given.length;
+      await until(() => (given.length >= failures + 2 ? true : undefined));
+      isDown = false;
+
+      const reached = await until(() => (store.cursor === before ? undefined : store.cursor));
+      expect(reached.lastUid).toBe(given[0]?.uid);
+      expect(new Set(given.map((mail) => mail.uid)).size).toBe(1);
+      expect(new Set(errors)).toEqual(new Set(["New emails could not be read, tried again later"]));
+    } finally {
+      await mailbox.close();
+    }
+  });
+});
+
 describe("imapMailbox, while the mail server is unreachable", { timeout: 20_000 }, () => {
   it("keeps trying to open the mailbox, then stops when it is closed", async () => {
     const errors: string[] = [];
@@ -297,7 +339,7 @@ describe("imapMailbox, while the mail server is unreachable", { timeout: 20_000 
       { ...settings, imapPort: 1 },
       { error: (message) => errors.push(message) },
       memoryCursorStore(),
-      [20],
+      { retryDelaysMs: [20] },
     );
 
     const watching = mailbox.watch(() => Promise.resolve());
@@ -327,7 +369,7 @@ describe("imapMailbox, while the mail server is unreachable", { timeout: 20_000 
       settings,
       { error: (message) => errors.push(message) },
       failingStore,
-      [20],
+      { retryDelaysMs: [20] },
     );
 
     try {

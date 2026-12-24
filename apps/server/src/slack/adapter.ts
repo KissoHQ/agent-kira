@@ -1,23 +1,13 @@
 import {
   type Database,
   hasWrittenIn,
-  listPendingReplies,
-  listUnhandledMessages,
-  markHandled,
-  markReplySent,
   storeInboundMessage,
   storeOutboundMessage,
   type TurnInput,
 } from "@request-agent/core";
 
 import type { HandledMessage } from "../agent/handle-message.ts";
-import {
-  createReplyDelivery,
-  createSerialQueue,
-  defaultRetryDelaysMs,
-  handleReliably,
-  resumeStored,
-} from "../reliable-handling.ts";
+import { createInbox, type RetryDelays } from "../inbox.ts";
 import { isPermanentSlackError } from "./errors.ts";
 import { parseSlackEvent, type SlackMessage } from "./events.ts";
 
@@ -43,7 +33,7 @@ export interface SlackAdapterLogger {
   error(message: string, error: unknown): void;
 }
 
-export interface SlackAdapterOptions {
+export interface SlackAdapterOptions extends RetryDelays {
   events: SlackEventSource;
   web: SlackWebApi;
   db: Database;
@@ -52,18 +42,7 @@ export interface SlackAdapterOptions {
   botUserId: string;
   teamId: string;
   logger: SlackAdapterLogger;
-  // Waits before handling a failed message again, after the first and second failures.
-  retryDelaysMs?: number[];
-  // Waits before loading again a stored message that the database could not give.
-  unrecordedRetryDelayMs?: number;
-  // Waits before posting an answer again when Slack refused it.
-  sendRetryDelaysMs?: number[];
 }
-
-// Sent when a message could not even be filed for a person, for example when the database is down.
-// The message stays unhandled and is handled again when the server restarts.
-export const unavailableReply =
-  "Le service est momentanément indisponible et votre message n'a pas pu être traité. Merci de le renvoyer un peu plus tard.";
 
 // The reaction that tells the sender the message was received and is being handled.
 const receivedReaction = "eyes";
@@ -75,19 +54,12 @@ const messageId = (channel: string, ts: string) => `${channel}:${ts}`;
 const sentAt = (ts: string) => new Date(Number(ts) * 1000);
 
 // Connects Slack to the agent. Each message is stored before Slack is acknowledged, so a message
-// Slack considers delivered is stored, then handled one at a time, since the model runs on a CPU.
+// Slack considers delivered is stored, then handled in its turn (see inbox.ts).
 export async function startSlackAdapter(
   options: SlackAdapterOptions,
 ): Promise<{ idle: () => Promise<void> }> {
   const { db, web, logger } = options;
-  const queue = createSerialQueue((error) => {
-    logger.error("A Slack task failed", error);
-  });
-  const deliver = createReplyDelivery(db, queue, logger, options.sendRetryDelaysMs);
   const context = { botUserId: options.botUserId, teamId: options.teamId };
-
-  const post = (message: SlackMessage, text: string) =>
-    web.postInThread({ channel: message.channel, threadTs: message.threadTs, text });
 
   async function record(message: SlackMessage, text: string, posted: { ts: string }) {
     await storeOutboundMessage(db, {
@@ -103,49 +75,27 @@ export async function startSlackAdapter(
     });
   }
 
-  // Posts the answer kept with a handled message, again later if Slack refuses it.
-  function answer(message: SlackMessage, storedMessageId: string, text: string) {
-    return deliver({
-      messageId: storedMessageId,
-      send: () => post(message, text),
-      record: (posted) => record(message, text, posted),
-      isPermanent: isPermanentSlackError,
-    });
-  }
-
-  async function process(message: SlackMessage, storedMessageId: string): Promise<void> {
-    try {
-      const outcome = await handleReliably(
-        db,
-        options.handle,
-        {
-          messageId: storedMessageId,
-          trust: message.sameTeam ? "VERIFIED" : "UNVERIFIED",
-          channelAddress: message.channel,
+  const inbox = createInbox<SlackMessage>({
+    ...options,
+    channel: "SLACK",
+    read: (stored) => parseSlackEvent(stored.raw, context),
+    // Slack proves who writes. A colleague is known even before they are registered as a contact.
+    identify: ({ sameTeam }) =>
+      Promise.resolve({ trust: sameTeam ? "VERIFIED" : "UNVERIFIED", isKnown: sameTeam }),
+    channelAddress: (message) => message.channel,
+    answer: ({ message, reply }) =>
+      Promise.resolve({
+        send: async () => {
+          const posted = await web.postInThread({
+            channel: message.channel,
+            threadTs: message.threadTs,
+            text: reply,
+          });
+          return () => record(message, reply, posted);
         },
-        options.retryDelaysMs ?? defaultRetryDelaysMs,
-      );
-      if (outcome.kind === "retry") {
-        logger.error(
-          `Slack message ${message.channel}:${message.ts} will be handled again`,
-          outcome.error,
-        );
-        queue.later(outcome.delayMs, () => process(message, storedMessageId));
-        return;
-      }
-      if (outcome.reply !== null) {
-        await answer(message, storedMessageId, outcome.reply);
-      }
-    } catch (error) {
-      // Nothing could be kept for this message: the notice is posted once.
-      logger.error(`Slack message ${message.channel}:${message.ts} could not be handled`, error);
-      await post(message, unavailableReply)
-        .then((posted) => record(message, unavailableReply, posted))
-        .catch((replyError: unknown) => {
-          logger.error("The unavailability reply could not be sent", replyError);
-        });
-    }
-  }
+        isPermanent: isPermanentSlackError,
+      }),
+  });
 
   async function receive(event: unknown, ack: () => Promise<void>): Promise<void> {
     const message = parseSlackEvent(event, context);
@@ -169,11 +119,9 @@ export async function startSlackAdapter(
       raw: event,
       sentAt: sentAt(message.ts),
     });
-    // A mention arrives both as a mention and as a channel message: only the first is handled. It
-    // is queued before Slack is acknowledged, so a failed acknowledgement cannot leave it unhandled.
-    if (stored.isNew) {
-      queue.push(() => process(message, stored.messageId));
-    }
+    // Taken before Slack is acknowledged, so a failed acknowledgement cannot leave it unhandled. A
+    // mention arrives both as a mention and as a channel message: it is handled once.
+    inbox.accept(stored.messageId, message.user);
     await ack();
     if (stored.isNew) {
       await web
@@ -194,44 +142,7 @@ export async function startSlackAdapter(
       }
     });
   }
-  // Messages stored before a restart but never handled are handled now, in their order, after the
-  // answers that were kept but not posted yet.
-  async function recoverUnhandled(): Promise<void> {
-    const [pending, unhandled] = await Promise.all([
-      listPendingReplies(db, "SLACK"),
-      listUnhandledMessages(db, "SLACK"),
-    ]);
-    for (const { messageId: id, reply } of pending) {
-      resumeStored(
-        { db, queue, logger },
-        id,
-        async (stored) => {
-          const message = parseSlackEvent(stored?.raw, context);
-          await (message === undefined ? markReplySent(db, id) : answer(message, id, reply));
-        },
-        options.unrecordedRetryDelayMs,
-      );
-    }
-    // Queued in their order, oldest first.
-    for (const { messageId: id } of unhandled) {
-      resumeStored(
-        { db, queue, logger },
-        id,
-        async (stored) => {
-          const message = parseSlackEvent(stored?.raw, context);
-          await (message === undefined ? markHandled(db, id) : process(message, id));
-        },
-        options.unrecordedRetryDelayMs,
-      );
-    }
-  }
-
-  // A database that is down at startup does not stop the channel: the messages stay unhandled and
-  // are handled again at the next start.
-  await recoverUnhandled().catch((error: unknown) => {
-    logger.error("Unhandled messages could not be resumed", error);
-  });
 
   logger.info("Slack adapter listening");
-  return { idle: queue.idle };
+  return { idle: () => inbox.idle() };
 }

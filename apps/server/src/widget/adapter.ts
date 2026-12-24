@@ -8,8 +8,6 @@ import {
   conversationOrigin,
   createRateLimiter,
   type Database,
-  listPendingReplies,
-  listUnhandledMessages,
   readConversation,
   storeInboundMessage,
   storeOutboundMessage,
@@ -23,14 +21,7 @@ import { z } from "zod";
 
 import type { HandledMessage } from "../agent/handle-message.ts";
 import { statusLabels } from "../agent/reply.ts";
-import {
-  createReplyDelivery,
-  createSerialQueue,
-  defaultRetryDelaysMs,
-  handleReliably,
-  resumeStored,
-  unrecordedRetryDelayMs,
-} from "../reliable-handling.ts";
+import { createInbox, type RetryDelays } from "../inbox.ts";
 import {
   createSlots,
   createWaitingCounter,
@@ -48,7 +39,7 @@ export interface WidgetLogger {
   error(message: string, error: unknown): void;
 }
 
-export interface WidgetOptions {
+export interface WidgetOptions extends RetryDelays {
   db: Database;
   // Runs the agent on a stored message: handleMessage, bound to the agent and the classifier.
   handle: (input: TurnInput) => Promise<HandledMessage>;
@@ -65,13 +56,6 @@ export interface WidgetOptions {
   // Behind a reverse proxy, every request comes from the proxy: the address of the person is the
   // last one the proxy added to X-Forwarded-For. Only set it when such a proxy is in front.
   trustProxy?: boolean;
-  // Waits before handling a failed message again, after the first and second failures.
-  retryDelaysMs?: number[];
-  // Waits before writing an answer again when the database refused it.
-  sendRetryDelaysMs?: number[];
-  // Waits before handling again a message whose failure could not even be recorded, or which could
-  // not be loaded.
-  unrecordedRetryDelayMs?: number;
   now?: () => Date;
 }
 
@@ -119,6 +103,12 @@ export const quotaRecountIntervalMs = 60 * 1000;
 // and the project of the conversation.
 const rawSchema = z.object({ verified: z.boolean(), project: z.string().nullable() });
 type WidgetRaw = z.infer<typeof rawSchema>;
+
+// What the agent needs of a stored message to handle it and to answer it.
+interface WidgetMessage extends WidgetRaw {
+  externalId: string;
+  conversation: string;
+}
 
 // Only a hash of the token is stored, so a copy of the database does not open the conversations.
 const externalIdOf = (token: string) => createHash("sha256").update(token).digest("hex");
@@ -175,20 +165,10 @@ function all(value: unknown): unknown[] {
 export async function createWidgetApp(options: WidgetOptions) {
   const { db, logger } = options;
   const now = options.now ?? (() => new Date());
-  const queue = createSerialQueue((error) => {
-    logger.error("A widget task failed", error);
-  });
-  const deliver = createReplyDelivery(db, queue, logger, options.sendRetryDelaysMs);
-  const unrecordedDelayMs = options.unrecordedRetryDelayMs ?? unrecordedRetryDelayMs;
   const trustProxy = options.trustProxy ?? false;
   const messageLimiter = createRateLimiter(messageRate);
   const readLimiter = createRateLimiter(readRate);
-  // Messages left unhandled by a restart wait too: they are counted from the start.
-  const unhandledAtStart = await listUnhandledMessages(db, "WIDGET").catch((error: unknown) => {
-    logger.error("Unhandled widget messages could not be resumed", error);
-    return [];
-  });
-  const waiting = createWaitingCounter(unhandledAtStart.length);
+  const waiting = createWaitingCounter();
   const uploads = createSlots(maxConcurrentUploads, maxWaitingUploads);
   const isOver = (lastMessageAt: Date) =>
     now().getTime() - lastMessageAt.getTime() >= conversationLifetimeMs;
@@ -216,62 +196,59 @@ export async function createWidgetApp(options: WidgetOptions) {
     return worksOnProjectByEmail(db, email, project);
   }
 
-  // Writes the answer kept with a handled message into its conversation, where the widget reads it,
-  // again later if the database refuses it.
-  function answer(storedMessageId: string, conversation: string, externalId: string, body: string) {
-    return deliver({
-      messageId: storedMessageId,
-      send: async () => {
-        await reply(conversation, externalId, body);
-        return undefined;
-      },
-      record: () => Promise.resolve(),
-    });
-  }
+  // The address each waiting message came from, or null for those left by the last run.
+  const addresses = new Map<string, string | null>();
 
-  async function reply(conversation: string, messageId: string, body: string): Promise<void> {
-    await storeOutboundMessage(db, {
-      channel: "WIDGET",
-      conversationExternalId: conversation,
-      externalId: randomUUID(),
-      sender: "agent",
-      bodyText: body,
-      raw: {},
-      sentAt: now(),
-      inReplyTo: messageId,
-    });
-  }
+  const inbox = createInbox<WidgetMessage>({
+    ...options,
+    channel: "WIDGET",
+    read: ({ raw, externalId, conversationExternalId: conversation }) => {
+      const { success, data } = rawSchema.safeParse(raw);
+      return success ? { ...data, externalId, conversation } : undefined;
+    },
+    // Decided when the message arrived. A verified person is a contact of the project.
+    identify: ({ verified }) =>
+      Promise.resolve({ trust: verified ? "VERIFIED" : "UNVERIFIED", isKnown: verified }),
+    channelAddress: ({ project }) => project,
+    // Writes the answer into the conversation, where the widget reads it.
+    answer: ({ message, reply }) => {
+      // The same at each attempt, so an answer is never written twice.
+      const externalId = randomUUID();
+      return Promise.resolve({
+        send: async () => {
+          await storeOutboundMessage(db, {
+            channel: "WIDGET",
+            conversationExternalId: message.conversation,
+            externalId,
+            sender: "agent",
+            bodyText: reply,
+            raw: {},
+            sentAt: now(),
+            inReplyTo: message.externalId,
+          });
+          return undefined;
+        },
+      });
+    },
+    // Gives back the place of the message among the waiting ones.
+    onHandled: (messageId) => {
+      const address = addresses.get(messageId);
+      if (address !== undefined) {
+        addresses.delete(messageId);
+        waiting.release(address);
+      }
+    },
+  });
 
-  // Handles a message, then gives back its place among the waiting ones, unless it waits again.
-  async function process(
-    input: TurnInput,
-    conversation: string,
-    externalId: string,
-    address: string | null,
-  ) {
-    try {
-      const outcome = await handleReliably(
-        db,
-        options.handle,
-        input,
-        options.retryDelaysMs ?? defaultRetryDelaysMs,
-      );
-      if (outcome.kind === "retry") {
-        logger.error(`Widget message ${externalId} will be handled again`, outcome.error);
-        queue.later(outcome.delayMs, () => process(input, conversation, externalId, address));
-        return;
-      }
-      waiting.release(address);
-      if (outcome.reply !== null) {
-        await answer(input.messageId, conversation, externalId, outcome.reply);
-      }
-    } catch (error) {
-      // Nothing could be recorded, so the message is still unhandled: it keeps its place and is
-      // tried again later, instead of waiting for a restart while its sender sees no answer.
-      logger.error(`Widget message ${externalId} could not be handled, tried again later`, error);
-      queue.later(unrecordedDelayMs, () => process(input, conversation, externalId, address));
+  // Messages left unhandled by a restart wait too.
+  async function countResumed(): Promise<void> {
+    const messageIds = await inbox.resumed;
+    waiting.add(messageIds.length);
+    for (const messageId of messageIds) {
+      addresses.set(messageId, null);
     }
   }
+  void countResumed();
 
   async function saveFiles(files: AcceptedFile[]) {
     if (files.length > 0) {
@@ -394,12 +371,8 @@ export async function createWidgetApp(options: WidgetOptions) {
     } finally {
       reservedBytes -= bytes;
     }
-    const input: TurnInput = {
-      messageId: stored.messageId,
-      trust: message.raw.verified ? "VERIFIED" : "UNVERIFIED",
-      channelAddress: message.raw.project,
-    };
-    queue.push(() => process(input, conversation, externalId, ticket.address));
+    addresses.set(stored.messageId, ticket.address);
+    inbox.accept(stored.messageId, message.sender);
     ticket.queued = true;
     return c.json({ conversation: token }, 202);
   }
@@ -559,33 +532,5 @@ export async function createWidgetApp(options: WidgetOptions) {
     });
   });
 
-  // Answers kept but not written yet are written first, then the messages stored before a restart
-  // but never handled are handled, in their order.
-  const pending = await listPendingReplies(db, "WIDGET").catch((error: unknown) => {
-    logger.error("Pending widget answers could not be resumed", error);
-    return [];
-  });
-  for (const stored of pending) {
-    queue.push(() =>
-      answer(stored.messageId, stored.conversationExternalId, stored.externalId, stored.reply),
-    );
-  }
-  for (const { messageId, conversationExternalId, externalId } of unhandledAtStart) {
-    resumeStored(
-      { db, queue, logger },
-      messageId,
-      async (stored) => {
-        const raw = rawSchema.safeParse(stored?.raw);
-        const input: TurnInput = {
-          messageId,
-          trust: raw.success && raw.data.verified ? "VERIFIED" : "UNVERIFIED",
-          channelAddress: raw.success ? raw.data.project : null,
-        };
-        await process(input, conversationExternalId, externalId, null);
-      },
-      unrecordedDelayMs,
-    );
-  }
-
-  return { app, idle: queue.idle };
+  return { app, idle: () => inbox.idle() };
 }

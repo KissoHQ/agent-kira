@@ -9,7 +9,7 @@ export const messageRate: RateLimit = { max: 10, windowMs: 10 * 60 * 1000, maxKe
 export const readRate: RateLimit = { max: 300, windowMs: 5 * 60 * 1000, maxKeys: 10_000 };
 
 // Messages waiting for the agent beyond which the widget asks people to come back later: the
-// model handles one message at a time, in minutes on a CPU.
+// model takes minutes for each one on a CPU.
 export const maxWaitingMessages = 20;
 // So that one client cannot fill the whole queue.
 export const maxWaitingPerAddress = 3;
@@ -19,11 +19,15 @@ export type WaitingRefusal = "QUEUE_FULL" | "TOO_MANY_FOR_ADDRESS";
 // Counts the messages waiting for the agent, in total and for each address. Taking a place and
 // checking the limit happen together, without waiting in between, so requests that arrive at the
 // same time cannot all pass a limit that only one of them should.
-export function createWaitingCounter(initial = 0) {
-  let total = initial;
+export function createWaitingCounter() {
+  let total = 0;
   const byAddress = new Map<string, number>();
 
   return {
+    // Counts messages that already wait, such as those left by the last run of the server.
+    add(count: number): void {
+      total += count;
+    },
     take(address: string): WaitingRefusal | undefined {
       if (total >= maxWaitingMessages) {
         return "QUEUE_FULL";

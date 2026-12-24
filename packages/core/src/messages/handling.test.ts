@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
 import { type ChannelMessage, storeInboundMessage, storeOutboundMessage } from "./inbox.ts";
 import {
+  countAttempt,
   emailSourceOf,
   handledAtOf,
   listPendingReplies,
@@ -12,7 +13,6 @@ import {
   markHandled,
   markReplySent,
   messageToResume,
-  recordFailedAttempt,
   requestReferenceOf,
 } from "./handling.ts";
 
@@ -58,12 +58,20 @@ describe("message handling", () => {
       sender: "alice.martin@acme.example",
       subject: "Panier",
       receivedAt: expect.any(Date),
+      isHandled: false,
+      pendingReply: null,
       raw: { id: "<1@acme.example>" },
+    });
+    const [listed] = await listUnhandledMessages(getAppDatabase(), "EMAIL");
+    expect(listed).toMatchObject({ sender: "alice.martin@acme.example" });
+    expect(listed).not.toHaveProperty("raw");
+    await markHandled(getAppDatabase(), stored.messageId, "Votre demande est REQ-0001.");
+    expect(await messageToResume(getAppDatabase(), stored.messageId)).toMatchObject({
+      isHandled: true,
+      pendingReply: "Votre demande est REQ-0001.",
     });
     expect(await messageToResume(getAppDatabase(), randomUUID())).toBeUndefined();
     expect(await emailSourceOf(getAppDatabase(), stored.messageId)).toBe("RnJvbTog");
-    const [listed] = await listUnhandledMessages(getAppDatabase(), "EMAIL");
-    expect(listed).not.toHaveProperty("raw");
   });
 
   it("no longer lists a handled message", async () => {
@@ -74,11 +82,11 @@ describe("message handling", () => {
     expect(await listUnhandledMessages(getAppDatabase(), "EMAIL")).toEqual([]);
   });
 
-  it("counts the failed attempts", async () => {
+  it("counts the attempts", async () => {
     const stored = await storeInboundMessage(getAppDatabase(), message("<1@acme.example>"));
 
-    expect(await recordFailedAttempt(getAppDatabase(), stored.messageId)).toBe(1);
-    expect(await recordFailedAttempt(getAppDatabase(), stored.messageId)).toBe(2);
+    expect(await countAttempt(getAppDatabase(), stored.messageId)).toBe(1);
+    expect(await countAttempt(getAppDatabase(), stored.messageId)).toBe(2);
     const [unhandled] = await listUnhandledMessages(getAppDatabase(), "EMAIL");
     expect(unhandled?.handlingAttempts).toBe(2);
   });
@@ -93,6 +101,7 @@ describe("message handling", () => {
     expect(await listPendingReplies(getAppDatabase(), "EMAIL")).toEqual([
       {
         messageId: answered.messageId,
+        sender: "alice.martin@acme.example",
         externalId: "<1@acme.example>",
         conversationExternalId: "<thread@acme.example>",
         reply: "Votre demande est REQ-0001.",

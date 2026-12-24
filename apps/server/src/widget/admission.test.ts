@@ -21,7 +21,8 @@ describe("createWaitingCounter", () => {
   });
 
   it("limits the waiting messages in total, counting those left by a restart", () => {
-    const waiting = createWaitingCounter(maxWaitingMessages - 1);
+    const waiting = createWaitingCounter();
+    waiting.add(maxWaitingMessages - 1);
 
     expect(waiting.take("a")).toBeUndefined();
     expect(waiting.take("b")).toBe("QUEUE_FULL");

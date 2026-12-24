@@ -78,6 +78,9 @@ export function receptionDate(internalDate: Date | string | undefined): Date {
   return Number.isNaN(date.getTime()) ? new Date() : date;
 }
 
+// Wait before reading again the emails that could not be stored.
+const defaultReadRetryDelayMs = 60_000;
+
 // Waits between two connection attempts, so a mail server that is down is not flooded.
 const reconnectDelayMs = 10_000;
 
@@ -92,10 +95,14 @@ export function imapMailbox(
   settings: MailServerSettings,
   logger: MailLogger,
   cursorStore: CursorStore,
-  // Waits between attempts to open the mailbox; by default from 10 seconds to 5 minutes.
-  retryDelaysMs?: number[],
-  maxBytes = maxEmailBytes,
+  options: {
+    // Waits between attempts to open the mailbox; by default from 10 seconds to 5 minutes.
+    retryDelaysMs?: number[];
+    maxBytes?: number;
+    readRetryDelayMs?: number;
+  } = {},
 ): Mailbox & { close: () => Promise<void> } {
+  const maxBytes = options.maxBytes ?? maxEmailBytes;
   let client: ImapFlow | undefined;
   let closed = false;
   return {
@@ -135,9 +142,32 @@ export function imapMailbox(
             await cursorStore.save({ uidValidity, lastUid: uid });
           }
         };
-        // A failed read does not stop the next ones: the emails stay unread and are read again.
+        // A failed read does not stop the next ones.
         reading = reading.then(read, read);
         return reading;
+      };
+
+      // Reads the emails that just arrived. An email that cannot be stored, such as while the
+      // database is down, stops the read before the cursor passes it: it is read again until it is
+      // stored, even if a person opened it meanwhile.
+      let isRetryPlanned = false;
+      const readArrived = (current: ImapFlow) => {
+        if (closed || client !== current || !current.usable) {
+          return;
+        }
+        readNew(current).catch((error: unknown) => {
+          logger.error("New emails could not be read, tried again later", error);
+          // One retry reads everything that arrived meanwhile.
+          if (!isRetryPlanned) {
+            isRetryPlanned = true;
+            setTimeout(() => {
+              isRetryPlanned = false;
+              if (client !== undefined) {
+                readArrived(client);
+              }
+            }, options.readRetryDelayMs ?? defaultReadRetryDelayMs);
+          }
+        });
       };
 
       // Opens the mailbox, trying again until it opens or the mailbox is closed: the mail server may
@@ -150,7 +180,7 @@ export function imapMailbox(
         opening = true;
         try {
           await retryUntilDone(connect, {
-            delaysMs: retryDelaysMs,
+            delaysMs: options.retryDelaysMs,
             stopped: () => closed,
             onFailure: (error, attempt) => {
               logger.error(`The mailbox could not be opened, attempt ${attempt}`, error);
@@ -174,9 +204,7 @@ export function imapMailbox(
           logger.error("IMAP connection error", error);
         });
         current.on("exists", () => {
-          readNew(current).catch((error: unknown) => {
-            logger.error("New emails could not be read", error);
-          });
+          readArrived(current);
         });
         current.on("close", () => {
           // Only the connection in use opens a new one: a connection given up below does not.

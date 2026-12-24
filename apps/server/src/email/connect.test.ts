@@ -221,7 +221,7 @@ describe("imapMailbox, after a restart", { timeout: 30_000 }, () => {
     expect(cut?.source.byteLength).toBe(size - 1);
   });
 
-  it("asks for 25 MB of an email at most when it is not told otherwise", async () => {
+  it("reads 25 MB of an email at most when it is not told otherwise", async () => {
     await emptyTestMailbox();
     await deliver("Un e-mail");
     const fetchOne = vi.spyOn(ImapFlow.prototype, "fetchOne");
@@ -229,7 +229,7 @@ describe("imapMailbox, after a restart", { timeout: 30_000 }, () => {
     try {
       await watchOnce(memoryCursorStore());
       expect(fetchOne.mock.calls.map(([, query]) => query)).toEqual([
-        expect.objectContaining({ source: { start: 0, maxLength: 25 * 1024 * 1024 } }),
+        expect.objectContaining({ source: { start: 0, maxLength: 25 * 1024 * 1024 + 1 } }),
       ]);
     } finally {
       fetchOne.mockRestore();

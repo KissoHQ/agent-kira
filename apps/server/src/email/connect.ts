@@ -87,10 +87,11 @@ export function imapMailbox(
           const uidValidity = Number(current.mailbox.uidValidity);
           const uids = await emailsToRead(current, await cursorStore.load(), uidValidity);
           for (const uid of uids) {
+            // One byte more tells that an email is larger: some servers only estimate the size they give.
             // oxlint-disable-next-line no-await-in-loop
             const message = await current.fetchOne(
               String(uid),
-              { size: true, source: { start: 0, maxLength: maxBytes } },
+              { source: { start: 0, maxLength: maxBytes + 1 } },
               { uid: true },
             );
             if (message !== false && message.source !== undefined) {
@@ -98,8 +99,8 @@ export function imapMailbox(
               // oxlint-disable-next-line no-await-in-loop
               await listener({
                 uid,
-                source: message.source,
-                isCut: (message.size ?? 0) > maxBytes,
+                source: message.source.subarray(0, maxBytes),
+                isCut: message.source.byteLength > maxBytes,
               });
             }
             // Saved once the email is handed over: after a crash, it is read again, and the

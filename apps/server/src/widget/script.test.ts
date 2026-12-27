@@ -1,0 +1,132 @@
+import { describe, expect, it } from "vitest";
+
+import { openWidget } from "../../test/fake-page.ts";
+
+const lost = "Connexion perdue.";
+const saved = [{ token: "token-of-paul", title: "Ma facture" }];
+
+function thread(texts: string[], waiting: boolean) {
+  const sentAt = "2026-12-27T09:00:00.000Z";
+  return {
+    messages: texts.map((text, index) => ({
+      fromAgent: index % 2 === 1,
+      text,
+      sentAt,
+      attachments: [],
+    })),
+    requests: [],
+    waiting,
+  };
+}
+
+// A server that answers what the test sets, and counts how many times it is read.
+function serverWith(first: () => Promise<Response>) {
+  const server = {
+    answer: first,
+    reads: 0,
+    fetch: () => {
+      server.reads += 1;
+      return server.answer();
+    },
+  };
+  return server;
+}
+const gives =
+  (body: unknown, status = 200) =>
+  () =>
+    Promise.resolve(Response.json(body, { status }));
+const isCut = () => Promise.reject(new TypeError("Failed to fetch"));
+
+async function openConversation(server: ReturnType<typeof serverWith>) {
+  const page = openWidget(saved, server.fetch);
+  await page.click("Mes demandes");
+  await page.click("Ma facture");
+  return page;
+}
+
+describe("a conversation in the widget", () => {
+  it("stays on the screen while the network is cut, then shows the answer", async () => {
+    const server = serverWith(gives(thread(["Ma facture est fausse"], true)));
+    const page = await openConversation(server);
+
+    server.answer = isCut;
+    await page.wait(5000);
+    expect(page.read()).toContain("Ma facture est fausse");
+    expect(page.read()).toContain(lost);
+
+    server.answer = gives(thread(["Ma facture est fausse", "Votre demande REQ-0001."], false));
+    await page.wait(5000);
+    expect(page.read()).toContain("Votre demande REQ-0001.");
+    expect(page.read()).toContain("Répondre");
+    expect(page.read()).not.toContain(lost);
+  });
+
+  it("opens by itself when the network was cut at the first reading", async () => {
+    const server = serverWith(isCut);
+    const page = await openConversation(server);
+    expect(page.read()).toContain(lost);
+
+    server.answer = gives(thread(["Ma facture est fausse"], true));
+    await page.wait(5000);
+
+    expect(page.read()).toContain("Ma facture est fausse");
+    expect(page.read()).not.toContain(lost);
+  });
+
+  it("waits longer after each failure, for a server that is down", async () => {
+    const server = serverWith(gives({}, 503));
+    const page = await openConversation(server);
+
+    for (let second = 0; second < 300; second += 1) {
+      // oxlint-disable-next-line no-await-in-loop
+      await page.wait(1000);
+    }
+
+    // At once, then after 5, 10, 20, 40 and 60 seconds, then every 60 seconds.
+    expect(server.reads).toBe(8);
+  });
+
+  it("does not come back once the person went to another page", async () => {
+    const late = Promise.withResolvers<Response>();
+    const server = serverWith(gives(thread(["Ma facture est fausse"], true)));
+    const page = await openConversation(server);
+    server.answer = () => late.promise;
+    await page.wait(5000);
+
+    await page.click("Nouvelle demande");
+    late.resolve(Response.json(thread(["Ma facture est fausse", "Réponse"], false)));
+    await page.wait(5000);
+
+    expect(page.read()).toContain("Votre adresse e-mail");
+    expect(page.read()).not.toContain("Ma facture est fausse");
+    expect(server.reads).toBe(2);
+  });
+
+  it("keeps the place of someone who reads above, and follows someone at the bottom", async () => {
+    const server = serverWith(gives(thread(["Premier message"], true)));
+    const page = await openConversation(server);
+    Object.assign(page.body, { scrollHeight: 1000, clientHeight: 400 });
+
+    page.body.scrollTop = 100;
+    await page.wait(5000);
+    expect(page.body.scrollTop).toBe(100);
+    server.answer = gives(thread(["Premier message", "Une réponse"], true));
+    await page.wait(5000);
+    expect(page.body.scrollTop).toBe(100);
+
+    page.body.scrollTop = 600;
+    server.answer = gives(thread(["Premier message", "Une réponse", "Merci"], true));
+    await page.wait(5000);
+    expect(page.body.scrollTop).toBe(1000);
+  });
+
+  it("tells that a conversation no longer exists, and stops reading it", async () => {
+    const server = serverWith(gives({}, 404));
+    const page = await openConversation(server);
+
+    await page.wait(60_000);
+
+    expect(page.read()).toContain("Cette conversation est introuvable.");
+    expect(server.reads).toBe(1);
+  });
+});

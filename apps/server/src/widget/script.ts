@@ -13,6 +13,9 @@ export const widgetScript = String.raw`(() => {
   // see it; visitors who are not signed in share one.
   const storageKey = "request-widget-conversations" + (signedIn ? ":" + (data.userEmail ?? "") : "");
   const pollMs = 5000;
+  // While the server cannot be reached, each new try waits twice as long, up to this.
+  const maxPollMs = 60_000;
+  const readTimeoutMs = 15_000;
   // The limits of the server, shown before sending so a person does not pick a fourth file.
   const maxFiles = 3;
   const maxFileBytes = 5 * 1024 * 1024;
@@ -288,13 +291,23 @@ export const widgetScript = String.raw`(() => {
   root.append(element("style", { text: css }), launcher, panel);
 
   let poll;
-  function show(tab, ...content) {
+  // Counts what the panel showed, so an answer that comes once the person looks at something else is
+  // ignored.
+  let view = 0;
+  function leaveView() {
     clearTimeout(poll);
+    view += 1;
+    return view;
+  }
+
+  function show(tab, ...content) {
+    const shown = leaveView();
     tabNew.setAttribute("aria-pressed", String(tab === tabNew));
     tabMine.setAttribute("aria-pressed", String(tab === tabMine));
     body.replaceChildren(...content);
     footer.replaceChildren();
     body.scrollTop = 0;
+    return shown;
   }
 
   async function captureScreen() {
@@ -435,7 +448,13 @@ export const widgetScript = String.raw`(() => {
   }
 
   async function send(url, form) {
-    const response = await fetch(url, { method: "POST", headers: identityHeaders(), body: form });
+    const response = await fetch(url, {
+      method: "POST",
+      headers: identityHeaders(),
+      body: form,
+    }).catch(() => {
+      throw new Error("Connexion perdue. Vérifiez votre connexion, puis réessayez.");
+    });
     const answer = await response.json().catch(() => ({}));
     if (!response.ok) {
       throw new Error(answer.error ?? "Le message n'a pas pu être envoyé.");
@@ -465,6 +484,7 @@ export const widgetScript = String.raw`(() => {
       submit.disabled = true;
       submit.firstChild.textContent = "Envoi…";
       error.textContent = "";
+      const asked = view;
       try {
         const payload = new FormData();
         payload.append("text", text.value);
@@ -476,7 +496,10 @@ export const widgetScript = String.raw`(() => {
         }
         const { conversation } = await send(url, payload);
         saveConversation(conversation, text.value.slice(0, 80));
-        showConversation(conversation);
+        // Someone who went to another page meanwhile stays there.
+        if (asked === view) {
+          showConversation(conversation);
+        }
       } catch (failure) {
         error.textContent = failure.message;
         submit.disabled = false;
@@ -605,15 +628,17 @@ export const widgetScript = String.raw`(() => {
     );
   }
 
+  function backButton() {
+    return element(
+      "button",
+      { type: "button", class: "back", onclick: showList },
+      icon("back"),
+      element("span", { text: "Mes demandes" }),
+    );
+  }
+
   function render(thread, token) {
-    const items = [
-      element(
-        "button",
-        { type: "button", class: "back", onclick: showList },
-        icon("back"),
-        element("span", { text: "Mes demandes" }),
-      ),
-    ];
+    const items = [backButton()];
     // The requests and their status stay in sight while the messages scroll.
     if (thread.requests.length > 0) {
       items.push(
@@ -675,24 +700,84 @@ export const widgetScript = String.raw`(() => {
     return { items, reply: [reply] };
   }
 
-  async function showConversation(token) {
-    try {
-      const response = await fetch(base + "/widget/conversations/" + token);
-      if (!response.ok) {
-        throw new Error("Cette conversation est introuvable.");
+  // The conversation as the server has it now, or undefined when it does not exist.
+  async function readThread(token) {
+    const response = await fetch(base + "/widget/conversations/" + token, {
+      signal: AbortSignal.timeout(readTimeoutMs),
+    });
+    if (response.status === 404) {
+      return undefined;
+    }
+    if (!response.ok) {
+      throw new Error("The conversation cannot be read now");
+    }
+    return response.json();
+  }
+
+  // Shows a conversation, and reads it again while the agent works on it. When the server cannot be
+  // reached, what is shown stays, and the reading goes on.
+  function showConversation(token) {
+    let current = leaveView();
+    let shown;
+    let retryMs = pollMs;
+    const notice = element("p", {
+      class: "error",
+      role: "status",
+      text: "Connexion perdue. Nouvel essai automatique…",
+    });
+
+    function display(thread) {
+      const content = JSON.stringify(thread);
+      if (content === shown) {
+        return;
       }
-      const thread = await response.json();
+      // Someone who reads an earlier message stays on it.
+      const { scrollTop, scrollHeight, clientHeight } = body;
+      const isReadingAbove = shown !== undefined && scrollHeight - scrollTop - clientHeight > 40;
+      shown = content;
       const { items, reply } = render(thread, token);
-      show(tabMine, ...items);
+      current = show(tabMine, ...items);
       footer.replaceChildren(...reply);
       // The latest messages are at the bottom, above the reply.
-      body.scrollTop = body.scrollHeight;
-      if (thread.waiting) {
-        poll = setTimeout(() => showConversation(token), pollMs);
-      }
-    } catch (failure) {
-      show(tabMine, element("p", { class: "error", text: failure.message }));
+      body.scrollTop = isReadingAbove ? scrollTop : body.scrollHeight;
     }
+
+    async function refresh() {
+      const asked = current;
+      const outcome = await readThread(token).then(
+        (thread) => ({ thread }),
+        () => ({ isLost: true }),
+      );
+      if (asked !== view) {
+        return;
+      }
+      if (outcome.isLost) {
+        if (shown === undefined) {
+          shown = "";
+          current = show(tabMine, backButton());
+        }
+        footer.replaceChildren(notice);
+        poll = setTimeout(refresh, retryMs);
+        retryMs = Math.min(retryMs * 2, maxPollMs);
+        return;
+      }
+      notice.remove();
+      retryMs = pollMs;
+      if (outcome.thread === undefined) {
+        show(
+          tabMine,
+          backButton(),
+          element("p", { class: "error", text: "Cette conversation est introuvable." }),
+        );
+        return;
+      }
+      display(outcome.thread);
+      if (outcome.thread.waiting) {
+        poll = setTimeout(refresh, pollMs);
+      }
+    }
+
+    void refresh();
   }
 
   function setOpen(open) {

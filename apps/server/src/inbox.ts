@@ -219,8 +219,8 @@ export function createInbox<Message>(options: InboxOptions<Message>) {
       if (options.isUnreadable?.(message) === true) {
         return "UNREADABLE";
       }
-      const isAllowed = quota.take(sender, identity, options.networkAddress?.(messageId));
-      return isAllowed ? undefined : "TOO_MANY_MESSAGES";
+      const beyond = quota.take(sender, identity, options.networkAddress?.(messageId));
+      return beyond && { beyond };
     }
     queue.push({ lane: identity.isKnown ? lanes.known : lanes.unknown, sender }, async () => {
       const message = await loadUnhandled(messageId);

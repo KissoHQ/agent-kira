@@ -105,6 +105,7 @@ export {
   type Turn,
   type TurnInput,
 } from "./requests/turn.ts";
+export type { MessageLimit } from "./requests/review-reasons.ts";
 export type { RequestView, Result } from "./requests/views.ts";
 export { wrapUntrusted } from "./untrusted.ts";
 export {
@@ -149,7 +150,9 @@ export {
   reviewPageSize,
   type ReviewQueuePage,
   closeGathered,
+  closedAtOnce,
   countGathered,
+  type GatheredCounts,
   markDuplicate,
   markDuplicateInput,
   moveMessage,

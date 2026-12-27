@@ -106,6 +106,7 @@ describe("createInbox", () => {
     expect(inbox.sent.find((text) => text.startsWith(`stranger ${max}:`))).toContain("REQ-");
     expect(request).toMatchObject({ needsReview: true });
     expect((await reasonsOf()).join(" ")).toContain("TOO_MANY_MESSAGES");
+    expect((await reasonsOf()).join(" ")).toContain('"limit":"SENDER"');
     expect(await listUnhandledMessages(getAppDatabase(), "SLACK")).toEqual([]);
   });
 

@@ -9,6 +9,7 @@ import { visibleRequests } from "./access.ts";
 import { type ClassifiedTurn, isNotARequest } from "./classified-turn.ts";
 import { formatReference, parseReference } from "./reference.ts";
 import { embedRequests } from "./request-embeddings.ts";
+import { isBeyondLimit } from "./review-reasons.ts";
 import { isOpen, lockRequests, openStatuses } from "./status.ts";
 
 // Requests compared with the message: the best ones by words, by spelling, which catches variants
@@ -161,7 +162,8 @@ async function createdByMessage(db: Database, messageId: string) {
 }
 
 // Where to look for the requests about the same problem: in the project of the new one and among
-// those without a project, or everywhere when it has none.
+// those without a project, or everywhere when it has none. Not in what a flood left, which could
+// otherwise take the place of the real requests.
 function comparedWith(
   turn: ClassifiedTurn,
   created: { id: string; projectId: string | null },
@@ -171,6 +173,7 @@ function comparedWith(
   return and(
     ne(requests.id, created.id),
     not(requests.duplicateConfirmed),
+    not(isBeyondLimit),
     projectIds === undefined
       ? undefined
       : or(inArray(requests.projectId, projectIds), isNull(requests.projectId)),

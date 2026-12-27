@@ -20,7 +20,7 @@ import type {
 } from "./inputs.ts";
 import { findConversationRequestId } from "./queries.ts";
 import { parseReference } from "./reference.ts";
-import { toSenderViews } from "./review-reasons.ts";
+import { isBeyondLimit, type MessageLimit, toSenderViews } from "./review-reasons.ts";
 import {
   changeOwnStatus,
   followedStatus,
@@ -162,10 +162,11 @@ async function insertRequest(
     reasons?: ReviewReason[];
     duplicateOf?: string | undefined;
     trust?: Trust;
+    limit?: MessageLimit;
   } = {},
 ): Promise<string> {
   const { classification } = turn;
-  const { reasons: extraReasons = [], duplicateOf, trust } = extra;
+  const { reasons: extraReasons = [], duplicateOf, trust, limit } = extra;
   const reasons = [...reviewReasons(turn, projectId), ...extraReasons];
   const [request] = await tx
     .insert(requests)
@@ -211,6 +212,7 @@ async function insertRequest(
         model: classification.model,
         promptVersion: classification.promptVersion,
         ...(trust === undefined ? {} : { trust }),
+        ...(limit === undefined ? {} : { limit }),
       },
     },
   ]);
@@ -299,15 +301,6 @@ export function fileUnhandledMessage(
 // Someone who writes too much has their messages beyond the limit gathered for this long.
 const gatheringMs = 24 * 60 * 60 * 1000;
 
-// Whether a request only holds messages beyond the limit, that nobody looked at yet.
-export const isBeyondLimit = sql<boolean>`(exists (
-  select from ${events}
-  where ${events.requestId} = ${requests.id} and ${events.type} = 'CLASSIFIED'
-    and ${events.data} @> '{"reviewReasons": ["TOO_MANY_MESSAGES"]}'
-) and not exists (
-  select from ${events} where ${events.requestId} = ${requests.id} and ${events.type} = 'REVIEWED'
-))`;
-
 const wasSentWith = (trust: Trust) => sql`exists (
   select from ${events}
   where ${events.requestId} = ${requests.id} and ${events.type} = 'CLASSIFIED'
@@ -358,6 +351,7 @@ export function fileMessageBeyondLimit(
   db: Database,
   turn: ClassifiedTurn,
   trust: Trust,
+  limit: MessageLimit,
 ): Promise<void> {
   return db.transaction(async (tx) => {
     const message = await lockTurnMessage(tx, turn);
@@ -370,6 +364,7 @@ export function fileMessageBeyondLimit(
       await insertRequest(tx, turn, message, project, "NEW", {
         reasons: ["TOO_MANY_MESSAGES"],
         trust,
+        limit,
       });
       return;
     }
@@ -378,7 +373,7 @@ export function fileMessageBeyondLimit(
       actorType: "SYSTEM" as const,
       channel: message.channel,
       messageId: message.id,
-      data: { reason: "TOO_MANY_MESSAGES" },
+      data: { reason: "TOO_MANY_MESSAGES", limit },
     };
     await tx.update(messages).set({ requestId: joined.id }).where(eq(messages.id, message.id));
     await tx.insert(events).values({ ...origin, type: "MESSAGE_ADDED" });
@@ -388,7 +383,7 @@ export function fileMessageBeyondLimit(
     }
     // Nothing else changes on a request that gathers a flood and waits for a person already: they
     // could never close one that changes at each message.
-    if (!joined.isBeyondLimit || !joined.needsReview) {
+    if (!joined.isBeyondLimit) {
       await tx
         .update(requests)
         .set({ needsReview: true, updatedAt: new Date() })

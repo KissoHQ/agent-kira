@@ -1,9 +1,31 @@
-import { and, asc, desc, eq, inArray, isNotNull, not, or } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, not, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database, Transaction } from "../db/client.ts";
 import { events, requests } from "../db/schema.ts";
 import { type RequestView, type RequestViewRow, toRequestView } from "./views.ts";
+
+// Whether a request only holds messages beyond the limit: nothing happened to it since, neither a
+// message that the agent read nor an action of a person.
+export const isBeyondLimit = sql<boolean>`(exists (
+  select from ${events}
+  where ${events.requestId} = ${requests.id} and ${events.type} = 'CLASSIFIED'
+    and ${events.data} @> '{"reviewReasons": ["TOO_MANY_MESSAGES"]}'
+) and not exists (
+  select from ${events}
+  where ${events.requestId} = ${requests.id} and ${events.type} not in ('CREATED', 'CLASSIFIED')
+    and not ${events.data} @> '{"reason": "TOO_MANY_MESSAGES"}'
+))`;
+
+// The limit that a message went over: the one of its sender, who wrote too much, or one that they
+// share with others, who may have used it all.
+export type MessageLimit = "SENDER" | "SHARED";
+
+// Whether the sender of a request wrote too much. When the limit was not recorded, nothing says so.
+export const isBeyondOwnLimit = sql<boolean>`exists (
+  select from ${events}
+  where ${events.requestId} = ${requests.id} and ${events.data} @> '{"limit": "SENDER"}'
+)`;
 
 const classifiedData = z
   .object({ reviewReasons: z.array(z.string()).default([]) })

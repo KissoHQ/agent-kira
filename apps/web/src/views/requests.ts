@@ -1,8 +1,11 @@
 import {
   channel,
+  closedAtOnce,
   type ConsoleRequest,
   consolePageSize,
+  type GatheredCounts,
   type listRequestsInput,
+  type MessageLimit,
   type ReviewQueuePage,
   requestStatus,
   reviewPageSize,
@@ -174,27 +177,51 @@ export function requestListPage(
 
 // What messages sent in too large a number left in the queue, and when the person saw it.
 export interface Gathered {
-  count: number;
+  counts: GatheredCounts;
   seenAt: string;
 }
 
 const plural = (value: number, one: string, many: string) => `${value} ${value > 1 ? many : one}`;
 
-function gatheredCard({ count, seenAt }: Gathered): Fragment | string {
-  if (count === 0) {
+function closeForm(count: number, limit: MessageLimit, seenAt: string): Fragment {
+  const label =
+    count > closedAtOnce
+      ? `Fermer les ${closedAtOnce} premières`
+      : `Fermer ${plural(count, "demande", "demandes")}`;
+  return html`<form method="post" action="/review/close-gathered">
+    <input type="hidden" name="seenAt" value="${seenAt}" />
+    <input type="hidden" name="limit" value="${limit}" />
+    <button type="submit">${label}</button>
+  </form>`;
+}
+
+function gatheredCard({ counts, seenAt }: Gathered): Fragment | string {
+  if (counts.SENDER + counts.SHARED === 0) {
     return "";
   }
   return html`<section class="card">
     <h2>Messages envoyés en trop grand nombre</h2>
-    <p>
-      ${plural(count, "demande regroupe", "demandes regroupent")} seulement des messages reçus
-      au-delà de la limite de leur auteur. L'agent ne les a pas lus. Si c'est une attaque, fermez
-      tout d'un coup ; sinon, ouvrez-les une par une.
-    </p>
-    <form method="post" action="/review/close-gathered">
-      <input type="hidden" name="seenAt" value="${seenAt}" />
-      <button type="submit">Fermer ${plural(count, "demande", "demandes")}</button>
-    </form>
+    <p>L'agent n'a pas lu ces demandes. Elles sont à la fin de la liste.</p>
+    ${
+      counts.SENDER === 0
+        ? ""
+        : html`<p>
+              ${plural(counts.SENDER, "demande vient", "demandes viennent")} de personnes qui ont
+              écrit trop de messages. Si c'est une attaque, fermez tout d'un coup.
+            </p>
+            ${closeForm(counts.SENDER, "SENDER", seenAt)}`
+    }
+    ${
+      counts.SHARED === 0
+        ? ""
+        : html`<p>
+              ${plural(counts.SHARED, "demande est arrivée", "demandes sont arrivées")} alors que la
+              limite commune à plusieurs inconnus était atteinte.
+              <strong>Un vrai client peut être parmi elles</strong> : parcourez la liste avant de
+              fermer.
+            </p>
+            ${closeForm(counts.SHARED, "SHARED", seenAt)}`
+    }
   </section>`;
 }
 

@@ -62,6 +62,14 @@ async function reviewedLater(): Promise<string> {
   return request.reference;
 }
 
+const flood = async (sender: string, limit: "SENDER" | "SHARED" = "SENDER") =>
+  fileMessageBeyondLimit(
+    getAppDatabase(),
+    classified(await turnFor(sender, "Encore un message.")),
+    "VERIFIED",
+    limit,
+  );
+
 describe("listReviewQueue", () => {
   it("lists the requests waiting for a person, oldest first, with their reasons", async () => {
     const first = await reviewedLater();
@@ -79,18 +87,15 @@ describe("listReviewQueue", () => {
     expect(queue).toMatchObject({ total: 2, page: 1 });
   });
 
-  it("puts the messages of people who wrote too much after all the others", async () => {
-    await fileMessageBeyondLimit(
-      getAppDatabase(),
-      classified(await turnFor(bruno, "Encore un message.")),
-      "VERIFIED",
-    );
+  it("puts what is beyond a limit after the others, and the senders who wrote too much last", async () => {
+    await flood(bruno);
+    await flood("paul@shop.example", "SHARED");
     const later = await reviewedLater();
 
     const { items } = await listReviewQueue(getAppDatabase());
 
-    expect(items[0]?.request.reference).toBe(later);
-    expect(items[1]?.reasons).toContain("TOO_MANY_MESSAGES");
+    expect(items.map((item) => item.request.reference)).toEqual([later, "REQ-0002", "REQ-0001"]);
+    expect(items[2]?.reasons).toContain("TOO_MANY_MESSAGES");
   });
 
   it("adds a question passed to the team since the last review to the reasons", async () => {
@@ -740,26 +745,33 @@ describe("moveMessage", () => {
   });
 });
 
-const flood = async (sender: string) =>
-  fileMessageBeyondLimit(
-    getAppDatabase(),
-    classified(await turnFor(sender, "Encore un message.")),
-    "VERIFIED",
-  );
+const seenNow = () => new Date();
 
 describe("closeGathered", () => {
-  it("closes at once what a flood left, and nothing else", async () => {
+  it("closes at once what the senders who wrote too much left, and nothing else", async () => {
     await flood("eve@evil.example");
     await flood("mallory@evil.example");
     await reviewedLater();
-    expect(await countGathered(getAppDatabase(), new Date())).toBe(2);
+    expect(await countGathered(getAppDatabase(), seenNow())).toEqual({ SENDER: 2, SHARED: 0 });
 
-    expect(await closeGathered(getAppDatabase(), reviewer, new Date())).toBe(2);
+    expect(await closeGathered(getAppDatabase(), reviewer, seenNow(), "SENDER")).toBe(2);
 
     expect(await statuses()).toEqual(["CLOSED", "CLOSED", "NEW"]);
     expect((await listReviewQueue(getAppDatabase())).total).toBe(1);
     expect(await dataOf("STATUS_CHANGED")).toHaveLength(2);
-    expect(await countGathered(getAppDatabase(), new Date())).toBe(0);
+    expect(await countGathered(getAppDatabase(), seenNow())).toEqual({ SENDER: 0, SHARED: 0 });
+  });
+
+  it("keeps apart someone who wrote once while a shared limit was reached", async () => {
+    await flood("eve@evil.example");
+    await flood("paul@shop.example", "SHARED");
+    expect(await countGathered(getAppDatabase(), seenNow())).toEqual({ SENDER: 1, SHARED: 1 });
+
+    await closeGathered(getAppDatabase(), reviewer, seenNow(), "SENDER");
+    expect(await statuses()).toEqual(["CLOSED", "NEW"]);
+
+    await closeGathered(getAppDatabase(), reviewer, seenNow(), "SHARED");
+    expect(await statuses()).toEqual(["CLOSED", "CLOSED"]);
   });
 
   it("keeps a request that got a message the person did not see", async () => {
@@ -767,8 +779,33 @@ describe("closeGathered", () => {
     const seenAt = new Date();
     await flood("eve@evil.example");
 
-    expect(await closeGathered(getAppDatabase(), reviewer, seenAt)).toBe(0);
+    expect(await closeGathered(getAppDatabase(), reviewer, seenAt, "SENDER")).toBe(0);
     expect(await statuses()).toEqual(["NEW"]);
+  });
+
+  it("keeps a request that a person started, or that got a message the agent read", async () => {
+    await flood("eve@evil.example");
+    await flood(bruno);
+    await changeRequestStatus(getAppDatabase(), reviewer, {
+      reference: "REQ-0001",
+      status: "IN_PROGRESS",
+    });
+    const read = classified(await turnFor(bruno, "Le portail plante."));
+    await addMessageToRequest(getAppDatabase(), read, { reference: "REQ-0002" });
+
+    expect(await closeGathered(getAppDatabase(), reviewer, seenNow(), "SENDER")).toBe(0);
+    expect(await statuses()).toEqual(["IN_PROGRESS", "NEW"]);
+  });
+
+  it("keeps a request linked to another one, in either direction", async () => {
+    await flood("eve@evil.example");
+    await flood("mallory@evil.example");
+    const real = await reviewedLater();
+    await markDuplicate(getAppDatabase(), reviewer, { reference: real, duplicateOf: "REQ-0001" });
+    await linkAsPossible(2, 3);
+
+    expect(await closeGathered(getAppDatabase(), reviewer, seenNow(), "SENDER")).toBe(0);
+    expect(await statuses()).toEqual(["NEW", "NEW", "NEW"]);
   });
 });
 

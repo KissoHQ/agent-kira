@@ -15,7 +15,7 @@ import type { DuplicateJudge } from "../classification/duplicate-judge.ts";
 import { events, messages, requestEmbeddings, requests } from "../db/schema.ts";
 import { seedDatabase } from "../db/seed.ts";
 import type { ClassifiedTurn } from "./classified-turn.ts";
-import { createRequest } from "./commands.ts";
+import { createRequest, fileMessageBeyondLimit } from "./commands.ts";
 import { assessDuplicate, findOwnCandidates, linkSimilarRequest } from "./duplicates.ts";
 import { markDuplicate } from "./review.ts";
 import { prepareTurn, type Trust } from "./turn.ts";
@@ -369,6 +369,14 @@ describe("linkSimilarRequest", () => {
 
     expect(sizes).toEqual([16, 5]);
     expect(await getDatabase().select().from(requestEmbeddings)).toHaveLength(16);
+  });
+
+  it("never proposes what a flood left", async () => {
+    const flood = await turnFor("eve@evil.example", "Le portail plante", {}, "UNVERIFIED");
+    await fileMessageBeyondLimit(getServerDatabase(), flood, "UNVERIFIED", "SENDER");
+    const { link } = await reportedBy(bruno, "Le portail plante");
+
+    expect(await link()).toBeUndefined();
   });
 
   it("makes no link to a request that a person closed while the model compared", async () => {

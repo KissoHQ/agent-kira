@@ -8,6 +8,7 @@ import {
   handledAtOf,
   markHandled,
   markReplySent,
+  type MessageLimit,
   messageToResume,
   maxHandlingAttempts,
   prepareTurn,
@@ -38,9 +39,9 @@ export interface HandlingOptions {
   // Runs the agent on a stored message.
   handle: (input: TurnInput) => Promise<HandledMessage>;
   // Why the message goes to a person without the agent. The text of one that could not be read only says
-  // where to find it, and its sender, who is not known, gets no answer. Someone who wrote too many of
-  // them gets the reference.
-  withoutAgent?: "UNREADABLE" | "TOO_MANY_MESSAGES" | undefined;
+  // where to find it, and its sender, who is not known, gets no answer. The sender of one beyond a
+  // limit gets the reference.
+  withoutAgent?: "UNREADABLE" | { beyond: MessageLimit } | undefined;
   // What the sender will read of the answer, decided once: the answer itself, a fixed notice in its
   // place, or nothing. The answer by default.
   answerAs?: () => "ANSWER" | "NOTICE" | "NOTHING";
@@ -88,7 +89,7 @@ export function createHandling(
         await file((turn) => fileUnhandledMessage(db, turn, withoutAgent));
         return { kind: "handled", reply: null };
       }
-      await file((turn) => fileMessageBeyondLimit(db, turn, input.trust));
+      await file((turn) => fileMessageBeyondLimit(db, turn, input.trust, withoutAgent.beyond));
       // Read from the database: the message may have been filed before a restart.
       const reference = await requestReferenceOf(db, input.messageId);
       const reply = reference === undefined ? null : filedForReviewReply(reference);

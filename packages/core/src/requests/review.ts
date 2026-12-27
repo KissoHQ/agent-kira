@@ -1,12 +1,19 @@
-import { and, asc, count, eq, inArray, isNull, lte, sql } from "drizzle-orm";
+import { and, asc, count, eq, inArray, isNull, not, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
 import type { Database, Transaction } from "../db/client.ts";
 import { events, messages, projects, requests } from "../db/schema.ts";
 import { cutText } from "../messages/inbox.ts";
-import { descriptionLength, isBeyondLimit } from "./commands.ts";
+import { descriptionLength } from "./commands.ts";
 import { formatReference, parseReference } from "./reference.ts";
-import { reviewReasonsFor, waitsForMoreThanDuplicate } from "./review-reasons.ts";
+import {
+  isBeyondLimit,
+  isBeyondOwnLimit,
+  type MessageLimit,
+  reviewReasonsFor,
+  waitsForMoreThanDuplicate,
+} from "./review-reasons.ts";
 import {
   type Author,
   changeStatus,
@@ -103,12 +110,18 @@ export interface ReviewQueuePage {
 }
 
 // Requests waiting for a person, oldest first, a page at a time, with the reasons of the review. Those
-// of people who wrote too much come last: a flood does not hide the others.
+// beyond a limit come last, and those of people who wrote too much themselves after the others: a flood
+// hides nobody.
 export async function listReviewQueue(db: Database, page = 1): Promise<ReviewQueuePage> {
   const waiting = eq(requests.needsReview, true);
   const [rows, [counted]] = await Promise.all([
     selectRequestViews(db, waiting)
-      .orderBy(asc(isBeyondLimit), asc(requests.createdAt), asc(requests.number))
+      .orderBy(
+        asc(isBeyondLimit),
+        asc(sql`${isBeyondLimit} and ${isBeyondOwnLimit}`),
+        asc(requests.createdAt),
+        asc(requests.number),
+      )
       .limit(reviewPageSize)
       .offset((page - 1) * reviewPageSize),
     db.select({ value: count() }).from(requests).where(waiting),
@@ -473,33 +486,52 @@ export function moveMessage(
 }
 
 // Requests closed at once, so one action never holds the database for long.
-const closedAtOnce = 1000;
+export const closedAtOnce = 1000;
 
-// The requests that only gather messages beyond the limit of their senders and wait for a person,
-// without anything received since a moment.
-const gatheredBefore = (seenAt: Date) =>
-  and(
+// The requests that only gather messages beyond a limit and wait for a person, without anything new
+// since a moment. One linked to another request is left to the person: closing it would leave the
+// other behind, or not follow it.
+function gatheredBefore(seenAt: Date, limit: MessageLimit) {
+  const other = alias(requests, "other");
+  return and(
     requests.needsReview,
+    eq(requests.status, "NEW"),
     isBeyondLimit,
-    lte(requests.createdAt, seenAt),
+    limit === "SENDER" ? isBeyondOwnLimit : not(isBeyondOwnLimit),
+    isNull(requests.duplicateOfRequestId),
+    sql`not exists (select from ${requests} ${other} where ${other.duplicateOfRequestId} = ${requests.id})`,
     sql`not exists (
-      select from ${messages}
-      where ${messages.requestId} = ${requests.id} and ${messages.receivedAt} > ${seenAt.toISOString()}
+      select from ${events}
+      where ${events.requestId} = ${requests.id} and ${events.createdAt} > ${seenAt.toISOString()}
     )`,
   );
-
-export function countGathered(db: Database, seenAt: Date): Promise<number> {
-  return db.$count(requests, gatheredBefore(seenAt));
 }
 
-// After a flood, a person closes all the requests it left at the end of the review queue. Those that
-// got a message since they opened the queue stay. Returns how many were closed.
-export function closeGathered(db: Database, reviewer: Reviewer, seenAt: Date): Promise<number> {
+export type GatheredCounts = Record<MessageLimit, number>;
+
+export async function countGathered(db: Database, seenAt: Date): Promise<GatheredCounts> {
+  const [own, shared] = await Promise.all([
+    db.$count(requests, gatheredBefore(seenAt, "SENDER")),
+    db.$count(requests, gatheredBefore(seenAt, "SHARED")),
+  ]);
+  return { SENDER: own, SHARED: shared };
+}
+
+// After a flood, a person closes at once the requests it left at the end of the review queue: those
+// of the senders who wrote too much, or those of everyone who wrote once a shared limit was reached,
+// among whom may be people who did nothing wrong. Those that changed since the person opened the queue
+// stay. Returns how many were closed.
+export function closeGathered(
+  db: Database,
+  reviewer: Reviewer,
+  seenAt: Date,
+  limit: MessageLimit,
+): Promise<number> {
   return db.transaction(async (tx) => {
     const rows = await tx
       .select({ id: requests.id, status: requests.status })
       .from(requests)
-      .where(gatheredBefore(seenAt))
+      .where(gatheredBefore(seenAt, limit))
       .orderBy(asc(requests.number))
       .limit(closedAtOnce)
       .for("update");

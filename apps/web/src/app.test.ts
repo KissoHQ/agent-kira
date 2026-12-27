@@ -761,6 +761,17 @@ async function possibleDuplicate(original: string): Promise<string> {
   return reference;
 }
 
+const flood = async (sender: string, limit: "SENDER" | "SHARED") => {
+  const messageId = await storeMessage(getDatabase(), { sender, bodyText: "Encore." });
+  const turn = await prepareTurn(getAppDatabase(), {
+    messageId,
+    trust: "VERIFIED",
+    channelAddress: null,
+  });
+  const message = await unclassifiedTurn(getAppDatabase(), turn);
+  await fileMessageBeyondLimit(getAppDatabase(), message, "VERIFIED", limit);
+};
+
 describe("actions", () => {
   it("validates a request with corrections, recorded as done by the person", async () => {
     const cookie = await signIn();
@@ -958,35 +969,28 @@ describe("actions", () => {
     expect((await record(reference)).messages).toHaveLength(2);
   });
 
-  it("closes at once what a flood left in the queue", async () => {
+  it("closes at once what a flood left in the queue, apart from those who did nothing wrong", async () => {
     const cookie = await signIn();
     const kept = await requestToReview();
-    const messageId = await storeMessage(getDatabase(), {
-      sender: "eve@evil.example",
-      bodyText: "Encore un message.",
-    });
-    const turn = await prepareTurn(getAppDatabase(), {
-      messageId,
-      trust: "VERIFIED",
-      channelAddress: null,
-    });
-    const flood = await unclassifiedTurn(getAppDatabase(), turn);
-    await fileMessageBeyondLimit(getAppDatabase(), flood, "VERIFIED");
+    await flood("eve@evil.example", "SENDER");
+    await flood("paul@shop.example", "SHARED");
     const queue = await open("/review", cookie);
+    const seenAt = /name="seenAt" value="([^"]+)"/.exec(queue)?.[1] ?? "";
+    const close = (form: Record<string, string>) =>
+      post("/review/close-gathered", form, { cookie });
 
-    const response = await post(
-      "/review/close-gathered",
-      { seenAt: /name="seenAt" value="([^"]+)"/.exec(queue)?.[1] ?? "" },
-      { cookie },
-    );
+    expect(queue).toContain("1 demande vient de personnes");
+    expect(queue).toContain("Un vrai client peut être");
+    const response = await close({ seenAt, limit: "SENDER" });
 
-    expect(queue).toContain("Fermer 1 demande");
     expect(response.headers.get("location")).toBe("/review?closed=1");
     const after = await open("/review?closed=1", cookie);
     expect(after).toContain("1 demande fermée.");
     expect(after).toContain(kept);
-    expect(after).not.toContain("close-gathered");
-    expect((await post("/review/close-gathered", {}, { cookie })).status).toBe(400);
+    expect(after).not.toContain('value="SENDER"');
+    expect(after).toContain('value="SHARED"');
+    expect((await close({ seenAt })).status).toBe(400);
+    expect((await close({ limit: "SENDER" })).status).toBe(400);
   });
 
   it("refuses to mark as a duplicate a request that changed since the page was opened", async () => {

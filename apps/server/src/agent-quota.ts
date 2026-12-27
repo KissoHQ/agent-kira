@@ -1,4 +1,4 @@
-import { createRateLimiter, type RateLimit } from "@request-agent/core";
+import { createRateLimiter, type MessageLimit, type RateLimit } from "@request-agent/core";
 
 import { domainOf, isPublicDomain, mailboxOf } from "./email/address.ts";
 import type { Identity } from "./inbox.ts";
@@ -50,12 +50,17 @@ export function createAgentQuota({ onLimit, now = Date.now }: AgentQuotaOptions 
   const strangers = { VERIFIED: countStrangers(), UNVERIFIED: countStrangers() };
 
   return {
-    // Whether one more message of this sender can go to the model. The network address is given when
-    // the sender only typed their email, which proves nothing.
-    take(sender: string, { trust, isKnown }: Identity, networkAddress?: string): boolean {
+    // Counts one more message of this sender. Undefined when it can go to the model, or else the limit
+    // it is beyond. The network address is given when the sender only typed their email, which proves
+    // nothing.
+    take(
+      sender: string,
+      { trust, isKnown }: Identity,
+      networkAddress?: string,
+    ): MessageLimit | undefined {
       const mailbox = mailboxOf(sender);
       if (isKnown) {
-        return known(mailbox);
+        return known(mailbox) ? undefined : "SENDER";
       }
       const counts = strangers[trust];
       const domain = domainOf(mailbox);
@@ -63,11 +68,12 @@ export function createAgentQuota({ onLimit, now = Date.now }: AgentQuotaOptions 
       const isAlone =
         networkAddress === undefined && trust === "VERIFIED" && isPublicDomain(domain);
       // From the narrowest to the widest: a refused message does not use up the share of the others.
-      return (
-        counts.sender(networkAddress === undefined ? mailbox : `${networkAddress} ${mailbox}`) &&
-        (isAlone || counts.origin(networkAddress ?? domain)) &&
-        counts.all("all")
-      );
+      if (!counts.sender(networkAddress === undefined ? mailbox : `${networkAddress} ${mailbox}`)) {
+        return "SENDER";
+      }
+      return (isAlone || counts.origin(networkAddress ?? domain)) && counts.all("all")
+        ? undefined
+        : "SHARED";
     },
   };
 }

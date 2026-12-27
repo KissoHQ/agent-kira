@@ -235,6 +235,7 @@ export function imapMailbox(
           // such as while the database is down, do not leave connections open on the mail server.
           if (client === current) {
             client = undefined;
+            options.onConnection?.(false);
           }
           current.removeAllListeners("exists");
           current.close();
@@ -258,20 +259,28 @@ export function imapMailbox(
   };
 }
 
-// An answer waits at most this long at each step of its sending. The defaults of nodemailer let a mail
-// server that no longer answers hold all the others for 10 minutes.
-const smtpTimeoutMs = 60_000;
+// How long an answer waits for the mail server.
+const smtpTimeoutsMs = {
+  // A server that is down: nothing was sent, so the answer can be tried again later.
+  opening: 60_000,
+  // A server that got the whole email can take 10 minutes to say so (RFC 5321, 4.5.3.2.6). Given up
+  // before, the answer would be sent again, and its person would get it twice.
+  silence: 10 * 60_000,
+};
 
 // Sends the answers over SMTP, threaded under the email they answer.
-export function smtpSender(settings: MailServerSettings): MailSender {
+export function smtpSender(
+  settings: MailServerSettings,
+  timeoutsMs: typeof smtpTimeoutsMs = smtpTimeoutsMs,
+): MailSender {
   const transport = createTransport({
     host: settings.smtpHost,
     port: settings.smtpPort,
     secure: settings.secure,
     auth: { user: settings.user, pass: settings.password },
-    connectionTimeout: smtpTimeoutMs,
-    greetingTimeout: smtpTimeoutMs,
-    socketTimeout: smtpTimeoutMs,
+    connectionTimeout: timeoutsMs.opening,
+    greetingTimeout: timeoutsMs.opening,
+    socketTimeout: timeoutsMs.silence,
   });
   return {
     send: async (email) => {

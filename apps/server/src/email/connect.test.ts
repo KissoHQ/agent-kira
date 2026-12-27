@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { Socket } from "node:net";
+import { createServer, Socket } from "node:net";
 import { fileURLToPath } from "node:url";
 
 import type { MailboxCursor } from "@request-agent/core";
@@ -369,6 +369,31 @@ describe("imapMailbox, when its connection is lost", { timeout: 30_000 }, () => 
   });
 });
 
+describe("imapMailbox, closed while it reads", { timeout: 20_000 }, () => {
+  it("lets the email being read end, and leaves the next ones for the next start", async () => {
+    await emptyTestMailbox();
+    await deliver("Premier");
+    await deliver("Second");
+    const given: string[] = [];
+    const storing = Promise.withResolvers<void>();
+    const mailbox = imapMailbox(settings, { error: () => {} }, memoryCursorStore());
+
+    const watching = mailbox.watch(async ({ source }) => {
+      given.push((await parseEmail(source)).subject ?? "");
+      await storing.promise;
+    });
+    await until(() => (given.length === 1 ? true : undefined));
+    let isClosed = false;
+    const closing = mailbox.close().then(() => (isClosed = true));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(isClosed).toBe(false);
+    storing.resolve();
+    await Promise.all([closing, watching]);
+
+    expect(given).toEqual(["Premier"]);
+  });
+});
+
 describe("imapMailbox, while the mail server is unreachable", { timeout: 20_000 }, () => {
   it("keeps trying to open the mailbox, then stops when it is closed", async () => {
     const errors: string[] = [];
@@ -403,11 +428,12 @@ describe("imapMailbox, while the mail server is unreachable", { timeout: 20_000 
       save: (cursor) => store.save(cursor),
     };
     const errors: string[] = [];
+    const connections: boolean[] = [];
     const mailbox = imapMailbox(
       settings,
       { error: (message) => errors.push(message) },
       failingStore,
-      { retryDelaysMs: [20] },
+      { retryDelaysMs: [20], onConnection: (isConnected) => connections.push(isConnected) },
     );
 
     try {
@@ -418,9 +444,102 @@ describe("imapMailbox, while the mail server is unreachable", { timeout: 20_000 
         "The mailbox could not be opened, attempt 2",
       ]);
       expect(close).toHaveBeenCalledTimes(2);
+      expect(connections).toEqual([true, false, true, false, true]);
     } finally {
       await mailbox.close();
       close.mockRestore();
     }
+  });
+});
+
+// A mail server that takes its time to greet, or to say that it got an email. Without a delay, it never
+// does.
+async function slowMailServer(delaysMs: { greeting?: number; receipt?: number }): Promise<{
+  port: number;
+  close: () => void;
+}> {
+  const sockets = new Set<Socket>();
+  const server = createServer((socket) => {
+    sockets.add(socket);
+    const say = (text: string, delayMs = 0) => {
+      setTimeout(() => socket.writable && socket.write(`${text}\r\n`), delayMs);
+    };
+    let isReadingEmail = false;
+    socket.on("error", () => {});
+    socket.on("data", (data) => {
+      const text = data.toString();
+      if (isReadingEmail) {
+        if (text.endsWith("\r\n.\r\n")) {
+          isReadingEmail = false;
+          if (delaysMs.receipt !== undefined) {
+            say("250 OK", delaysMs.receipt);
+          }
+        }
+      } else if (text.startsWith("EHLO")) {
+        say("250-slow.example\r\n250 AUTH PLAIN");
+      } else if (text.startsWith("AUTH")) {
+        say("235 OK");
+      } else if (text.startsWith("DATA")) {
+        isReadingEmail = true;
+        say("354 Go on");
+      } else {
+        say("250 OK");
+      }
+    });
+    if (delaysMs.greeting !== undefined) {
+      say("220 slow.example", delaysMs.greeting);
+    }
+  });
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  return {
+    port: z.object({ port: z.number() }).parse(server.address()).port,
+    close: () => {
+      for (const socket of sockets) {
+        socket.destroy();
+      }
+      server.close();
+    },
+  };
+}
+
+const sendThrough = async (
+  delaysMs: Parameters<typeof slowMailServer>[0],
+  timeoutsMs: { opening: number; silence: number },
+) => {
+  const server = await slowMailServer(delaysMs);
+  try {
+    return await smtpSender({ ...settings, smtpPort: server.port }, timeoutsMs).send({
+      to: "alice.martin@acme.example",
+      subject: "Panier",
+      text: "Bonjour",
+      inReplyTo: "<first@acme.example>",
+      references: [],
+      messageId: "<slow@requests.example>",
+    });
+  } finally {
+    server.close();
+  }
+};
+
+describe("smtpSender, with a slow mail server", () => {
+  it("gives up soon a server that does not greet", async () => {
+    await expect(sendThrough({}, { opening: 100, silence: 10_000 })).rejects.toThrow(/greeting/i);
+  });
+
+  it("waits longer for the receipt of an email that was sent, so it is not sent twice", async () => {
+    const sent = await sendThrough(
+      { greeting: 0, receipt: 500 },
+      { opening: 200, silence: 10_000 },
+    );
+
+    expect(sent.messageId).toBe("<slow@requests.example>");
+  });
+
+  it("gives up in the end a server that never says it got the email", async () => {
+    await expect(sendThrough({ greeting: 0 }, { opening: 5000, silence: 300 })).rejects.toThrow(
+      /timeout/i,
+    );
   });
 });

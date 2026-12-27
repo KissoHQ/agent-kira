@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { text } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
 
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, inject, it, vi } from "vitest";
 import { z } from "zod";
 
@@ -40,9 +40,11 @@ interface Run {
   env?: Record<string, string>;
   // What is given on the standard input, such as a password.
   input?: string;
+  // Called each time the command says something, while it runs.
+  onOutput?: () => void;
 }
 
-async function run(script: string, { args = [], env = {}, input = "" }: Run = {}) {
+async function run(script: string, { args = [], env = {}, input = "", onOutput }: Run = {}) {
   const command = spawn(
     process.execPath,
     [fileURLToPath(new URL(`${script}.ts`, import.meta.url)), ...args],
@@ -58,6 +60,9 @@ async function run(script: string, { args = [], env = {}, input = "" }: Run = {}
   );
   const exit = once(command, "exit");
   command.stdin.end(input);
+  if (onOutput !== undefined) {
+    command.stdout.on("data", onOutput);
+  }
   const [out, errors] = await Promise.all([text(command.stdout), text(command.stderr)]);
   const [code] = z
     .tuple([z.number()])
@@ -317,6 +322,24 @@ describe("db:purge", () => {
 });
 
 describe("db:migrate and db:seed", () => {
+  // As a deployment during the daily copy of the database: it waits for the end of it, and says so.
+  it("waits for a backup, then ends well", { timeout: 60_000 }, async () => {
+    const { promise: backupEnd, resolve: endBackup } = Promise.withResolvers<void>();
+    const { promise: backupStart, resolve: startBackup } = Promise.withResolvers<void>();
+    const backup = getDatabase().transaction(async (tx) => {
+      await tx.execute(sql`lock table drizzle.__drizzle_migrations in access exclusive mode`);
+      startBackup();
+      await backupEnd;
+    });
+    await backupStart;
+
+    const migrated = await run("migrate", { onOutput: endBackup }).finally(endBackup);
+    await backup;
+
+    expect(migrated).toMatchObject({ code: 0, errors: "" });
+    expect(migrated.out).toMatch(/^The database is in use.*\n.*applied and the roles/);
+  });
+
   it("can be run again on a database in use, and change nothing of it", async () => {
     const before = await getDatabase().select({ id: projects.id }).from(projects);
 

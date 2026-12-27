@@ -17,7 +17,6 @@ export const stylesheet = `
   /* Typographie */
   --text-primary: #f0f0f8;
   --text-secondary: #9a9ab0;
-  --text-muted: #64647a;
 
   /* Badges & Statuts */
   --badge-blue-bg: rgba(108, 92, 231, 0.15);
@@ -46,11 +45,10 @@ body {
   display: flex;
   min-height: 100vh;
 }
-a { color: var(--accent-purple); text-decoration: none; }
+a { color: var(--badge-blue-txt); text-decoration: none; }
 a:hover { text-decoration: underline; }
 h1 { font-size: 22px; font-weight: 600; margin: 0 0 20px; }
 h2 { font-size: 15px; font-weight: 600; margin: 24px 0 12px; }
-/* --text-muted is too faint for text on --bg-app: secondary text uses --text-secondary. */
 .muted { color: var(--text-secondary); }
 
 /* Navigation: a vertical sidebar fixed on the left. Only the header: the nav inside it and the
@@ -174,7 +172,7 @@ input, select {
   border: 1px solid var(--border-color);
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
-input::placeholder { color: var(--text-muted); }
+input::placeholder { color: var(--text-secondary); }
 input:focus, select:focus {
   outline: none;
   border-color: var(--border-focus);

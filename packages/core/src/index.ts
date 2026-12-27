@@ -20,7 +20,11 @@ export {
   type DuplicateJudge,
   type DuplicateJudgement,
 } from "./classification/duplicate-judge.ts";
-export { type ChatModelOptions, type ModelProvider } from "./classification/model.ts";
+export {
+  type ChatModelOptions,
+  contextTokensOf,
+  type ModelProvider,
+} from "./classification/model.ts";
 export { defaultOpenAIBaseUrl, reasoningEffortOf } from "./classification/openai.ts";
 export { requestPriorityDefinitions, requestTypeDefinitions } from "./classification/taxonomy.ts";
 export {
@@ -44,6 +48,7 @@ export {
   articleInput,
   knowledgeResultCount,
   saveArticle,
+  knowledgeLengthOf,
   searchKnowledge,
   type ArticleInput,
   type KnowledgeHit,

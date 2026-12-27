@@ -14,6 +14,7 @@ import {
   connectDatabase,
   createClassifier,
   createDuplicateJudge,
+  contextTokensOf,
   createEmbedder,
   type DuplicateJudge,
   loadAppDatabaseEnv,
@@ -22,7 +23,6 @@ import {
   loadServerDatabaseEnv,
   maxAgentSteps,
   maxAnswerRetries,
-  modelContextTokens,
   ollamaHeaders,
   saveArticle,
   storeInboundMessage,
@@ -184,7 +184,7 @@ function checkLimit(name: string, neededSeconds: number, setMs: number): void {
 // The prompt of the agent grows at each call with what the model wrote and what the tools
 // returned. The longest run the step limit allows starts with the largest first prompt, grows by
 // the largest growth measured at each of its next calls, and ends with the longest answer.
-function reportContextWindow(measures: Measure[]): void {
+function reportContextWindow(measures: Measure[], windowTokens: number): void {
   const firstPrompt = largest(measures.map((m) => m.promptTokens[0] ?? 0));
   const growth = largest(
     measures.flatMap((m) =>
@@ -196,9 +196,9 @@ function reportContextWindow(measures: Measure[]): void {
   const needed = firstPrompt + nextCalls * growth + answer;
   print("\nContext window, from the largest prompt and answer measured:");
   print(
-    `  modelContextTokens = largest first prompt + ${nextCalls} x largest growth + longest answer` +
+    `  Window needed = largest first prompt + ${nextCalls} x largest growth + longest answer` +
       ` = ${firstPrompt} + ${nextCalls} x ${growth} + ${answer}: at least ${needed} tokens;` +
-      ` set to ${modelContextTokens}: ${modelContextTokens >= needed ? "enough" : "too small"}`,
+      ` set to ${windowTokens}: ${windowTokens >= needed ? "enough" : "too small"}`,
   );
 }
 
@@ -349,7 +349,7 @@ it("measures the agent with the real model", async () => {
     }
     reportMeasures(measures);
     reportLimits(measures, limits);
-    reportContextWindow(measures);
+    reportContextWindow(measures, contextTokensOf(classifierEnv.chatModel.provider));
     // A message that failed has incomplete measures, so the measure as a whole fails.
     expect(
       measures.filter((m) => m.error !== undefined).map((m) => `${m.case}: ${m.error}`),

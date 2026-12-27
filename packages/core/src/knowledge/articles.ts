@@ -1,6 +1,7 @@
 import { and, asc, cosineDistance, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import type { ModelProvider } from "../classification/model.ts";
 import type { Database } from "../db/client.ts";
 import { knowledgeArticles, projects } from "../db/schema.ts";
 import { cutText } from "../messages/inbox.ts";
@@ -27,10 +28,12 @@ export type ArticleInput = z.infer<typeof articleInput>;
 // second or third, as measured in decision 010, and few enough to keep the prompt short.
 export const knowledgeResultCount = 3;
 
-// Characters of the articles given for a question, all together: the longest article is given whole,
-// and takes about 2100 tokens (decision 010). Three such articles would fill the context window of
-// the model (modelContextTokens) and push the message out of it.
-const knowledgeTextLength = maxArticleLength;
+// Characters of the articles given for a question, all together. The longest article is given whole,
+// and takes about 2100 tokens (decision 010): three of them would fill the window of Ollama
+// (modelContextTokens) and push the message out of it. A larger window holds the three.
+export const knowledgeLengthOf = (provider: ModelProvider): number =>
+  provider === "ollama" ? maxArticleLength : knowledgeResultCount * maxArticleLength;
+
 // The beginning of an article is only worth giving from this length.
 const shortestExtract = 500;
 
@@ -109,6 +112,7 @@ export async function searchKnowledge(
   embedder: Embedder,
   actor: Actor,
   question: string,
+  maxLength = maxArticleLength,
 ): Promise<KnowledgeHit[]> {
   if (actor.kind === "anonymous" || actor.projectIds.length === 0) {
     return [];
@@ -148,13 +152,14 @@ export async function searchKnowledge(
       body: row.body,
       relevance: Math.round((1 - row.distance) * 1000) / 1000,
     })),
+    maxLength,
   );
 }
 
 // The best articles first, whole as long as they fit, then the beginning of the next one.
-function withinLength(hits: KnowledgeHit[]): KnowledgeHit[] {
+function withinLength(hits: KnowledgeHit[], maxLength: number): KnowledgeHit[] {
   const given: KnowledgeHit[] = [];
-  let left = knowledgeTextLength;
+  let left = maxLength;
   for (const hit of hits) {
     if (hit.body.length > left && left < shortestExtract) {
       break;

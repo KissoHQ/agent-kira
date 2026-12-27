@@ -4,9 +4,11 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
 import { embeddingDimensions, knowledgeArticles, projects } from "../db/schema.ts";
 import { seedDatabase } from "../db/seed.ts";
+import type { ModelProvider } from "../classification/model.ts";
 import type { Actor } from "../requests/turn.ts";
 import {
   articleInput,
+  knowledgeLengthOf,
   listArticles,
   removeArticle,
   saveArticle,
@@ -131,8 +133,14 @@ describe("searchKnowledge", () => {
 
   it("gives the best articles whole, then the beginning of the next one, within the window of the model", async () => {
     const embedder = wordEmbedder();
-    const search = async () =>
-      searchKnowledge(getAppDatabase(), embedder, await contactOf("PORTAL"), "Factures factures");
+    const search = async (provider: ModelProvider = "ollama") =>
+      searchKnowledge(
+        getAppDatabase(),
+        embedder,
+        await contactOf("PORTAL"),
+        "Factures factures",
+        knowledgeLengthOf(provider),
+      );
     const long = (source: string, length: number) =>
       saveArticle(getAppDatabase(), embedder, {
         ...invoices,
@@ -147,6 +155,8 @@ describe("searchKnowledge", () => {
 
     await Promise.all([long("a", 7900), long("b", 7900), long("c", 7900)]);
     expect((await search()).map((hit) => hit.body.length)).toEqual([7900]);
+    // The window of a service of the OpenAI kind holds the three.
+    expect((await search("openai")).map((hit) => hit.body.length)).toEqual([7900, 7900, 7900]);
   });
 
   it("only compares vectors of the same model", async () => {

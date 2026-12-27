@@ -104,7 +104,7 @@ cp .env.example .env
 | `OLLAMA_MODEL`                                                             | Model used by the classifier and the agent with Ollama. It must be pulled first                                                                 | `ornith:9b`                                                                      |
 | `OPENAI_API_KEY`, `OPENAI_MODEL`                                           | With `MODEL_PROVIDER=openai`: model of the service and, if it asks for one, its secret key                                                      | `sk-…`, `gpt-4.1-mini`                                                           |
 | `OPENAI_BASE_URL`                                                          | Optional. Address of the service. It must return the token probabilities (`logprobs`)                                                           | `https://api.openai.com/v1` (default)                                            |
-| `OLLAMA_EMBEDDING_MODEL`                                                   | Optional. Ollama model of the knowledge base, with vectors of 1024 numbers. It must be pulled first                                             | `qwen3-embedding:0.6b` (default)                                                 |
+| `OLLAMA_EMBEDDING_MODEL`                                                   | Optional. Ollama model of the knowledge base and of the search for duplicates, with vectors of 1024 numbers. It must be pulled first            | `qwen3-embedding:0.6b` (default)                                                 |
 | `EMBEDDING_PROVIDER`                                                       | Optional. Where the embedding model runs: `ollama`, or `openai` for any API that follows the OpenAI embeddings one                              | `ollama` (default)                                                               |
 | `EMBEDDING_MODEL`, `EMBEDDING_BASE_URL`, `EMBEDDING_API_KEY`               | With `EMBEDDING_PROVIDER=openai`: model (it must return 1024 numbers), address and, if the service asks for one, key                            | `text-embedding-3-small`                                                         |
 | `AGENT_PASSWORD`                                                           | Password the server gives to call the agent, which runs in its own process. At least 32 characters                                              | output of `openssl rand -hex 32`                                                 |
@@ -299,7 +299,7 @@ The team consults the requests and validates the decisions of the agent in a web
 
 3. Open `http://127.0.0.1:4112` in Chrome or Firefox and sign in. Safari refuses the session cookie over plain HTTP, even on this machine.
 
-The interface lists the requests with a search and filters, shows the review queue with the reasons of each review, and shows each request with its messages, the answers of the agent and its full history, the latest 50 messages first. A request can be validated with corrections, changed to another status or marked as a duplicate: the history records the person who did it. When the request changed while the page was open, such as a new message, the action is refused and the page shows the request as it is now.
+The interface lists the requests with a search and filters, shows the review queue with the reasons of each review, and shows each request with its messages, the answers of the agent and its full history, the latest 50 messages first. A request can be validated with corrections, changed to another status, or confirmed or not as a duplicate, and a message filed in the wrong request can be moved: the history records the person who did it. A problem reported by several people has one line in the list, with their number: each person keeps their own request, which follows the status of the first one, and is not told of the others. When the request changed while the page was open, such as a new message, the action is refused and the page shows the request as it is now.
 
 Two roles share the interface:
 
@@ -548,7 +548,7 @@ agent-kira/
 │       │   ├── limits/
 │       │   │   └── rate-limiter.ts Requests per key in windows of time
 │       │   ├── knowledge/
-│       │   │   ├── embedder.ts     Vectors of articles and questions, from Ollama
+│       │   │   ├── embedder.ts     Vectors of articles, questions and requests
 │       │   │   ├── articles.ts     Saves articles and finds those closest to a question
 │       │   │   └── demo-articles.ts  Fictitious help articles of the demonstration projects
 │       │   ├── classification/
@@ -578,7 +578,9 @@ agent-kira/
 │       │       ├── inputs.ts       Validated inputs of the operations
 │       │       ├── commands.ts     Create, clarify, update, add a message
 │       │       ├── duplicates.ts   Candidates for a duplicate, and the check by the model
-│       │       ├── review.ts       Review queue: list, review, mark as duplicate
+│       │       ├── request-embeddings.ts  Vectors of the requests, to compare their meaning
+│       │       ├── status.ts       Status changes, followed by the confirmed duplicates
+│       │       ├── review.ts       Review queue: list, review, duplicates, messages moved
 │       │       ├── console.ts      What the web interface reads, and status changes
 │       │       └── queries.ts      Find, status, list, search, identify
 │       └── test/                   Test database setup and fixtures, shared with the apps
@@ -610,11 +612,12 @@ All dependency versions are declared once in the `catalog` of `pnpm-workspace.ya
 ## Known limitations
 
 - On each channel, the people the company knows and the others are handled apart, one message at a time each, and each sender has their turn. A message left unhandled by a restart is handled again at the next start.
-- On each channel, the agent handles at most 100 messages an hour from one person the company knows. From the others, it handles at most 20 a day from one sender, 100 from one company domain, or from one network address in the widget, and 500 in total; verified senders and those who are not are counted apart. Beyond, nothing is refused: the message is filed for a person without the model, with the reason `TOO_MANY_MESSAGES`. The messages of one sender in a day are gathered in one request, until a person reviews it, and these requests come last in the review queue. They are closed one by one. These counts are kept in memory: a restart clears them ([decision 007](docs/decisions/007-duplicates-and-reliability.md#messages-given-to-the-model)).
+- On each channel, the agent handles at most 100 messages an hour from one person the company knows. From the others, it handles at most 20 a day from one sender, 100 from one company domain, or from one network address in the widget, and 500 in total; verified senders and those who are not are counted apart. Beyond, nothing is refused: the message is filed for a person without the model, with the reason `TOO_MANY_MESSAGES`. The messages of one sender in a day are gathered in one request, until a person reviews it, and these requests come last in the review queue. One button of the review queue closes them all. These counts are kept in memory: a restart clears them ([decision 007](docs/decisions/007-duplicates-and-reliability.md#messages-given-to-the-model)).
 - The agent works at most 2000 seconds (about 33 minutes) on one message, its rewrite included. Beyond, the message is filed for a person, who gets its reference.
 - An answer is kept with its message until the channel takes it. When Slack or the mail server refuses it, it is sent again after 1, 5 and 15 minutes, then every 15 minutes, and again after a restart. It is given up a day after its message was handled, counted from the database so a restart does not start again, or at once when the refusal is final: a Slack channel deleted or archived, the bot removed from it, an address or a message the mail server refuses for good. The log says so, and the request stays in the web interface. A Slack call waits at most 30 seconds.
 - When Slack or the mail server is unreachable at startup, the server tries again after 10 seconds, then waits longer each time, up to every 5 minutes.
-- Duplicates are found among requests sharing words or spelling with the message: a rewording with no word in common, such as "CB" for "carte bancaire", is missed.
+- Some duplicates are missed: on 10 messages written on purpose without the words of the request they repeat, the search found 6. A person can mark them.
+- The files of the widget are kept as long as their request is open: when many requests stay open, an administrator frees the space.
 - Email attachments are described (name, type, size) in the interface but cannot be downloaded: their content is only kept inside the stored source of the email. Files sent through the widget are stored and can be downloaded by the team.
 - A sender whose company does not sign its emails with its own domain is never verified: their requests are filed, and wait for a review of the team. A stolen mailbox is not detected: the emails sent from it are signed by the real company.
 - An email larger than 25 MB is read and stored up to that size: its text is handled, but the files at its end are missing or incomplete, as the interface tells. The original stays in the mailbox. The signature of its sender is checked at reception on the whole email, which is read again from the mailbox for that; when this fails or takes more than 60 seconds, the sender is not verified. Emails are read one at a time, apart from the rest of the server, which keeps answering. One that takes more than 20 seconds or 128 MB of memory to read, has more than 50 parts inside each other, or names no sender that can be used, is given up: the team finds it in the review queue, with what tells how to open it in the mailbox. Its sender gets no answer. Forwarded emails inside each other are read up to 3 levels: the next one is listed as a file. When only its quoted history cannot be found within 2 seconds, it is handled with its whole text.

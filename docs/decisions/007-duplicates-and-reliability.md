@@ -18,22 +18,44 @@ Measured with 24 fictitious messages against 84 requests per project: 8 repeated
 | Embeddings with `pgvector`                                     | Would find duplicates that share no word, but needs an embedding model that is not installed. Kept for the knowledge base (P3)                                                                                     |
 | **Both searches to find candidates, then the model to decide** | **Chosen.** The 5 best of each search, at most 8, contained the duplicate 7 times out of 8. Given them, the model took the right decision for all 24 messages, with a confidence read from its token probabilities |
 
-The judge is measured again with `pnpm eval:duplicates`. The miss of the candidate search, "régler par CB" next to "paiement par carte bancaire", shares no word stem and is the main limit.
+The judge is measured again with `pnpm eval:duplicates`.
+
+The candidate search missed "régler par CB" next to "paiement par carte bancaire", which share no word. It was measured again on 2026-12-27 on what it is bad at: 10 messages written on purpose without the words of the request they repeat, against the same requests and the 5 they repeat, with 8 candidates at most.
+
+| Candidates                                               | The right request is among them |
+| -------------------------------------------------------- | ------------------------------- |
+| Words and spelling, as before                            | 2 / 10                          |
+| **Words, spelling and meaning (`qwen3-embedding:0.6b`)** | **6 / 10**                      |
+| Meaning alone                                            | 7 / 10                          |
+
+**Chosen: the three together.** The embedding model is already there for the knowledge base ([decision 010](010-knowledge-base.md)). Meaning alone finds one more of these 10, but nothing when that model is down: the comparison then goes on with words and spelling. 4 of these 10 are still missed: the comparison helps the team, and does not promise that every duplicate is found.
 
 ## What happens to a duplicate
 
-The confidence of the model on the right duplicates ranged from 0.56 to 0.92. Adding a message to the wrong request would hide it from the team, while an extra review only costs a check, so:
+Two people who report the same problem each expect an answer about their own request. The message of one was, at first, added to the request of the other, who could be a colleague on Slack: the first person had no reference of their own, and the team no longer saw how many people were concerned.
 
-- with a confidence of at least the review threshold (0.8), the message is added to the existing request;
-- below it, a new request is filed, linked to the candidate (`duplicate_of_request_id`), and waits for a review with the reason `POSSIBLE_DUPLICATE`.
+| Option                                                             | Assessment                                                                                                                                |
+| ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| Add the message to the request of the other person                 | Mixes two people in one request, and tells one what the other wrote                                                                       |
+| Keep two requests and close the second                             | Its sender reads "closed" while the team still works on the problem                                                                       |
+| **Keep one request for each person, linked, with the same status** | **Chosen.** Everyone follows their own request. The team handles the problem once, on the original, and sees how many people reported it. |
 
-With this threshold, 3 of the 9 duplicates were added at once and 6 went to review, all linked to the right request.
+- **The same person writes again about their own open request:** with a confidence of at least the review threshold (0.8), the message is added to it. Below it, a new request is filed, linked to the first, and waits for a review with the reason `POSSIBLE_DUPLICATE`. The confidence of the model on the right duplicates ranged from 0.56 to 0.92, so 3 of the 9 were added at once and 6 went to review, all linked to the right request. Adding a message to the wrong request would hide it from the team, while an extra review only costs a check.
+- **Someone else reported it:** the request is filed and answered as any other. The server then compares it with the open requests of everyone in the project, and links it to the one about the same problem. A person of the team confirms or rejects the link, whatever the confidence.
+- **The sender is never told** that someone else reported the problem: neither the agent nor its answers have this information, so a stranger cannot learn from KIRA what the clients of a company report.
+- **A confirmed duplicate follows its original:** it takes its status at once and at each change, except that it does not wait for information asked to someone else. Its own status cannot be changed while it is linked. When its sender writes in it, the original moves up in the list.
+- **A person can go back:** "Ce n'est pas un doublon" separates the two requests, even after a confirmation, and opens again a request that was over only because its original was.
+- **A message filed in the wrong request** is moved by a person of the team to another request of the same sender, or to a new one. The messages of two people are never mixed.
 
-Candidates are only the open requests of the identified project that the sender can reach, so the check never reveals other requests, and an unverified sender gets none. By email and in the widget, these are the requests of the sender only.
+The requests of senders who are not verified, and those whose project is unknown, are compared too: only the team sees the link.
+
+The comparison runs after the request is stored, so two people who write at the same time are linked as well. When it fails, the log says so and the request stays as it is: the message is not handled again. It costs one more call of the model for each new request, when others are open, and the answer is sent after it: about 35 s later on a CPU.
 
 ## Review queue
 
-Three operations of the business core serve the web interface: list the requests waiting for review with their reasons, review a request with optional corrections (type, priority, project, status), and mark a request as a duplicate, which closes it. Each one is recorded in the history as an action of a person. These operations do not check who calls them: the web interface decides who may use them.
+The operations of the business core serve the web interface: list the requests waiting for review with their reasons, review a request with optional corrections (type, priority, project, status), confirm or reject a duplicate, move a message, and close at once the requests a flood left. Each one is recorded in the history as an action of a person. These operations do not check who calls them: the web interface decides who may use them.
+
+A message about a request that is resolved or closed puts it back in the queue, with the reason `REPLY_AFTER_CLOSING`: a person decides whether it starts again. Otherwise, "it is broken again" would be kept in a request nobody looks at.
 
 ## Reliability
 
@@ -76,7 +98,7 @@ Each message costs several calls to the model. With a paid model, a stranger who
 
 On each channel, a day allows 20 messages of one stranger, 100 of one company domain and 500 of all of them. The verified people of a public mail service, such as Gmail, have nothing in common: they do not share the limit of a domain. In the widget, a stranger only types their email, which proves nothing: their network address counts in place of the domain. The verified senders and the others are counted apart, so writing under the name of a client does not use up the share of this client. The people the company knows are never counted with strangers: their limit, 100 messages an hour each, only stops two programs that answer each other. A message is counted once, whatever the number of attempts, and `+` parts, or dots at Gmail, do not make another sender. The log tells once in a period that a limit is reached. The counts are in memory: a restart clears them, which gives a day of messages again at most.
 
-A flood must not hide the other requests either. The messages of one sender beyond the limit join the open request of their conversation, or the one that gathers those of their day, and the requests made of them come after all the others in the review queue. An email may be written under the name of someone else: when nothing proves its sender, it only joins the requests of emails that nothing proves either. Such a request can hold thousands of messages: its page shows 50 of them at a time, and a new one does not stop the person who is closing it. Once a person reviewed it, the next messages start another one. Someone who writes from thousands of addresses still leaves as many requests at the end of the queue, which are closed one by one.
+A flood must not hide the other requests either. The messages of one sender beyond the limit join the open request of their conversation, or the one that gathers those of their day, and the requests made of them come after all the others in the review queue. An email may be written under the name of someone else: when nothing proves its sender, it only joins the requests of emails that nothing proves either. Such a request can hold thousands of messages: its page shows 50 of them at a time, and a new one does not stop the person who is closing it. Once a person reviewed it, the next messages start another one. Someone who writes from thousands of addresses still leaves as many requests at the end of the queue. One button closes them all, except those that got a message since the queue was opened.
 
 The answers have limits of their own, since a mail service closes a mailbox that sends too much: [500 emails a day at Gmail](https://support.google.com/mail/answer/22839). Strangers get 250 of them at most, and one verified stranger 20, so a flood does not deprive the people the company knows of their answers, nor one stranger all the others. A question whose answer is not sent, or is replaced by the fixed notice, is filed for the team: otherwise nobody would read it. When the service still refuses for the day (`550 5.4.5`), the answer is sent again later.
 

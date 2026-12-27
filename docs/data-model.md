@@ -18,6 +18,7 @@ erDiagram
     messages ||--o{ attachments : carries
     requests ||--o{ events : "history of"
     requests |o--o{ requests : "duplicate of"
+    requests ||--o| request_embeddings : "compared by"
     projects ||--o{ knowledge_articles : "documented by"
     contacts ||--o| staff_accounts : "signs in with"
     staff_accounts ||--o{ staff_sessions : opens
@@ -135,24 +136,36 @@ A structured request.
 | `source_channel`                  | Channel of the first message                                                                                 |
 | `confidence`                      | Confidence of the agent in its classification, from 0 to 1                                                   |
 | `needs_review`                    | The request waits for a human validation                                                                     |
-| `duplicate_of_request_id`         | Original request, when this one is a duplicate                                                               |
+| `duplicate_of_request_id`         | Request about the same problem, when there is one. Seen by the team only                                     |
+| `duplicate_confirmed`             | A person confirmed the duplicate: it follows the status of the other request                                 |
 | `search`                          | Computed by the database from the title, summary and description, for text search                            |
 
 The `search` column uses the French configuration of PostgreSQL, so a search for "paiements" also finds "paiement". A word found in the title ranks above a word found in the summary, which ranks above the description.
+
+### `request_embeddings`
+
+The meaning of a request, to find the ones about the same problem ([decision 007](decisions/007-duplicates-and-reliability.md#finding-duplicates)). Only the server reads it.
+
+| Column            | Description                                                                  |
+| ----------------- | ---------------------------------------------------------------------------- |
+| `request_id`      | The request. Its row goes with it, and with the erasure of its sender        |
+| `embedding_model` | Model that computed the vector. Another model computes it again              |
+| `text_hash`       | Hash of the title and summary, so a change of them computes the vector again |
+| `embedding`       | Vector of 1024 numbers (pgvector)                                            |
 
 ### `events`
 
 The history of each request.
 
-| Column             | Description                                                                                                                                            |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `request_id`       | Request concerned                                                                                                                                      |
-| `type`             | `CREATED`, `CLASSIFIED`, `UPDATED`, `STATUS_CHANGED`, `MESSAGE_ADDED`, `CLARIFICATION_REQUESTED`, `REVIEW_REQUESTED`, `REVIEWED` or `MARKED_DUPLICATE` |
-| `actor_type`       | Who acted: `AGENT`, `HUMAN` or `SYSTEM`                                                                                                                |
-| `actor_contact_id` | The person, when a human acted                                                                                                                         |
-| `channel`          | Channel the action came from                                                                                                                           |
-| `message_id`       | Message that caused the event                                                                                                                          |
-| `data`             | Details: changed values, classification, confidence, reason, or why a person must look, with the question passed to them (`REVIEW_REQUESTED`)          |
+| Column             | Description                                                                                                                                                                                   |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `request_id`       | Request concerned                                                                                                                                                                             |
+| `type`             | `CREATED`, `CLASSIFIED`, `UPDATED`, `STATUS_CHANGED`, `MESSAGE_ADDED`, `CLARIFICATION_REQUESTED`, `REVIEW_REQUESTED`, `REVIEWED`, `MARKED_DUPLICATE`, `DUPLICATE_REJECTED` or `MESSAGE_MOVED` |
+| `actor_type`       | Who acted: `AGENT`, `HUMAN` or `SYSTEM`                                                                                                                                                       |
+| `actor_contact_id` | The person, when a human acted                                                                                                                                                                |
+| `channel`          | Channel the action came from                                                                                                                                                                  |
+| `message_id`       | Message that caused the event                                                                                                                                                                 |
+| `data`             | Details: changed values, classification, confidence, reason, or why a person must look, with the question passed to them (`REVIEW_REQUESTED`)                                                 |
 
 Events can only be added. A database trigger rejects any update or deletion, so the history cannot be rewritten. The one exception is `pnpm contact:erase`, run as the owner of the database: it removes the texts of a person from `data` (a title, a question, changed texts), in a transaction that sets `request_agent.erasing`. The roles of the application have no right to update events at all.
 

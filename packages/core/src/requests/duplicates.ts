@@ -6,7 +6,8 @@ import { events, projects, requestEmbeddings, requests } from "../db/schema.ts";
 import type { Embedder } from "../knowledge/embedder.ts";
 import { cutText } from "../messages/inbox.ts";
 import { visibleRequests } from "./access.ts";
-import type { ClassifiedTurn } from "./classified-turn.ts";
+import { type ClassifiedTurn, isFollowUpType } from "./classified-turn.ts";
+import { findConversationRequestId } from "./queries.ts";
 import { formatReference, parseReference } from "./reference.ts";
 import { embedRequests } from "./request-embeddings.ts";
 import { isBeyondLimit } from "./review-reasons.ts";
@@ -125,7 +126,12 @@ export async function assessDuplicate(
   turn: ClassifiedTurn,
   judge: DuplicateJudge,
 ): Promise<ClassifiedTurn> {
-  if (turn.duplicate !== null || !comparedTypes.has(turn.classification.type)) {
+  const { type } = turn.classification;
+  if (turn.duplicate !== null || !comparedTypes.has(type)) {
+    return turn;
+  }
+  // A follow-up written where its request already is needs no search.
+  if (isFollowUpType(type) && (await findConversationRequestId(db, turn)) !== undefined) {
     return turn;
   }
   const candidates = await findOwnCandidates(db, turn);

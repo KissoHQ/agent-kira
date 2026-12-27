@@ -101,7 +101,7 @@ The team works through the review queue in the web interface (`pnpm web`, see [d
 
 ## Duplicates
 
-A message is compared unless it is a `STATUS_REQUEST` or `OTHER`, with open requests only (`NEW`, `IN_PROGRESS`, `WAITING_FOR_INFO`). Why each person keeps their own request is in [decision 007](decisions/007-duplicates-and-reliability.md#what-happens-to-a-duplicate).
+A message is compared, unless it is a `STATUS_REQUEST`, `OTHER` or a follow-up written in the conversation of its request, with open requests only (`NEW`, `IN_PROGRESS`, `WAITING_FOR_INFO`). Why each person keeps their own request is in [decision 007](decisions/007-duplicates-and-reliability.md#what-happens-to-a-duplicate).
 
 **Before the agent, with the requests of the sender.** Someone who writes twice about the same problem gets one request, and a follow-up written in a new conversation joins the request it continues. When the classifier already named that request, this check is skipped:
 

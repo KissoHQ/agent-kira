@@ -8,6 +8,7 @@ import { visibleRequests, worksOnProject } from "./access.ts";
 import {
   type ClassifiedTurn,
   followedReference,
+  isFollowUpType,
   isNotARequest,
   type ReviewReason,
   reviewReasons,
@@ -247,8 +248,9 @@ export function createRequest(
         : await lockVisibleRequest(tx, turn, turn.duplicate.reference);
     // The candidate was open when the model compared it. If a person closed it since, the message
     // is about a problem that came back: it gets a request of its own. A follow-up stays with the
-    // request it names, even closed: a person then looks at it again.
-    const continues = followedReference(turn) !== undefined;
+    // request it names, even closed: a person then looks at it again. When the model is not sure, it
+    // gets its own request, linked to the one it named, for a person to decide.
+    const continues = isFollowUpType(turn.classification.type);
     const duplicateOf =
       candidate !== undefined &&
       (isOpen(candidate.status) || continues) &&
@@ -261,7 +263,7 @@ export function createRequest(
       duplicateOf !== undefined &&
       turn.duplicate.confidence >= turn.reviewThreshold
     ) {
-      await joinRequest(tx, message, duplicateOf, {
+      await addToRequest(tx, turn, message, duplicateOf, {
         reason: continues ? "FOLLOW_UP" : "DUPLICATE",
         confidence: turn.duplicate.confidence,
       });
@@ -478,6 +480,45 @@ async function stopWaiting(
   return to;
 }
 
+// Files the message in an existing request, whatever tool the agent chose for it. When it comes from the
+// person who made the request, it answers what the request waited for.
+async function addToRequest(
+  tx: Transaction,
+  turn: Turn,
+  message: TurnMessage,
+  request: RequestRow,
+  data: Record<string, unknown> = {},
+): Promise<void> {
+  if (!isRequester(turn, request)) {
+    await joinRequest(tx, message, request, data);
+    return;
+  }
+  const status =
+    request.status === "WAITING_FOR_INFO"
+      ? await stopWaiting(tx, request.id, message)
+      : request.status;
+  // When they name the project of a request filed without one, such as in the answer to a question, the
+  // request gets it, by the same rules that identify a new request's.
+  const named = turn.project.status === "identified" ? turn.project.projectId : undefined;
+  if (
+    request.projectId === null &&
+    named !== undefined &&
+    assignableProjectIds(turn).includes(named)
+  ) {
+    await tx.update(requests).set({ projectId: named }).where(eq(requests.id, request.id));
+    const { projectKey } = await loadView(tx, request.id);
+    await tx.insert(events).values({
+      requestId: request.id,
+      type: "UPDATED",
+      actorType: "SYSTEM",
+      channel: message.channel,
+      messageId: message.id,
+      data: { changes: { projectKey: { from: null, to: projectKey } } },
+    });
+  }
+  await joinRequest(tx, message, { ...request, status }, data);
+}
+
 // Records that the agent asks the sender for details: on the request of the message, or on a new
 // request filed for it. The request waits for the answer, and for a person if no answer comes. One
 // that is over stays so: a person decides whether it starts again, not a question of the model.
@@ -568,7 +609,7 @@ async function requestForQuestion(
     const project = turn.project.status === "identified" ? turn.project.projectId : null;
     return insertRequest(tx, turn, message, project, "NEW", { reasons: ["QUESTION_FOR_TEAM"] });
   }
-  await joinRequest(tx, message, existing);
+  await addToRequest(tx, turn, message, existing);
   return existing.id;
 }
 
@@ -689,7 +730,7 @@ export function addMessageToRequest(
 ): Promise<Result<RequestView, "NOT_FOUND" | "MESSAGE_ALREADY_LINKED">> {
   return db.transaction(async (tx) => {
     const message = await lockTurnMessage(tx, turn);
-    let request = await lockVisibleRequest(tx, turn, input.reference);
+    const request = await lockVisibleRequest(tx, turn, input.reference);
     if (request === undefined) {
       return fail("NOT_FOUND");
     }
@@ -700,32 +741,7 @@ export function addMessageToRequest(
       return fail("MESSAGE_ALREADY_LINKED");
     }
 
-    // The answer of the requester to a clarification puts the request back in the queue.
-    const isFromRequester = isRequester(turn, request);
-    if (request.status === "WAITING_FOR_INFO" && isFromRequester) {
-      request = { ...request, status: await stopWaiting(tx, request.id, message) };
-    }
-    // When the requester names the project of a request filed without one, such as in the answer
-    // to a clarification, the request gets it, by the same rules that identify a new request's.
-    const named = turn.project.status === "identified" ? turn.project.projectId : undefined;
-    if (
-      isFromRequester &&
-      request.projectId === null &&
-      named !== undefined &&
-      assignableProjectIds(turn).includes(named)
-    ) {
-      await tx.update(requests).set({ projectId: named }).where(eq(requests.id, request.id));
-      const projectKey = (await loadView(tx, request.id)).projectKey;
-      await tx.insert(events).values({
-        requestId: request.id,
-        type: "UPDATED",
-        actorType: "SYSTEM",
-        channel: message.channel,
-        messageId: message.id,
-        data: { changes: { projectKey: { from: null, to: projectKey } } },
-      });
-    }
-    await joinRequest(tx, message, request);
+    await addToRequest(tx, turn, message, request);
     return succeed(await loadView(tx, request.id));
   });
 }

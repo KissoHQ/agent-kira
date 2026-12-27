@@ -18,6 +18,7 @@ import type { ClassifiedTurn } from "./classified-turn.ts";
 import { createRequest, fileMessageBeyondLimit } from "./commands.ts";
 import { assessDuplicate, findOwnCandidates, linkSimilarRequest } from "./duplicates.ts";
 import { markDuplicate } from "./review.ts";
+import { reviewReasonsOf } from "./review-reasons.ts";
 import { prepareTurn, type Trust } from "./turn.ts";
 
 const getDatabase = useTestDatabase();
@@ -149,7 +150,7 @@ describe("assessDuplicate", () => {
     expect(assessed.duplicate).toEqual({ reference: cart, confidence: 0.9 });
   });
 
-  it("does not ask the model when the classifier named the request, for a question about the status, or without candidates", async () => {
+  it("does not ask the model when the classifier named the request, for a question about the status, without candidates, or in the conversation of the request", async () => {
     await file(alice, "Panier vidé", "Le panier se vide.");
     const text = "Sur le SHOP, toujours vide.";
     const named = {
@@ -158,11 +159,18 @@ describe("assessDuplicate", () => {
     };
     const status = await turnFor(alice, "Où en est le SHOP ?", { type: "STATUS_REQUEST" });
     const elsewhere = await turnFor(bruno, "Le portail plante.");
+    const inItsThread = await turnFor(alice, text, { type: "FOLLOW_UP" });
+    const [filed] = await getDatabase().select().from(messages).orderBy(messages.receivedAt);
+    await getDatabase()
+      .update(messages)
+      .set({ conversationId: filed?.conversationId ?? "" })
+      .where(eq(messages.id, inItsThread.messageId));
     const { judge, calls } = judgeNaming("REQ-0001", 0.9);
 
     expect(await assessDuplicate(getAppDatabase(), named, judge)).toEqual(named);
     expect(await assessDuplicate(getAppDatabase(), status, judge)).toEqual(status);
     expect(await assessDuplicate(getAppDatabase(), elsewhere, judge)).toEqual(elsewhere);
+    expect(await assessDuplicate(getAppDatabase(), inItsThread, judge)).toEqual(inItsThread);
     expect(calls).toHaveLength(0);
   });
 });
@@ -503,6 +511,26 @@ describe("createRequest with a possible duplicate", () => {
       { type: "MESSAGE_ADDED", data: { reason: "FOLLOW_UP", confidence: 0.9 } },
       { type: "REVIEW_REQUESTED", data: { reason: "REPLY_AFTER_CLOSING" } },
     ]);
+  });
+
+  it("links a follow-up to the closed request it may continue, for a person to decide", async () => {
+    const cart = await file(alice, "Panier vidé", "Le panier se vide.");
+    await getDatabase().update(requests).set({ status: "CLOSED" });
+    const turn = await turnFor(alice, "Sur le SHOP, ça recommence.", { type: "FOLLOW_UP" });
+
+    const result = await createRequest(
+      getAppDatabase(),
+      { ...turn, duplicate: { reference: cart, confidence: 0.6 } },
+      {},
+    );
+
+    expect(result).toMatchObject({
+      ok: true,
+      value: { created: true, request: { needsReview: true, status: "NEW" } },
+    });
+    const [closed, second] = await getDatabase().select().from(requests).orderBy(requests.number);
+    expect(second?.duplicateOfRequestId).toBe(closed?.id);
+    expect(await reviewReasonsOf(getDatabase(), second?.id ?? "")).toEqual(["POSSIBLE_DUPLICATE"]);
   });
 
   it("files a new request linked to the candidate, for review, when the model is not confident", async () => {

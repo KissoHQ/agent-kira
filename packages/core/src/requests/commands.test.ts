@@ -17,8 +17,10 @@ import {
   requestClarification,
   updateRequest,
 } from "./commands.ts";
+import type { ClassifiedTurn } from "./classified-turn.ts";
 import type { CreateRequestInput } from "./inputs.ts";
 import { changeRequestStatus } from "./console.ts";
+import { findRequest } from "./queries.ts";
 import { listReviewQueue, markDuplicate, rejectDuplicate, reviewRequest } from "./review.ts";
 import { prepareTurn, type Trust } from "./turn.ts";
 
@@ -547,6 +549,32 @@ describe("requestClarification", () => {
       "SYSTEM",
       { changes: { projectKey: { from: null, to: "SHOP" } } },
     ]);
+  });
+
+  it("puts it back in the queue with its project, whatever tool the agent chose for the answer", async () => {
+    const answers = [
+      (turn: ClassifiedTurn) => createRequest(getAppDatabase(), turn, {}),
+      (turn: ClassifiedTurn) => forwardToTeam(getAppDatabase(), turn, { question: "Quand ?" }),
+    ];
+    for (const answerWith of answers) {
+      // oxlint-disable-next-line no-await-in-loop -- one request after the other
+      const asked = await requestClarification(getAppDatabase(), await turnFor(alice));
+      const reference = asked.ok ? asked.value.reference : "";
+      // oxlint-disable-next-line no-await-in-loop
+      const turn = await turnFor(alice, {
+        text: "C'est le projet SHOP. Quand sera-ce prêt ?",
+        classification: { type: "FOLLOW_UP" },
+      });
+
+      // oxlint-disable-next-line no-await-in-loop
+      await answerWith({ ...turn, duplicate: { reference, confidence: 0.9 } });
+
+      // oxlint-disable-next-line no-await-in-loop
+      expect(await findRequest(getAppDatabase(), turn, { reference })).toMatchObject({
+        ok: true,
+        value: { request: { reference, status: "NEW", projectKey: "SHOP" }, messageCount: 2 },
+      });
+    }
   });
 
   it("leaves the project empty when the answer does not name one", async () => {

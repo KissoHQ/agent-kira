@@ -96,6 +96,9 @@ export const openSocket = (appToken: string, clientOptions: ClientOptions) =>
 // As many as Slack recommends to ask for at once.
 const pageSize = 200;
 
+// Beyond the time of now, as the clocks of Slack and of this server can differ.
+const oneDayMs = 24 * 60 * 60 * 1000;
+
 // Slack writes a time in seconds, with microseconds after the dot.
 const slackTime = (date: Date) => (date.getTime() / 1000).toFixed(6);
 
@@ -153,17 +156,22 @@ export function slackHistory(client: WebClient): SlackHistory {
         throw error;
       }
     },
-    messages: (channel, since) =>
-      everyPage(
+    messages: (channel, since) => {
+      const latest = slackTime(new Date(Date.now() + oneDayMs));
+      return everyPage(
         (page) =>
           client.conversations.history({
             channel,
             oldest: slackTime(since),
+            // Without an end, Slack gives the pages from the oldest to the newest, whatever it
+            // documents (tried on 2026-12-27).
+            latest,
             limit: pageSize,
             ...page,
           }),
         (answer) => answer.messages,
-      ),
+      );
+    },
     replies: (channel, threadTs, since) =>
       everyPage(
         (page) =>

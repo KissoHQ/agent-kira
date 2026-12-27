@@ -127,9 +127,12 @@ describe("slackHistory", () => {
     expect(await allOf(history.messages("C1", since))).toEqual([{ ts: "2" }, { ts: "1" }]);
     expect(await allOf(history.replies("C1", "1793000000.000100", since))).toEqual([{ ts: "3" }]);
 
+    // With an end, so Slack gives the newest first.
+    const latest = new URLSearchParams(calls[0]?.split("?")[1]).get("latest");
+    expect(Number(latest) * 1000).toBeGreaterThan(Date.now());
     expect(calls).toEqual([
-      "/api/conversations.history?channel=C1&oldest=1797760800.250000&limit=200",
-      "/api/conversations.history?channel=C1&oldest=1797760800.250000&limit=200&cursor=next%3D",
+      `/api/conversations.history?channel=C1&oldest=1797760800.250000&latest=${latest}&limit=200`,
+      `/api/conversations.history?channel=C1&oldest=1797760800.250000&latest=${latest}&limit=200&cursor=next%3D`,
       "/api/conversations.replies?channel=C1&ts=1793000000.000100&oldest=1797760800.250000&limit=200",
     ]);
   });

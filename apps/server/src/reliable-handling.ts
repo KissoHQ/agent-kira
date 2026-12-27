@@ -41,6 +41,9 @@ export interface HandlingOptions {
   // where to find it, and its sender, who is not known, gets no answer. Someone who wrote too many of
   // them gets the reference.
   withoutAgent?: "UNREADABLE" | "TOO_MANY_MESSAGES" | undefined;
+  // What the sender will read of the answer, decided once: the answer itself, a fixed notice in its
+  // place, or nothing. The answer by default.
+  answerAs?: () => "ANSWER" | "NOTICE" | "NOTHING";
   retryDelaysMs?: number[] | undefined;
 }
 
@@ -53,10 +56,16 @@ export interface HandlingOptions {
 export function createHandling(
   db: Database,
   input: TurnInput,
-  { handle, withoutAgent, retryDelaysMs = defaultRetryDelaysMs }: HandlingOptions,
+  {
+    handle,
+    withoutAgent,
+    answerAs = () => "ANSWER",
+    retryDelaysMs = defaultRetryDelaysMs,
+  }: HandlingOptions,
 ): () => Promise<HandlingOutcome> {
   const isLasting = createFailureCheck(db);
   let ended: { reply: string | null; failure?: unknown } | undefined;
+  let readAs: ReturnType<typeof answerAs> | undefined;
   // More attempts than allowed: the last ones never ended, since the process stopped with them.
   let failure: unknown = new Error("The process stopped each time it handled this message");
 
@@ -109,6 +118,17 @@ export function createHandling(
         return outcome;
       }
       ended = outcome;
+    }
+    if (ended.reply !== null) {
+      readAs ??= answerAs();
+      // The answer of the agent will not be read: a question it answered without filing a request
+      // goes to the team, so it is not lost.
+      if (readAs !== "ANSWER") {
+        await file((turn) => fileUnhandledMessage(db, turn));
+      }
+      if (readAs === "NOTHING") {
+        ended = { ...ended, reply: null };
+      }
     }
     // A message closed meanwhile, such as by an erasure, gets no answer.
     const isMarked = await markHandled(db, input.messageId, ended.reply);

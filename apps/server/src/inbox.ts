@@ -79,6 +79,12 @@ export interface InboxOptions<Message> extends RetryDelays {
   networkAddress?: (messageId: string) => string | undefined;
   // Slack channel or email address the message was sent to, to recognize a dedicated channel.
   channelAddress: (message: Message) => string | null;
+  // What the sender will read of an answer (see HandlingOptions).
+  answerAs?: (
+    message: Message,
+    messageId: string,
+    identity: Identity,
+  ) => "ANSWER" | "NOTICE" | "NOTHING";
   // How to send the answer kept with a handled message. Undefined when it must not be sent.
   answer: (answer: {
     message: Message;
@@ -230,6 +236,7 @@ export function createInbox<Message>(options: InboxOptions<Message>) {
         {
           handle: (input) => options.handle(input, identity),
           withoutAgent: whyWithoutAgent(message),
+          answerAs: () => options.answerAs?.(message, messageId, identity) ?? "ANSWER",
           retryDelaysMs,
         },
       );

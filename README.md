@@ -400,7 +400,7 @@ The From address of an unverified email can be forged, to make the agent write t
 | Unverified                                          | A fixed notice, "Nous avons bien reçu votre message…", with the reference, at most one a day |
 | DMARC failed for its domain at the receiving server | Nothing: the request is filed for a review                                                   |
 
-In a day, strangers get at most 100 notices, 20 of them for the addresses of one domain, and 150 answers for the verified ones: half of the 500 emails that a Gmail mailbox can send. The answers to the people the company knows are counted apart.
+In a day, strangers get at most 100 notices, 20 of them for the addresses of one domain, and 150 answers for the verified ones: half of the 500 emails that a Gmail mailbox can send. The answers to the people the company knows are counted apart. A question whose answer is not sent, or replaced by the notice, is filed for the team.
 
 `EMAIL_SECURE=false` is refused for a mail server on another machine: real servers are reached on their TLS ports, such as 993 for IMAP and 465 for SMTP.
 

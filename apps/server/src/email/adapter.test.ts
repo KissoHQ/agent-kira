@@ -276,8 +276,10 @@ describe("startEmailAdapter", () => {
     await mail.receive({ messageId: "<unverified@acme.example>" });
 
     expect(mail.handled[0]?.trust).toBe("UNVERIFIED");
-    // The message was filed under no request: the reference the model wrote is not given.
-    expect(mail.sent.map((email) => email.text)).toEqual([acknowledgementOf(undefined)]);
+    // The team gets the question, whose answer is not sent: its reference is given, never the one the
+    // model wrote.
+    expect(mail.sent.map((email) => email.text)).toEqual([acknowledgementOf("REQ-0001")]);
+    expect((await requestsOfTeam()).total).toBe(1);
     expect(mail.sent[0]?.text).not.toContain("evil.example");
     expect(mail.sent[0]?.text).not.toContain("REQ-0004");
   });
@@ -315,6 +317,8 @@ describe("startEmailAdapter", () => {
 
     expect(mail.handled).toHaveLength(1);
     expect(mail.sent).toEqual([]);
+    // The question is not lost: the team finds it.
+    expect((await requestsOfTeam()).total).toBe(1);
   });
 
   it("answers a verified sender with the text of the agent", async () => {
@@ -511,7 +515,7 @@ describe("startEmailAdapter", () => {
     }
 
     expect(mail.handled.map((input) => input.trust)).toEqual(["UNVERIFIED"]);
-    expect(mail.sent.map((email) => email.text)).toEqual([acknowledgementOf(undefined)]);
+    expect(mail.sent.map((email) => email.text)).toEqual([acknowledgementOf("REQ-0001")]);
   });
 
   it("keeps the check of a sender after a restart, even when the company changed its keys", async () => {

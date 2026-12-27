@@ -197,27 +197,24 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
     });
   }
 
-  // The text to send within the rules for the sender, decided once: nothing to an address whose
-  // domain failed DMARC, the fixed notice to a sender who is not verified, and a bounded number of
-  // emails to one address. Undefined when nothing is sent.
-  function answerText(
+  // What the sender reads, within the rules for them: nothing at an address whose domain failed DMARC,
+  // the fixed notice for a sender who is not verified, and a bounded number of emails to one address.
+  function answerAs(
     email: StoredEmail,
     messageId: string,
     identity: Identity,
-    reply: string,
-    reference: string | undefined,
-  ): string | undefined {
+  ): "ANSWER" | "NOTICE" | "NOTHING" {
     if (identity.isForged === true) {
       logger.info(`No answer to message ${messageId}: DMARC failed for the domain of its sender`);
-      return undefined;
+      return "NOTHING";
     }
     if (!replies.take(email.from, identity)) {
       logger.info(
         `No answer to message ${messageId}: its sender, or strangers together, reached the limit of answers`,
       );
-      return undefined;
+      return "NOTHING";
     }
-    return identity.trust === "VERIFIED" ? reply : acknowledgementOf(reference);
+    return identity.trust === "VERIFIED" ? "ANSWER" : "NOTICE";
   }
 
   // Undefined when the sender cannot be checked now: the check is made again later. The log names the
@@ -272,19 +269,23 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
     // An address dedicated to a project, such as one forwarded to the agent's mailbox.
     channelAddress: ({ recipients }) =>
       recipients.find((address) => address !== ownAddress) ?? ownAddress,
+    answerAs,
     answer: async ({ message: email, messageId, identity, reply }) => {
-      const reference =
-        identity.trust === "VERIFIED" ? undefined : await requestReferenceOf(db, messageId);
-      const text = answerText(email, messageId, identity, reply, reference);
-      return text === undefined
-        ? undefined
-        : {
-            send: async () => {
-              const sent = await send(email, text);
-              return () => record(email, sent);
-            },
-            isPermanent: isPermanentSmtpError,
-          };
+      // Found again after a restart, when the check of the sender has changed meanwhile.
+      if (identity.isForged === true) {
+        return undefined;
+      }
+      const text =
+        identity.trust === "VERIFIED"
+          ? reply
+          : acknowledgementOf(await requestReferenceOf(db, messageId));
+      return {
+        send: async () => {
+          const sent = await send(email, text);
+          return () => record(email, sent);
+        },
+        isPermanent: isPermanentSmtpError,
+      };
     },
   });
 

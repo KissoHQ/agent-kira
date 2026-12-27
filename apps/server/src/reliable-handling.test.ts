@@ -158,6 +158,57 @@ describe("createHandling", () => {
   });
 });
 
+const answered = () =>
+  Promise.resolve({ reply: "Vos horaires : 9 h à 18 h.", filedBySystem: false });
+
+describe("createHandling, when the sender will not read the answer", () => {
+  it.each([
+    { answerAs: "NOTICE", reply: "Vos horaires : 9 h à 18 h.", filed: 1 },
+    { answerAs: "NOTHING", reply: null, filed: 1 },
+    { answerAs: "ANSWER", reply: "Vos horaires : 9 h à 18 h.", filed: 0 },
+  ] as const)(
+    "gives the question to the team when the answer is read as $answerAs",
+    async ({ answerAs, reply, filed }) => {
+      const messageId = await received();
+
+      const outcome = await createHandling(getAppDatabase(), input(messageId), {
+        handle: answered,
+        answerAs: () => answerAs,
+      })();
+
+      expect(outcome).toEqual({ kind: "handled", reply });
+      const filedRequests = await getDatabase().select().from(requests);
+      expect(filedRequests.map((request) => request.needsReview)).toEqual(
+        Array.from({ length: filed }, () => true),
+      );
+    },
+  );
+
+  it("decides it once, so an answer is counted once when the database fails", async () => {
+    const messageId = await received();
+    let decided = 0;
+    let failures = 0;
+    // The database fails once, when the question is filed.
+    const failsOnce = () => decided === 1 && (failures += 1) === 1;
+    const handling = createHandling(
+      failingWhen(getAppDatabase(), "transaction", failsOnce),
+      input(messageId),
+      {
+        handle: answered,
+        answerAs: () => {
+          decided += 1;
+          return "NOTHING";
+        },
+      },
+    );
+    await expect(handling()).rejects.toThrow("Connection terminated");
+
+    expect(await handling()).toEqual({ kind: "handled", reply: null });
+    expect(decided).toBe(1);
+    expect(await getDatabase().select().from(requests)).toHaveLength(1);
+  });
+});
+
 describe("createHandling, when something cannot be stored", () => {
   it("does not run the agent again when only the end of its work could not be stored", async () => {
     const messageId = await received();

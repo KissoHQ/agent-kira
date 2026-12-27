@@ -21,7 +21,7 @@ import type {
 import { findConversationRequestId } from "./queries.ts";
 import { parseReference } from "./reference.ts";
 import {
-  changeStatus,
+  changeOwnStatus,
   followedStatus,
   isOpen,
   openStatuses,
@@ -113,8 +113,8 @@ const isRequester = (turn: Turn, request: RequestRow): boolean =>
   turn.actor.kind === "contact" && turn.actor.contactId === request.requesterContactId;
 
 // Files the message in an existing request. The request moves up in the lists sorted by last
-// activity, with the original it repeats, which the team works on. When it was closed, a person
-// must look at it again: the sender came back about something the team thought was over.
+// activity. When it was closed, a person must look at it again: the sender came back about something
+// the team thought was over.
 async function joinRequest(
   tx: Transaction,
   message: TurnMessage,
@@ -127,12 +127,6 @@ async function joinRequest(
     .update(requests)
     .set({ updatedAt: new Date(), ...(cameBack ? { needsReview: true } : {}) })
     .where(eq(requests.id, request.id));
-  if (request.duplicateConfirmed && request.duplicateOfRequestId !== null) {
-    await tx
-      .update(requests)
-      .set({ updatedAt: new Date() })
-      .where(eq(requests.id, request.duplicateOfRequestId));
-  }
   const origin = { requestId: request.id, channel: message.channel, messageId: message.id };
   await tx.insert(events).values({ ...origin, type: "MESSAGE_ADDED", actorType: "AGENT", data });
   if (cameBack) {
@@ -453,7 +447,7 @@ function setStatus(
   to: RequestStatus,
   message: TurnMessage,
 ): Promise<void> {
-  return changeStatus(tx, request, to, {
+  return changeOwnStatus(tx, request, to, {
     actorType: "SYSTEM",
     channel: message.channel,
     messageId: message.id,
@@ -461,12 +455,12 @@ function setStatus(
 }
 
 // The sender of a request that waited for them answered: it waits for the team again, or follows
-// its original again when it is a confirmed duplicate.
+// its original again when it is a confirmed duplicate. Returns its new status.
 async function stopWaiting(
   tx: Transaction,
   requestId: string,
   message: TurnMessage,
-): Promise<void> {
+): Promise<RequestStatus> {
   const original = alias(requests, "original");
   const [followed] = await tx
     .select({ status: original.status })
@@ -475,6 +469,7 @@ async function stopWaiting(
     .where(and(eq(requests.id, requestId), requests.duplicateConfirmed));
   const to = followed === undefined ? "NEW" : followedStatus(followed.status, "NEW");
   await setStatus(tx, { id: requestId, status: "WAITING_FOR_INFO" }, to, message);
+  return to;
 }
 
 // Records that the agent asks the sender for details: on the request of the message, or on a new
@@ -676,7 +671,7 @@ export function addMessageToRequest(
 ): Promise<Result<RequestView, "NOT_FOUND" | "MESSAGE_ALREADY_LINKED">> {
   return db.transaction(async (tx) => {
     const message = await lockTurnMessage(tx, turn);
-    const request = await lockVisibleRequest(tx, turn, input.reference);
+    let request = await lockVisibleRequest(tx, turn, input.reference);
     if (request === undefined) {
       return fail("NOT_FOUND");
     }
@@ -690,7 +685,7 @@ export function addMessageToRequest(
     // The answer of the requester to a clarification puts the request back in the queue.
     const isFromRequester = isRequester(turn, request);
     if (request.status === "WAITING_FOR_INFO" && isFromRequester) {
-      await stopWaiting(tx, request.id, message);
+      request = { ...request, status: await stopWaiting(tx, request.id, message) };
     }
     // When the requester names the project of a request filed without one, such as in the answer
     // to a clarification, the request gets it, by the same rules that identify a new request's.

@@ -66,7 +66,10 @@ export interface ConsoleRequest {
   // Different people who reported the problem: the sender, and those of the confirmed duplicates.
   reporters: number;
   createdAt: string;
+  // The last change of the request itself, and the last one of the problem: a confirmed duplicate has
+  // no line of its own in the list, so what its sender writes moves up the original.
   updatedAt: string;
+  activeAt: string;
 }
 
 export interface RequestRecord extends ConsoleRequest {
@@ -122,6 +125,11 @@ const reporters = sql<number>`(
   where d.id = ${requests.id} or (d.duplicate_of_request_id = ${requests.id} and d.duplicate_confirmed)
 )`;
 
+const activeAt = sql<Date>`greatest(${requests.updatedAt}, (
+  select max(d.updated_at) from requests d
+  where d.duplicate_of_request_id = ${requests.id} and d.duplicate_confirmed
+))`.mapWith(requests.updatedAt);
+
 const consoleColumns = {
   id: requests.id,
   number: requests.number,
@@ -138,6 +146,7 @@ const consoleColumns = {
   reporters,
   createdAt: requests.createdAt,
   updatedAt: requests.updatedAt,
+  activeAt,
 };
 
 function selectConsoleRequests(db: Database, where: SQL | undefined) {
@@ -166,6 +175,7 @@ function toConsoleRequest(row: ConsoleRow): ConsoleRequest {
     reporters: row.reporters,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
+    activeAt: row.activeAt.toISOString(),
   };
 }
 
@@ -260,7 +270,7 @@ export async function listRequests(
   );
   const order =
     search === undefined
-      ? [desc(requests.updatedAt), desc(requests.number)]
+      ? [desc(activeAt), desc(requests.number)]
       : [
           desc(sql`ts_rank(${requests.search}, ${fullText})`),
           desc(

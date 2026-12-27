@@ -20,8 +20,14 @@ export type Author = Pick<
 
 // Locks the requests with these numbers and their duplicates in one statement, in the order of their
 // numbers, so two people who change them at the same time wait for one another instead of blocking
-// each other.
-export function lockRequests(tx: Transaction, numbers: number[]): Promise<RequestRow[]> {
+// each other. They are read again once locked: while this one waited, the other person may have
+// linked a duplicate that the first reading does not show.
+export async function lockRequests(tx: Transaction, numbers: number[]): Promise<RequestRow[]> {
+  await selectForUpdate(tx, numbers);
+  return selectForUpdate(tx, numbers);
+}
+
+function selectForUpdate(tx: Transaction, numbers: number[]): Promise<RequestRow[]> {
   const named = tx
     .select({ id: requests.id })
     .from(requests)
@@ -91,7 +97,19 @@ export function followStatus(
   return applyChanges(tx, following(original.status, followers), author);
 }
 
-// Changes the status of a request and of its confirmed duplicates, each with its history.
+// Changes the status of one request alone, such as when its sender writes: what one person writes
+// changes nothing for the others who reported the same problem.
+export function changeOwnStatus(
+  tx: Transaction,
+  request: StatusOf,
+  to: RequestStatus,
+  author: Author,
+): Promise<void> {
+  return applyChanges(tx, [{ id: request.id, from: request.status, to }], author);
+}
+
+// The team changes the status of a request, and so the one of its confirmed duplicates, each with its
+// history.
 export async function changeStatus(
   tx: Transaction,
   request: StatusOf,

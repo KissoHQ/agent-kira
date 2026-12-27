@@ -63,7 +63,7 @@ function requestRows(view: ViewContext, items: ConsoleRequest[]): Fragment {
               <td>${priorityBadge(item.priority)}</td>
               <td>${channelBadge(item.sourceChannel)}</td>
               <td>${formatConfidence(item.confidence)}</td>
-              <td>${view.formatDate(item.updatedAt)}</td>
+              <td>${view.formatDate(item.activeAt)}</td>
             </tr>`,
         )}
       </tbody>

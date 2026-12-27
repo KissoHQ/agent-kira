@@ -221,6 +221,23 @@ describe("listRequests, with duplicates", () => {
     expect(await references({ query: ofStranger })).toEqual([ofStranger]);
   });
 
+  it("moves a problem up when someone writes in a confirmed duplicate", async () => {
+    const original = await portalRequest("Le portail plante");
+    const repeated = await portalRequest("Le portail plante encore");
+    await markDuplicate(getAppDatabase(), reviewer, { reference: repeated, duplicateOf: original });
+    const other = await portalRequest("Export en erreur");
+    expect(await references()).toEqual([other, original]);
+
+    await getDatabase()
+      .update(requests)
+      .set({ updatedAt: new Date(Date.now() + 1000) })
+      .where(eq(requests.number, 2));
+
+    const { items } = await list();
+    expect(items.map((item) => item.reference)).toEqual([original, other]);
+    expect(items[0]?.activeAt).not.toBe(items[0]?.updatedAt);
+  });
+
   it("shows a duplicate apart when its original does not match the filters", async () => {
     const original = await portalRequest("Le portail plante");
     const fromSlack = await slackRequest("Portail en panne");

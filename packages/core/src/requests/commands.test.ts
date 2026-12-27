@@ -647,6 +647,8 @@ describe("requestClarification under concurrency", () => {
   });
 });
 
+const allRequests = () => getDatabase().select().from(requests).orderBy(requests.number);
+
 const requestIdsOf = async (sender: string) => {
   const rows = await getDatabase()
     .select({ requestId: messages.requestId })
@@ -823,8 +825,6 @@ describe("a message about a request that is over", () => {
   });
 });
 
-const allRequests = () => getDatabase().select().from(requests).orderBy(requests.number);
-
 // The request of Bruno repeats the one of Alice, which the team works on.
 async function confirmedDuplicate() {
   await createRequest(getAppDatabase(), await turnFor(alice, { text: "SHOP" }), {
@@ -838,17 +838,49 @@ async function confirmedDuplicate() {
   await changeRequestStatus(getAppDatabase(), team, started);
 }
 
+const about = (text: string) => turnFor(alice, { text });
+
 describe("a message in a confirmed duplicate", () => {
-  it("moves its original up in the list of the team", async () => {
+  it("changes nothing in its original, whose sender would see it", async () => {
     await confirmedDuplicate();
     const [before] = await allRequests();
 
     await addMessageToRequest(getAppDatabase(), await turnFor(bruno), { reference: "REQ-0002" });
 
     const [original, repeated] = await allRequests();
-    expect(original?.updatedAt.getTime()).toBeGreaterThan(before?.updatedAt.getTime() ?? Infinity);
-    expect(original?.needsReview).toBe(false);
+    expect(original).toEqual(before);
     expect(repeated?.status).toBe("IN_PROGRESS");
+  });
+
+  it("is not changed by a question asked to the sender of its original, nor by the answer", async () => {
+    await confirmedDuplicate();
+    const question = await about("Ça échoue toujours.");
+    await addMessageToRequest(getAppDatabase(), question, { reference: "REQ-0001" });
+    await requestClarification(getAppDatabase(), question, { question: "Quel navigateur ?" });
+    expect((await allRequests()).map((row) => row.status)).toEqual([
+      "WAITING_FOR_INFO",
+      "IN_PROGRESS",
+    ]);
+
+    await addMessageToRequest(getAppDatabase(), await about("Firefox."), { reference: "REQ-0001" });
+
+    expect((await allRequests()).map((row) => row.status)).toEqual(["NEW", "IN_PROGRESS"]);
+  });
+
+  it("asks for a person when the answer comes once its original is over", async () => {
+    await confirmedDuplicate();
+    // The team closed the original while the agent waited for the answer.
+    await getDatabase().update(requests).set({ status: "RESOLVED" }).where(eq(requests.number, 1));
+    await getDatabase()
+      .update(requests)
+      .set({ status: "WAITING_FOR_INFO" })
+      .where(eq(requests.number, 2));
+
+    await addMessageToRequest(getAppDatabase(), await turnFor(bruno), { reference: "REQ-0002" });
+
+    expect((await allRequests())[1]).toMatchObject({ status: "RESOLVED", needsReview: true });
+    const [item] = (await listReviewQueue(getAppDatabase())).items;
+    expect(item?.reasons).toEqual(["REPLY_AFTER_CLOSING"]);
   });
 
   it("follows the original again once its own sender answered a question", async () => {

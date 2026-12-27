@@ -14,7 +14,7 @@ import {
   staffSessions,
 } from "../db/schema.ts";
 import { seedDatabase } from "../db/seed.ts";
-import { storeOutboundMessage, unreadableSender } from "../messages/inbox.ts";
+import { storeInboundMessage, storeOutboundMessage, unreadableSender } from "../messages/inbox.ts";
 import { createRequest, requestClarification } from "../requests/commands.ts";
 import { embedRequests } from "../requests/request-embeddings.ts";
 import { prepareTurn } from "../requests/turn.ts";
@@ -28,6 +28,19 @@ const getPurgeDatabase = usePurgeTestDatabase();
 beforeEach(async () => {
   await seedDatabase(getDatabase());
 });
+
+// A message with a file, as Slack delivers it.
+const deliverOnSlack = (id: number) =>
+  storeInboundMessage(getAppDatabase(), {
+    channel: "SLACK",
+    conversationExternalId: "C1:1",
+    externalId: `C1:${id}`,
+    sender: "UBRUNO",
+    bodyText: "Bonjour",
+    raw: {},
+    attachments: [{ filename: "a.png", contentType: "image/png", sizeBytes: 1 }],
+    sentAt: new Date(),
+  });
 
 // A request of the person, with a file, a question asked to them and the answer of the agent.
 async function requestOf(sender: string, text: string, thread: string) {
@@ -261,6 +274,22 @@ describe("erasePerson", () => {
       text: "Je confirme ce que dit Bruno.",
     });
     expect(rows.find((row) => row.id === own)?.text).toBe(erasedText);
+  });
+
+  it("lets a message come while its sender is erased", async () => {
+    await deliverOnSlack(1);
+    const person = personInput.parse({ slackUserId: "UBRUNO" });
+
+    // The same message delivered again, and new ones, during the erasures.
+    const outcomes = await Promise.allSettled(
+      Array.from({ length: 12 }, (_, turn) =>
+        turn % 3 === 0
+          ? erasePerson(getDatabase(), person, true)
+          : deliverOnSlack(turn % 3 === 1 ? 1 : turn),
+      ),
+    );
+
+    expect(outcomes.filter(({ status }) => status === "rejected")).toEqual([]);
   });
 
   it("refuses to erase the contact of an account of the team", async () => {

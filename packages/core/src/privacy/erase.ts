@@ -107,6 +107,27 @@ export async function erasePerson(
       .filter(({ bodyText }) => addressesIn(bodyText).includes(identity))
       .map(({ id }) => id);
 
+    const byPerson = and(
+      eq(messages.direction, "INBOUND"),
+      or(
+        eq(messages.sender, identity),
+        contact && eq(messages.authorContactId, contact.id),
+        inArray(messages.id, unreadableIds),
+      ),
+    );
+    // Before the messages, as when one is stored: locked the other way round, the two could wait for
+    // each other, and one would be given up.
+    await tx
+      .select({ id: conversations.id })
+      .from(conversations)
+      .where(
+        inArray(
+          conversations.id,
+          tx.select({ id: messages.conversationId }).from(messages).where(byPerson),
+        ),
+      )
+      .orderBy(conversations.id)
+      .for("update");
     // Locked, so an agent handling one of them waits for the erasure, then finds it closed.
     const written = await tx
       .select({
@@ -115,16 +136,7 @@ export async function erasePerson(
         conversationId: messages.conversationId,
       })
       .from(messages)
-      .where(
-        and(
-          eq(messages.direction, "INBOUND"),
-          or(
-            eq(messages.sender, identity),
-            contact && eq(messages.authorContactId, contact.id),
-            inArray(messages.id, unreadableIds),
-          ),
-        ),
-      )
+      .where(byPerson)
       .for("update");
     const writtenIds = written.map((row) => row.id);
     const answers =

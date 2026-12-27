@@ -121,20 +121,22 @@ async function storeMessage(
       }
       return { messageId: inserted.id, isNew: true };
     }
-    // Locked, so the same message delivered twice at once gets its files once.
-    const [existing] = await tx
+    // Slack sends a mention twice, and does not document that both name its files. It proves who sends
+    // both; on another channel, the second could be of someone else.
+    const canAddFiles = files.length > 0 && message.channel === "SLACK";
+    const found = tx
       .select({ id: messages.id, sender: messages.sender })
       .from(messages)
       .where(
         and(eq(messages.channel, message.channel), eq(messages.externalId, message.externalId)),
-      )
-      .for("update");
+      );
+    // Locked, so an erasure at the same time leaves no file behind.
+    const [existing] = await (canAddFiles ? found.for("update") : found);
     if (existing === undefined) {
       throw new Error("The message was neither inserted nor found");
     }
-    // A channel can tell the files with the second delivery only: Slack sends a mention twice, and does
-    // not document that both name them. An erased message, which lost its sender, gets none back.
-    if (files.length > 0 && existing.sender === message.sender) {
+    // An erased message, which lost its sender, gets none back.
+    if (canAddFiles && existing.sender === message.sender) {
       const [known] = await tx
         .select({ id: attachments.id })
         .from(attachments)

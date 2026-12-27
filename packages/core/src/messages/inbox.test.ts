@@ -157,6 +157,30 @@ describe("attachments", () => {
   });
 });
 
+describe("a second delivery with files", () => {
+  const named = [{ filename: "capture.png", contentType: "image/png", sizeBytes: 2048 }];
+
+  it("adds them once when two come at the same time", async () => {
+    await storeInboundMessage(getAppDatabase(), slackMessage);
+    const delivery = { ...slackMessage, attachments: named };
+
+    await Promise.all(
+      Array.from({ length: 4 }, () => storeInboundMessage(getAppDatabase(), delivery)),
+    );
+
+    expect(await getDatabase().select().from(attachments)).toHaveLength(1);
+  });
+
+  it("adds none on another channel, where it could be of someone else", async () => {
+    const email = { ...slackMessage, channel: "EMAIL" as const };
+    await storeInboundMessage(getAppDatabase(), email);
+
+    await storeInboundMessage(getAppDatabase(), { ...email, attachments: named });
+
+    expect(await getDatabase().select().from(attachments)).toEqual([]);
+  });
+});
+
 describe("conversationOfMessage", () => {
   it("finds the conversation of a message by its ID", async () => {
     await storeInboundMessage(getAppDatabase(), slackMessage);

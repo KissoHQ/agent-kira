@@ -11,6 +11,7 @@ import {
   maxHandlingAttempts,
   prepareTurn,
   textlessTurn,
+  requestReferenceOf,
   type TurnInput,
   unclassifiedTurn,
 } from "@request-agent/core";
@@ -35,9 +36,10 @@ export type HandlingOutcome =
 export interface HandlingOptions {
   // Runs the agent on a stored message.
   handle: (input: TurnInput) => Promise<HandledMessage>;
-  // The message could not be read: its text only says where to find it, so the agent has nothing to do
-  // with it, and its sender, who is not known, gets no answer.
-  isUnreadable?: boolean;
+  // Why the message goes to a person without the agent. The text of one that could not be read only says
+  // where to find it, and its sender, who is not known, gets no answer. Someone who wrote too many of
+  // them gets the reference.
+  withoutAgent?: "UNREADABLE" | "TOO_MANY_MESSAGES" | undefined;
   retryDelaysMs?: number[] | undefined;
 }
 
@@ -50,7 +52,7 @@ export interface HandlingOptions {
 export function createHandling(
   db: Database,
   input: TurnInput,
-  { handle, isUnreadable = false, retryDelaysMs = defaultRetryDelaysMs }: HandlingOptions,
+  { handle, withoutAgent, retryDelaysMs = defaultRetryDelaysMs }: HandlingOptions,
 ): () => Promise<HandlingOutcome> {
   const isLasting = createFailureCheck(db);
   let ended: { reply: string | null; failure?: unknown } | undefined;
@@ -71,9 +73,13 @@ export function createHandling(
   }
 
   async function attempt(): Promise<HandlingOutcome> {
-    if (isUnreadable) {
-      await file((turn) => fileUnhandledMessage(db, turn, "UNREADABLE"));
-      return { kind: "handled", reply: null };
+    if (withoutAgent !== undefined) {
+      await file((turn) => fileUnhandledMessage(db, turn, withoutAgent));
+      // Read from the database: the message may have been filed before a restart.
+      const reference =
+        withoutAgent === "UNREADABLE" ? undefined : await requestReferenceOf(db, input.messageId);
+      const reply = reference === undefined ? null : filedForReviewReply(reference);
+      return { kind: "handled", reply };
     }
     const attempts = await countAttempt(db, input.messageId);
     if (attempts <= maxHandlingAttempts) {

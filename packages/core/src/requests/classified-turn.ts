@@ -187,6 +187,8 @@ export type ReviewReason =
   | "UNHANDLED"
   // The message could not be read, so a person opens it where it arrived.
   | "UNREADABLE"
+  // Its sender, or strangers together, wrote more than the model is given.
+  | "TOO_MANY_MESSAGES"
   // The agent passed a question or a wish of the sender that it cannot answer to the team.
   | "QUESTION_FOR_TEAM";
 

@@ -185,7 +185,7 @@ describe("createHandling, when something cannot be stored", () => {
     const db = failingWhen(getAppDatabase(), "transaction", () => (refusals += 1) <= maxFailures);
     const handling = createHandling(db, input(messageId), {
       handle: isModelDown,
-      isUnreadable: true,
+      withoutAgent: "UNREADABLE",
     });
 
     await expect(handling()).rejects.toThrow("Connection terminated");

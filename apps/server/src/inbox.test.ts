@@ -1,6 +1,7 @@
 import {
   countAttempt,
   type Database,
+  events,
   listPendingReplies,
   listUnhandledMessages,
   markHandled,
@@ -13,6 +14,7 @@ import { useServerTestDatabase, useTestDatabase } from "@request-agent/core/test
 import { describe, expect, it } from "vitest";
 
 import { failingWhen } from "../test/failing-database.ts";
+import { agentRates } from "./agent-quota.ts";
 import type { HandledMessage } from "./agent/handle-message.ts";
 import { createInbox, type Identity, type InboxOptions } from "./inbox.ts";
 
@@ -80,9 +82,54 @@ function startInbox(options: Partial<InboxOptions<string>> = {}) {
   return { ...inbox, receive, handled, sent, left };
 }
 
+const reasonsOf = async () => {
+  const rows = await getDatabase().select({ data: events.data }).from(events);
+  return rows.map(({ data }) => JSON.stringify(data));
+};
+
 const never = () => new Promise<HandledMessage>(() => {});
 
 describe("createInbox", () => {
+  it("files the messages of a stranger beyond the quota for a person, without the agent", async () => {
+    const inbox = startInbox();
+    const { max } = agentRates.stranger;
+    for (let index = 0; index <= max; index += 1) {
+      // oxlint-disable-next-line no-await-in-loop
+      await inbox.receive(`stranger ${index}`);
+    }
+    await inbox.receive("paul 1");
+    await inbox.idle();
+
+    expect(inbox.handled).toHaveLength(max + 1);
+    expect(inbox.handled).toContain("paul 1");
+    const [request] = await getDatabase().select().from(requests);
+    expect(inbox.sent.find((text) => text.startsWith(`stranger ${max}:`))).toContain("REQ-");
+    expect(request).toMatchObject({ needsReview: true });
+    expect((await reasonsOf()).join(" ")).toContain("TOO_MANY_MESSAGES");
+    expect(await listUnhandledMessages(getAppDatabase(), "SLACK")).toEqual([]);
+  });
+
+  it("counts a message once, whatever the number of attempts", async () => {
+    const failures = new Map<string, number>();
+    const inbox = startInbox({
+      handle: ({ messageId }) => {
+        const failed = failures.get(messageId) ?? 0;
+        failures.set(messageId, failed + 1);
+        return failed === 0
+          ? Promise.reject(new Error("The model is busy"))
+          : Promise.resolve({ reply: "ok", filedBySystem: false });
+      },
+    });
+    for (let index = 0; index < agentRates.stranger.max; index += 1) {
+      // oxlint-disable-next-line no-await-in-loop
+      await inbox.receive(`stranger ${index}`);
+    }
+    await inbox.idle();
+
+    expect(inbox.sent.every((text) => text.endsWith(": ok"))).toBe(true);
+    expect(inbox.sent).toHaveLength(agentRates.stranger.max);
+  });
+
   it("never makes a known person wait for the messages of strangers, and drops none", async () => {
     const work = Promise.withResolvers<undefined>();
     let isFirst = true;

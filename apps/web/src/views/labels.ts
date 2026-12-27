@@ -64,6 +64,7 @@ const reviewReasonLabels: Record<string, string> = {
   UNVERIFIED_SENDER: "Expéditeur non vérifié",
   POSSIBLE_DUPLICATE: "Doublon possible",
   UNHANDLED: "Message non traité par l'agent",
+  TOO_MANY_MESSAGES: "Trop de messages reçus : celui-ci n'est pas passé par l'agent",
   UNREADABLE: "Message illisible, à ouvrir là où il est arrivé",
   QUESTION_FOR_TEAM: "Question transmise à l'équipe",
 };

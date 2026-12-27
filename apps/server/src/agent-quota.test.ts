@@ -1,0 +1,58 @@
+import { describe, expect, it } from "vitest";
+
+import { agentRates, createAgentQuota } from "./agent-quota.ts";
+import type { Identity } from "./inbox.ts";
+
+const known: Identity = { trust: "VERIFIED", isKnown: true };
+const verified: Identity = { trust: "VERIFIED", isKnown: false };
+const unverified: Identity = { trust: "UNVERIFIED", isKnown: false };
+
+// How many of these messages go to the model.
+function taken(
+  quota: ReturnType<typeof createAgentQuota>,
+  count: number,
+  senderOf: (index: number) => string,
+  identity: Identity,
+): number {
+  return Array.from({ length: count }, (_, index) => quota.take(senderOf(index), identity)).filter(
+    Boolean,
+  ).length;
+}
+
+describe("createAgentQuota", () => {
+  it("counts together the addresses of one mailbox", () => {
+    const quota = createAgentQuota();
+    const { max } = agentRates.stranger;
+
+    expect(taken(quota, max + 5, (index) => `eve+${index}@evil.example`, unverified)).toBe(max);
+    expect(quota.take("paul@evil.example", unverified)).toBe(true);
+  });
+
+  it("bounds the messages of one domain, then those of all the strangers", () => {
+    const quota = createAgentQuota();
+    const { max } = agentRates.strangerDomain;
+
+    expect(taken(quota, max + 5, (index) => `eve${index}@evil.example`, unverified)).toBe(max);
+    const left = agentRates.strangers.max - max;
+    expect(taken(quota, 1000, (index) => `eve@evil${index}.example`, unverified)).toBe(left);
+  });
+
+  it("never lets strangers use up the share of the real senders", () => {
+    const quota = createAgentQuota();
+    taken(quota, 2000, (index) => `alice@acme${index % 50}.example`, unverified);
+
+    expect(quota.take("alice@acme1.example", unverified)).toBe(false);
+    expect(quota.take("alice@acme1.example", verified)).toBe(true);
+    expect(quota.take("alice@acme1.example", known)).toBe(true);
+  });
+
+  it("stops two programs that answer each other, for an hour", () => {
+    let time = 0;
+    const quota = createAgentQuota(() => time);
+    const { max, windowMs } = agentRates.known;
+
+    expect(taken(quota, max + 5, () => "alice@acme.example", known)).toBe(max);
+    time = windowMs;
+    expect(quota.take("alice@acme.example", known)).toBe(true);
+  });
+});

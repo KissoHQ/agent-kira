@@ -63,6 +63,19 @@ In a lane, one message is handled at a time, and each sender has their turn, so 
 
 A model on this machine (Ollama) answers one call at a time. So all the channels together give it at most one message of a known person and one of a stranger at once: with one of each for every channel, calls would wait for five others and exceed the time limits, which were measured on one message. A remote model has no such limit.
 
+### Messages given to the model
+
+Each message costs several calls to the model. With a paid model, a stranger who writes thousands of emails spends the money of the company; with a local one, they keep the machine busy for days.
+
+| Option                                                                                                           | Assessment                                                    |
+| ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| No limit                                                                                                         | Anyone who knows the address decides what the model costs     |
+| Refuse the messages beyond a limit                                                                               | A real request sent on the day of a flood is lost             |
+| A limit for each sender only                                                                                     | A stranger writes from as many addresses as they want         |
+| **A limit for each sender, each domain and all the strangers; beyond, a request for the team without the model** | **Chosen.** Nothing is lost, and the cost of a day is bounded |
+
+On each channel, a day allows 20 messages of one stranger, 100 of one domain and 500 of all of them. The verified senders and the others are counted apart, so writing under the name of a client does not use up the share of this client. The people the company knows are never counted with strangers: their limit, 100 messages an hour each, only stops two programs that answer each other. A message is counted once, whatever the number of attempts, and `+` parts, or dots at Gmail, do not make another sender. The counts are in memory: a restart clears them, which gives a day of messages again at most.
+
 ## Consequences
 
 - A new request costs one more call to the model when its project has open requests: about 35 s on a CPU.

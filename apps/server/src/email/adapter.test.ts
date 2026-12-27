@@ -30,6 +30,7 @@ import { rawEmail } from "../../test/emails.ts";
 import { failingWhen } from "../../test/failing-database.ts";
 import type { HandledMessage } from "../agent/handle-message.ts";
 import { maxFailures } from "../lasting-failure.ts";
+import { agentRates } from "../agent-quota.ts";
 import {
   acknowledgementOf,
   type OutgoingEmail,
@@ -551,7 +552,8 @@ describe("startEmailAdapter", () => {
       await mail.receive({ messageId: `<loop-${index}@acme.example>` });
     }
 
-    expect(mail.handled).toHaveLength(replyRates.verified.max + 1);
+    // The company does not know Alice: beyond her share, her emails go to the team with an answer.
+    expect(mail.handled).toHaveLength(agentRates.stranger.max);
     expect(mail.sent).toHaveLength(replyRates.verified.max);
   }, 30_000);
 

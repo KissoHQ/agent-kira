@@ -478,6 +478,7 @@ agent-kira/
 │           ├── inbox.ts            Waiting messages of a channel, taken up again after a restart
 │           ├── agent-turns.ts      Messages given at once to a model on this machine
 │           ├── lasting-failure.ts  Tells when trying again is useless
+│           ├── agent-quota.ts      How many messages of each sender go to the model
 │           ├── fair-queue.ts       Lanes that move at the same time, and turns between senders
 │           ├── reliable-handling.ts  Retries, and filing for a person after the last failure
 │           ├── retry.ts            Waits before reaching again a service that is down
@@ -608,6 +609,7 @@ All dependency versions are declared once in the `catalog` of `pnpm-workspace.ya
 ## Known limitations
 
 - On each channel, the people the company knows and the others are handled apart, one message at a time each, and each sender has their turn. A message left unhandled by a restart is handled again at the next start.
+- On each channel, the agent handles at most 100 messages an hour from one person the company knows. From the others, it handles at most 20 a day from one sender, 100 from one email domain and 500 in total; verified senders and those who are not are counted apart. Beyond, nothing is refused: the message is filed for a person without the model, with the reason `TOO_MANY_MESSAGES`. These counts are kept in memory: a restart clears them ([decision 007](docs/decisions/007-duplicates-and-reliability.md#messages-given-to-the-model)).
 - The agent works at most 2000 seconds (about 33 minutes) on one message, its rewrite included. Beyond, the message is filed for a person, who gets its reference.
 - An answer is kept with its message until the channel takes it. When Slack or the mail server refuses it, it is sent again after 1, 5 and 15 minutes, then every 15 minutes, and again after a restart. It is given up a day after its message was handled, counted from the database so a restart does not start again, or at once when the refusal is final: a Slack channel deleted or archived, the bot removed from it, an address or a message the mail server refuses for good. The log says so, and the request stays in the web interface. A Slack call waits at most 30 seconds.
 - When Slack or the mail server is unreachable at startup, the server tries again after 10 seconds, then waits longer each time, up to every 5 minutes.

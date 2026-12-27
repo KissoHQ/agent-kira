@@ -11,12 +11,14 @@ import {
 } from "@request-agent/core";
 
 import type { HandledMessage } from "./agent/handle-message.ts";
+import { createAgentQuota } from "./agent-quota.ts";
 import { createFairQueue } from "./fair-queue.ts";
 import {
   createHandling,
   createReplyDelivery,
   defaultRetryDelaysMs,
   type Delivery,
+  type HandlingOptions,
   unrecordedRetryDelayMs,
 } from "./reliable-handling.ts";
 import { retryUntilDone } from "./retry.ts";
@@ -108,6 +110,7 @@ export function createInbox<Message>(options: InboxOptions<Message>) {
     options.sendRetryDelaysMs,
     unrecordedDelayMs,
   );
+  const quota = createAgentQuota();
   // The messages between their reception and the end of their handling, so one given twice, such as
   // by a mail server read again, is handled once.
   const held = new Set<string>();
@@ -198,6 +201,12 @@ export function createInbox<Message>(options: InboxOptions<Message>) {
 
   function handle(messageId: string, sender: string, identity: Identity): void {
     let handling: ReturnType<typeof createHandling> | undefined;
+    function whyWithoutAgent(message: Message): HandlingOptions["withoutAgent"] {
+      if (options.isUnreadable?.(message) === true) {
+        return "UNREADABLE";
+      }
+      return quota.take(sender, identity) ? undefined : "TOO_MANY_MESSAGES";
+    }
     queue.push({ lane: identity.isKnown ? lanes.known : lanes.unknown, sender }, async () => {
       const message = await loadUnhandled(messageId);
       if (message === undefined) {
@@ -205,12 +214,13 @@ export function createInbox<Message>(options: InboxOptions<Message>) {
         sendAnswer(messageId, identity);
         return undefined;
       }
+      // Made once, so a message is counted once in the quota, whatever the number of attempts.
       handling ??= createHandling(
         db,
         { messageId, trust: identity.trust, channelAddress: options.channelAddress(message) },
         {
           handle: (input) => options.handle(input, identity),
-          isUnreadable: options.isUnreadable?.(message) === true,
+          withoutAgent: whyWithoutAgent(message),
           retryDelaysMs,
         },
       );

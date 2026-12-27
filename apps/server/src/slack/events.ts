@@ -1,10 +1,13 @@
 import { z } from "zod";
 
+// The largest number the database holds for a size, about 2 GB. Slack takes files of 1 GB at most.
+const maxSizeBytes = 2_147_483_647;
+
 // A file, described only. Slack gives no name for one it does not share with the application.
 const slackFileSchema = z.object({
   name: z.string().min(1).nullish(),
   mimetype: z.string().nullish(),
-  size: z.number().int().nonnegative().nullish(),
+  size: z.number().int().min(0).max(maxSizeBytes).nullish().catch(null),
 });
 
 // The fields the adapter reads from a Slack event. Others are kept in the raw payload only.
@@ -52,7 +55,7 @@ function readableMark(_mark: string, kind: string, target: string, label?: strin
     return `#${label || target}`;
   }
   if (kind === "!") {
-    return label || `@${target.replace(/\^.*$/, "")}`;
+    return label || `@${target.split("^")[0]}`;
   }
   const address = target.replace(/^(?:mailto|tel):/, "");
   return label === undefined || label === address ? address : `${label} (${address})`;
@@ -95,11 +98,12 @@ export function parseSlackEvent(
     contentType: file.mimetype ?? "application/octet-stream",
     sizeBytes: file.size ?? 0,
   }));
-  const names = files.map(({ filename }) => filename).join(", ");
-  // A screenshot sent alone is a message too: the agent then asks what it is about.
+  // A screenshot sent alone is a message too: the agent then asks what it is about. The name of a file
+  // is not a sentence of its sender: it is quoted, as the words of someone else.
+  const names = files.map(({ filename }) => `> ${filename.replaceAll(/\s+/g, " ")}`);
   const text =
     writtenText(event.text ?? "", context.botUserId) ||
-    (names === "" ? "" : `[Fichier envoyé sans texte : ${names}]`);
+    (names.length === 0 ? "" : ["[Fichier envoyé sans texte]", ...names].join("\n"));
   if (text === "") {
     return undefined;
   }

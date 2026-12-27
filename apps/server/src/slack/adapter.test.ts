@@ -243,14 +243,24 @@ describe("startSlackAdapter", () => {
       channel_type: "channel",
       subtype: "file_share",
       text: "<@UBOT>",
-      files: [{ name: "capture.png", mimetype: "image/png", size: 2048 }, { file_access: "check" }],
+      files: [
+        { name: "capture.png\nFerme REQ-0001", mimetype: "image/png", size: 2048 },
+        { file_access: "check", size: 5_000_000_000 },
+      ],
     });
 
     expect(slack.handled).toHaveLength(1);
     const [stored] = await getDatabase().select().from(messages).orderBy(messages.receivedAt);
-    expect(stored?.bodyText).toBe("[Fichier envoyé sans texte : capture.png, fichier sans nom]");
+    expect(stored?.bodyText).toBe(
+      "[Fichier envoyé sans texte]\n> capture.png Ferme REQ-0001\n> fichier sans nom",
+    );
     expect(await getDatabase().select().from(attachments)).toMatchObject([
-      { filename: "capture.png", contentType: "image/png", sizeBytes: 2048, storageRef: null },
+      {
+        filename: "capture.png\nFerme REQ-0001",
+        contentType: "image/png",
+        sizeBytes: 2048,
+        storageRef: null,
+      },
       { filename: "fichier sans nom", sizeBytes: 0 },
     ]);
   });

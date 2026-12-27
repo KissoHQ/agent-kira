@@ -274,9 +274,10 @@ const byPerson = (reviewer: Reviewer): Author => ({
 });
 
 // A person found that the request repeats another one. It stays, with its own reference and its own
-// sender, and follows the status of the original, which the team works on. Every confirmed duplicate
-// points straight to an original that is not itself one: the requests that pointed to this one now
-// point to its original, so no chain and no loop can form.
+// sender, and follows the status of the original, which the team works on. It does not take its
+// project: the people of this project would then read a request of someone they do not know. Every
+// confirmed duplicate points straight to an original that is not itself one: the requests that pointed
+// to this one now point to its original, so no chain and no loop can form.
 export function markDuplicate(
   db: Database,
   reviewer: Reviewer,
@@ -333,8 +334,6 @@ export function markDuplicate(
         duplicateOfRequestId: original.id,
         duplicateConfirmed: true,
         needsReview: false,
-        // A request without a project, such as one of a stranger, is about the one of its original.
-        projectId: request.projectId ?? original.projectId,
       })
       .where(eq(requests.id, request.id));
     const duplicateOf = formatReference(original.number);

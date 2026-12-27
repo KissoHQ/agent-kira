@@ -300,21 +300,20 @@ describe("markDuplicate", () => {
     ]);
   });
 
-  it("gives the project of the original to a request without one", async () => {
-    const created = await createRequest(
+  it("never gives the project of the original, whose people would read the request", async () => {
+    await createRequest(
       getAppDatabase(),
       classified(await turnFor(bruno, "Le portail plante.")),
       {},
     );
-    const original = created.ok ? created.value.request.reference : "";
     const repeated = await reviewedLater();
 
     expect(
       await markDuplicate(getAppDatabase(), reviewer, {
         reference: repeated,
-        duplicateOf: original,
+        duplicateOf: "REQ-0001",
       }),
-    ).toMatchObject({ ok: true, value: { projectKey: "PORTAL" } });
+    ).toMatchObject({ ok: true, value: { projectKey: null } });
   });
 
   it("refuses to mark a request that changed since the person opened it", async () => {

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
@@ -84,6 +85,7 @@ async function deliver(subject: string): Promise<void> {
     text: "Le bouton de validation ne fonctionne plus.",
     inReplyTo: "<first@acme.example>",
     references: ["<first@acme.example>"],
+    messageId: `<${randomUUID()}@requests.example>`,
   });
   await until(async () => {
     const status = await client.status("INBOX", { messages: true });
@@ -150,12 +152,14 @@ describe("imapMailbox and smtpSender, against the local mail server", { timeout:
       text: "Le bouton de validation ne fonctionne plus.",
       inReplyTo: "<first@acme.example>",
       references: ["<first@acme.example>"],
+      messageId: "<answer-1@requests.example>",
     });
 
     const mail = await until(() => received[0]);
     const email = await parseEmail(mail.source);
 
     expect(email).toMatchObject({
+      messageId: "<answer-1@requests.example>",
       subject: "Bouton de validation cassé",
       inReplyTo: "<first@acme.example>",
       references: ["<first@acme.example>"],

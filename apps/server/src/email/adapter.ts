@@ -18,6 +18,7 @@ import { z } from "zod";
 import { createInbox, type Identity, type InboxOptions, type RetryDelays } from "../inbox.ts";
 import { createFailureCheck } from "../lasting-failure.ts";
 import { isPermanentSmtpError } from "./errors.ts";
+import { domainOf } from "./address.ts";
 import { messageIds, type ParsedEmail, parseEmail, UnreadableEmailError } from "./parse.ts";
 import { checkSender, isAutomatic, type SenderCheck, type TrustSettings } from "./policy.ts";
 import { createReplyQuota } from "./reply-quota.ts";
@@ -49,6 +50,9 @@ export interface OutgoingEmail {
   text: string;
   inReplyTo: string;
   references: string[];
+  // The Message-ID of the answer. The same one for each attempt, so an answer sent twice, such as after
+  // a lost connection, is recognized as one email by the mail servers and programs that look at it.
+  messageId: string;
 }
 
 export interface MailSender {
@@ -176,7 +180,11 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
     text: string;
   }
 
-  async function send(email: HandledEmail, text: string, isVerified: boolean): Promise<SentEmail> {
+  async function send(
+    email: HandledEmail,
+    answer: { messageId: string; text: string; isVerified: boolean },
+  ): Promise<SentEmail> {
+    const { messageId, text, isVerified } = answer;
     const subject = replySubject(email.subject, text, isVerified);
     const sent = await options.sender.send({
       to: email.from,
@@ -184,6 +192,7 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
       text,
       inReplyTo: email.messageId,
       references: [...email.references, email.messageId],
+      messageId: `<answer-${messageId}@${domainOf(options.address)}>`,
     });
     return { messageId: sent.messageId, subject, text };
   }
@@ -284,7 +293,7 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
       const text = isVerified ? reply : acknowledgementOf(await requestReferenceOf(db, messageId));
       return {
         send: async () => {
-          const sent = await send(email, text, isVerified);
+          const sent = await send(email, { messageId, text, isVerified });
           return () => record(email, sent);
         },
         isPermanent: isPermanentSmtpError,

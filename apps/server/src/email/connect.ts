@@ -246,6 +246,10 @@ export function imapMailbox(
   };
 }
 
+// An answer waits at most this long at each step of its sending. The defaults of nodemailer let a mail
+// server that no longer answers hold all the others for 10 minutes.
+const smtpTimeoutMs = 60_000;
+
 // Sends the answers over SMTP, threaded under the email they answer.
 export function smtpSender(settings: MailServerSettings): MailSender {
   const transport = createTransport({
@@ -253,6 +257,9 @@ export function smtpSender(settings: MailServerSettings): MailSender {
     port: settings.smtpPort,
     secure: settings.secure,
     auth: { user: settings.user, pass: settings.password },
+    connectionTimeout: smtpTimeoutMs,
+    greetingTimeout: smtpTimeoutMs,
+    socketTimeout: smtpTimeoutMs,
   });
   return {
     send: async (email) => {
@@ -263,6 +270,7 @@ export function smtpSender(settings: MailServerSettings): MailSender {
         text: email.text,
         inReplyTo: email.inReplyTo,
         references: email.references,
+        messageId: email.messageId,
         // Marks the answer as automatic (RFC 3834), so other robots do not answer it back.
         headers: { "Auto-Submitted": "auto-replied" },
       });

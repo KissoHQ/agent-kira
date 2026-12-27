@@ -183,6 +183,7 @@ describe("startEmailAdapter", () => {
         text: "Votre demande est enregistrée sous la référence REQ-0001.",
         inReplyTo: "<first@acme.example>",
         references: ["<first@acme.example>"],
+        messageId: `<answer-${mail.handled[0]?.messageId}@requests.example>`,
       },
     ]);
     const stored = await getDatabase().select().from(messages).orderBy(messages.receivedAt);
@@ -641,6 +642,7 @@ describe("startEmailAdapter", () => {
         text: "ok",
         inReplyTo: "<pending@acme.example>",
         references: ["<root@acme.example>", "<last@acme.example>", "<pending@acme.example>"],
+        messageId: `<answer-${restarted.handled[0]?.messageId}@requests.example>`,
       },
     ]);
   });

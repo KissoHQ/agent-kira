@@ -31,7 +31,8 @@ import {
 
 import { type AnswerContext, answerProblems, toPlainText } from "./answer-check.ts";
 import type { AgentClient } from "./client.ts";
-import { composeReply, filedForReviewReply } from "./reply.ts";
+import { linkSources, namesIn, unknownLinks } from "./links.ts";
+import { composeReply, filedForReviewReply, whichProjectQuestion } from "./reply.ts";
 
 // The length of a question passed to the team when the system forwards the message itself.
 const forwardedQuestionLength = 500;
@@ -85,10 +86,10 @@ function asksAQuestion(text: string): boolean {
 
 // Information computed by code before the model runs, given to it so it does not spend a step on
 // each. The codes of the database are given in plain words, like the results of the tools.
-async function describeTurn(db: Database, turn: ClassifiedTurn): Promise<string> {
+async function describeTurn(db: Database, turn: ClassifiedTurn) {
   const linked = await findRequest(db, turn, {});
   const { classification } = turn;
-  const information = {
+  return {
     today: new Date().toISOString().slice(0, 10),
     sender: await describeContact(db, turn),
     project: await describeProject(db, turn),
@@ -104,17 +105,20 @@ async function describeTurn(db: Database, turn: ClassifiedTurn): Promise<string>
     possibleDuplicate: turn.duplicate,
     referencesInMessage: [...new Set(referencesIn(turn.messageText))],
   };
-  return `Information computed by the system for the message to handle. It is reliable:\n${JSON.stringify(information, null, 2)}`;
 }
 
 // The requests an answer may name: those in the information given to the model, in the message,
 // or returned by a tool. Tools only return requests the sender may reach.
 function answerContext(
-  system: string,
-  messageText: string,
+  { information: system, turn }: AgentTurnRequest,
   outcomes: ToolOutcome[],
+  names: string[],
 ): AnswerContext {
-  const seen = [system, messageText, JSON.stringify(outcomes.map((outcome) => outcome.result))];
+  const seen = [
+    system,
+    turn.messageText,
+    JSON.stringify(outcomes.map((outcome) => outcome.result)),
+  ];
   const knownReferences = new Set(
     seen
       .flatMap(referencesIn)
@@ -123,7 +127,12 @@ function answerContext(
   );
   const forwarded = outcomes.some((o) => o.tool === "forward_to_team" && o.result.ok);
   const inProgress = seen.some((text) => /IN_PROGRESS|in progress: the team/.test(text));
-  return { knownReferences, forwarded, inProgress };
+  return {
+    knownReferences,
+    forwarded,
+    inProgress,
+    linkSources: linkSources(turn, outcomes, names),
+  };
 }
 
 // Types of a message about a request already made, which belongs with that request.
@@ -163,6 +172,14 @@ function answeredFromKnowledge(turn: ClassifiedTurn, outcomes: ToolOutcome[]): b
 // A question asked to the sender is the answer itself: the agent stops there.
 function askedForDetails(outcomes: ToolOutcome[]): boolean {
   return outcomes.some((o) => o.tool === "request_clarification" && o.result.ok);
+}
+
+// That question is sent as the model wrote it, but for a link that no source gives.
+function withCheckedQuestion(outcome: ToolOutcome, sources: string[]): ToolOutcome {
+  return outcome.tool === "request_clarification" &&
+    unknownLinks(outcome.question, sources).length > 0
+    ? { ...outcome, question: whichProjectQuestion }
+    : outcome;
 }
 
 function wasForwarded(outcomes: ToolOutcome[]): boolean {
@@ -228,6 +245,7 @@ interface AgentAnswer {
 async function agentAnswer(
   agent: AgentClient,
   request: AgentTurnRequest,
+  names: string[],
   deadline: number,
 ): Promise<AgentAnswer> {
   let result = await agent.handle(request);
@@ -236,7 +254,7 @@ async function agentAnswer(
     if (result.answer === "" || result.cutBy !== null) {
       return { answer: "", result, rejectedAnswers };
     }
-    const context = answerContext(request.information, request.turn.messageText, result.outcomes);
+    const context = answerContext(request, result.outcomes, names);
     // The check reads the text as it is sent: marks inside a word would hide it.
     const answer = toPlainText(result.answer);
     const problems = answerProblems(answer, context);
@@ -276,15 +294,17 @@ export async function handleMessage(
   if (isNotARequest(turn) && !asksAQuestion(turn.messageText)) {
     return { reply: null, filedBySystem: false };
   }
+  const information = await describeTurn(db, turn);
+  const names = namesIn(information);
   const request: AgentTurnRequest = {
     turn,
-    information: await describeTurn(db, turn),
+    information: `Information computed by the system for the message to handle. It is reliable:\n${JSON.stringify(information, null, 2)}`,
     text: wrapUntrusted(turn.messageText),
     timeoutMs: settings.agentTimeoutMs,
   };
   let run: AgentAnswer;
   try {
-    run = await agentAnswer(agent, request, Date.now() + settings.agentTimeoutMs);
+    run = await agentAnswer(agent, request, names, Date.now() + settings.agentTimeoutMs);
   } finally {
     // The agent then deletes what it stored about the message, the database keeps it.
     await agent.end(turn.messageId).catch((error: unknown) => {
@@ -292,7 +312,9 @@ export async function handleMessage(
     });
   }
   const { answer, result, rejectedAnswers } = run;
-  const outcomes = [...result.outcomes];
+  const outcomes = result.outcomes.map((outcome) =>
+    withCheckedQuestion(outcome, linkSources(turn, result.outcomes, names)),
+  );
   settings.onAgentRun?.({
     messageId: turn.messageId,
     modelCalls: result.modelCalls,

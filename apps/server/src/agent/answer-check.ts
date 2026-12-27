@@ -1,5 +1,7 @@
 import { parseReference, requestPriority, requestStatus, requestType } from "@request-agent/core";
 
+import { unknownLinks } from "./links.ts";
+
 // The model writes the answer to the sender, and code checks it before it is sent: a small local
 // model can name a request it never looked up, promise what nobody will do, or leak the words of
 // the system. A rejected answer is written again once, with the reasons, and a second failure falls
@@ -13,6 +15,8 @@ export interface AnswerContext {
   forwarded: boolean;
   // True when a request the model was told about is in progress.
   inProgress: boolean;
+  // Texts whose links, addresses and phone numbers the answer may give.
+  linkSources: string[];
 }
 
 // Longest answer sent, so a model that loops on its text cannot flood a thread.
@@ -119,6 +123,12 @@ export function answerProblems(text: string, context: AnswerContext): string[] {
   if (unknown.length > 0) {
     problems.push(
       `It names ${[...new Set(unknown)].join(", ")}, which no tool returned. Only name requests the tools returned.`,
+    );
+  }
+  const links = unknownLinks(answer, context.linkSources);
+  if (links.length > 0) {
+    problems.push(
+      `It gives ${[...new Set(links)].join(", ")}, which no help article gives. Remove it.`,
     );
   }
   const internal = internalWords

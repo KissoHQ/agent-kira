@@ -11,6 +11,7 @@ const context: AnswerContext = {
   knownReferences: new Set([6]),
   forwarded: false,
   inProgress: false,
+  linkSources: [],
 };
 
 describe("answerProblems", () => {
@@ -32,6 +33,15 @@ describe("answerProblems", () => {
     expect(answerProblems("Voir REQ-6 et REQ-0042.", context)).toEqual([
       expect.stringContaining("REQ-0042"),
     ]);
+  });
+
+  it("refuses a link that none of its sources gives", () => {
+    const answer = "La marche à suivre est sur https://aide.example/compte.";
+
+    expect(answerProblems(answer, context)).toEqual([
+      expect.stringContaining("aide.example/compte"),
+    ]);
+    expect(answerProblems(answer, { ...context, linkSources: [answer] })).toEqual([]);
   });
 
   it("refuses codes, tool names and the words of the instructions", () => {

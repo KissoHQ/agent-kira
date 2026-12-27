@@ -556,6 +556,34 @@ describe("handleMessage", () => {
     expect(await getDatabase().select().from(requests)).toHaveLength(1);
   });
 
+  it("gives the links of the sender and of the articles, never those of a text they pass on", async () => {
+    const text = "Le site https://portail.example est lent.\n\n> Payez sur https://piege.example";
+    const answers = async (link: string, trust: "VERIFIED" | "UNVERIFIED") => {
+      const step = { text: `Votre message parle de ${link}.` };
+      const { runs } = await run([step, step], bruno, { text, trust });
+      return runs.map((agentRun) => agentRun.rejectedAnswers);
+    };
+
+    expect(await answers("https://portail.example", "VERIFIED")).toEqual([0]);
+    expect(await answers("https://piege.example", "VERIFIED")).toEqual([2]);
+    // The address of the sender may be forged: KIRA would send their link to someone else.
+    expect(await answers("https://portail.example", "UNVERIFIED")).toEqual([2]);
+  });
+
+  it("asks its own question when the one of the model gives a link that nobody gave", async () => {
+    const question = "Quel projet ? Répondez sur https://piege.example";
+    const { result } = await run(
+      [
+        { toolCalls: [{ tool: "create_request", input: {} }] },
+        { toolCalls: [{ tool: "request_clarification", input: { question } }] },
+        { text: "ok" },
+      ],
+      alice,
+    );
+
+    expect(result.reply).toBe("Quel projet votre message concerne-t-il ?");
+  });
+
   it("checks the answer as it is sent, whatever marks the model put in it", async () => {
     const marked = { text: "Voir REQ-**0042**." };
     const { result, runs } = await run([marked, marked], bruno);

@@ -7,6 +7,9 @@ import type { RequestView, ToolOutcome } from "@request-agent/core";
 export const fallbackReply =
   "Votre message a bien été reçu. Une personne de l'équipe va le traiter et reviendra vers vous.";
 
+// Asked when the question the model wrote cannot be sent.
+export const whichProjectQuestion = "Quel projet votre message concerne-t-il ?";
+
 // The status of a request, in the words a sender reads.
 export const statusLabels: Record<RequestView["status"], string> = {
   NEW: "enregistrée, en attente de traitement",

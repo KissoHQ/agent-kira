@@ -11,6 +11,7 @@ import {
   requests,
   staffAccounts,
 } from "../db/schema.ts";
+import { unreadableSender } from "../messages/inbox.ts";
 import { fail, type Result, succeed } from "../requests/views.ts";
 
 // Erasing the personal data of a person who asks for it (GDPR, article 17). Nothing is deleted
@@ -44,6 +45,8 @@ export type PersonInput = z.output<typeof personInput>;
 export interface Erasure {
   contact: boolean;
   messages: number;
+  // Among them, the emails that could not be read and say they come from the person.
+  unreadable: number;
   answers: number;
   requests: number;
   events: number;
@@ -51,6 +54,10 @@ export interface Erasure {
   // Files the widget stored for the person, to delete from the attachments folder.
   storageRefs: string[];
 }
+
+// The whole addresses of a text, so the one of a person is not found inside another one.
+const addressesIn = (text: string): string[] =>
+  text.toLowerCase().match(/[^\s<>()[\]",;:]+@[^\s<>()[\]",;:]+/g) ?? [];
 
 // What an erasure removes, read and written in one transaction. With apply false, nothing is
 // written, so the team sees first what the erasure will touch.
@@ -75,6 +82,24 @@ export async function erasePerson(
       return fail("STAFF_ACCOUNT");
     }
 
+    // Their address is not proved, and only the text holds it.
+    const unreadable =
+      person.email === undefined
+        ? []
+        : await tx
+            .select({ id: messages.id, bodyText: messages.bodyText })
+            .from(messages)
+            .where(
+              and(
+                eq(messages.channel, "EMAIL"),
+                eq(messages.sender, unreadableSender),
+                sql`strpos(lower(${messages.bodyText}), ${identity}) > 0`,
+              ),
+            );
+    const unreadableIds = unreadable
+      .filter(({ bodyText }) => addressesIn(bodyText).includes(identity))
+      .map(({ id }) => id);
+
     // Locked, so an agent handling one of them waits for the erasure, then finds it closed.
     const written = await tx
       .select({
@@ -86,9 +111,11 @@ export async function erasePerson(
       .where(
         and(
           eq(messages.direction, "INBOUND"),
-          contact === undefined
-            ? eq(messages.sender, identity)
-            : or(eq(messages.sender, identity), eq(messages.authorContactId, contact.id)),
+          or(
+            eq(messages.sender, identity),
+            contact && eq(messages.authorContactId, contact.id),
+            inArray(messages.id, unreadableIds),
+          ),
         ),
       )
       .for("update");
@@ -146,6 +173,7 @@ export async function erasePerson(
     const erasure: Erasure = {
       contact: contact !== undefined,
       messages: written.length,
+      unreadable: unreadableIds.length,
       answers: answers.length,
       requests: requestIds.length,
       events: touchedEvents.length,

@@ -5,7 +5,7 @@ import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
 import { alice, bruno, classified, storeMessage } from "../../test/fixtures.ts";
 import { attachments, contacts, events, messages, requests, staffSessions } from "../db/schema.ts";
 import { seedDatabase } from "../db/seed.ts";
-import { storeOutboundMessage } from "../messages/inbox.ts";
+import { storeOutboundMessage, unreadableSender } from "../messages/inbox.ts";
 import { createRequest, requestClarification } from "../requests/commands.ts";
 import { prepareTurn } from "../requests/turn.ts";
 import { saveStaffAccount } from "../staff/accounts.ts";
@@ -35,6 +35,29 @@ async function requestOf(sender: string, text: string, thread: string) {
 }
 
 describe("erasePerson", () => {
+  it("erases the emails that could not be read and say they come from the person", async () => {
+    const unreadable = (from: string, thread: string) =>
+      storeMessage(getDatabase(), {
+        channel: "EMAIL",
+        sender: unreadableSender,
+        bodyText: `Expéditeur indiqué, non vérifié : ${from}`,
+        thread,
+      });
+    const own = await unreadable(`Bruno <${bruno.toUpperCase()}>`, "unread-1");
+    const other = await unreadable(`jean-${bruno}`, "unread-2");
+    const person = personInput.parse({ email: bruno });
+
+    expect(await erasePerson(getDatabase(), person, true)).toMatchObject({
+      value: { messages: 1, unreadable: 1 },
+    });
+
+    const texts = await getDatabase()
+      .select({ id: messages.id, text: messages.bodyText })
+      .from(messages);
+    expect(texts.find(({ id }) => id === own)?.text).toBe(erasedText);
+    expect(texts.find(({ id }) => id === other)?.text).toContain("jean-");
+  });
+
   it("shows what it will erase without writing anything, then erases only that person", async () => {
     const own = await requestOf(bruno, "Mon numéro est le 06 12 34 56 78.", "t-bruno");
     const [stored] = await getDatabase()
@@ -67,6 +90,7 @@ describe("erasePerson", () => {
       value: {
         contact: true,
         messages: 1,
+        unreadable: 0,
         answers: 1,
         requests: 1,
         events: 2,

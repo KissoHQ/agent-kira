@@ -42,6 +42,7 @@ try {
       [
         `Contact: ${erasure.contact ? "found" : "none, only messages from this address"}`,
         `Messages written: ${erasure.messages}`,
+        `Of which emails that could not be read: ${erasure.unreadable}`,
         `Answers received: ${erasure.answers}`,
         `Requests: ${erasure.requests}`,
         `History events: ${erasure.events}`,

@@ -321,6 +321,14 @@ export const attachments = pgTable(
   ],
 );
 
+// Files no longer kept, until they are deleted from the folder. Written with what makes them useless, so
+// one whose deletion fails, or that a restart leaves there, is tried again by the next purge.
+export const filesToDelete = pgTable("files_to_delete", {
+  // Name of the file in the folder, as attachments had it.
+  storageRef: text("storage_ref").primaryKey(),
+  createdAt: createdAt(),
+});
+
 // History of each request. Rows are only ever added: a database trigger rejects updates and deletes.
 export const events = pgTable(
   "events",

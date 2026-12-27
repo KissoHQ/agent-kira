@@ -14,6 +14,7 @@ import { z } from "zod";
 
 import {
   attachmentRetentionDays,
+  deleteForgottenFiles,
   deleteStoredFiles,
   findOrphanFiles,
   forgetOldFiles,
@@ -49,17 +50,20 @@ try {
   if (attachmentsDir === undefined || attachmentsDir === "") {
     console.info("ATTACHMENTS_DIR is not set: no file is kept, none to delete.");
   } else {
-    // The orphans are listed before the old files are forgotten, so a file whose deletion fails
-    // below is found again by the next purge.
-    const orphans = await findOrphanFiles(db, attachmentsDir, {
-      retentionDays: attachmentDays.data,
-    });
-    const old = await forgetOldFiles(db, { retentionDays: attachmentDays.data });
-    const files = await deleteStoredFiles(attachmentsDir, [...old, ...orphans]);
-    console.info(`Files deleted: ${files.deleted} (${old.length} old, ${orphans.length} orphan).`);
-    if (files.failed.length > 0) {
+    const retentionDays = attachmentDays.data;
+    await forgetOldFiles(db, { retentionDays });
+    // With those whose deletion failed before.
+    const old = await deleteForgottenFiles(db, attachmentsDir);
+    const orphans = await deleteStoredFiles(
+      attachmentsDir,
+      await findOrphanFiles(db, attachmentsDir, { retentionDays }),
+    );
+    const total = old.deleted + orphans.deleted;
+    console.info(`Files deleted: ${total} (${old.deleted} old, ${orphans.deleted} orphan).`);
+    const failed = [...old.failed, ...orphans.failed];
+    if (failed.length > 0) {
       console.error("These files could not be deleted; the next purge tries them again:");
-      console.error(files.failed.join("\n"));
+      console.error(failed.map(({ reason }) => reason).join("\n"));
       process.exitCode = 1;
     }
   }

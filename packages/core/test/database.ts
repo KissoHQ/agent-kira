@@ -21,6 +21,7 @@ const tables = [
   schema.staffSessions,
   schema.staffAccounts,
   schema.attachments,
+  schema.filesToDelete,
   schema.events,
   schema.messages,
   schema.requestEmbeddings,

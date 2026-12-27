@@ -120,6 +120,12 @@ A message is stored only once for a given channel and external ID, so an email p
 
 Files attached to a message: `filename`, `content_type`, `size_bytes`, and `storage_ref`, the name of the stored file in `ATTACHMENTS_DIR`, empty when only the metadata is kept. The widget stores the files it receives, under random names; email attachments are only described. A stored file is deleted by the daily purge `ATTACHMENT_RETENTION_DAYS` after its request was resolved or closed, 7 days by default, or after it was received when its message belongs to no request. An administrator can delete it earlier: its row stays, with an empty `storage_ref`.
 
+### `files_to_delete`
+
+The files to delete from `ATTACHMENTS_DIR`: `storage_ref`, their name there. A file is listed in the same transaction that forgets it, whether at the end of its retention, by an administrator or with the data of a person, and leaves the list once it is gone from the folder. The purge tries those that are left each time it runs.
+
+It is not linked to the other tables.
+
 ### `requests`
 
 A structured request.

@@ -1,5 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readdir, symlink, utimes, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  rmdir,
+  symlink,
+  unlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -8,10 +17,11 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
 import { bruno, storeMessage } from "../../test/fixtures.ts";
-import { attachments, events, messages, requests } from "../db/schema.ts";
+import { attachments, events, filesToDelete, messages, requests } from "../db/schema.ts";
 import { seedDatabase } from "../db/seed.ts";
 import {
   attachmentRetentionDays,
+  deleteForgottenFiles,
   deleteStoredFiles,
   findOrphanFiles,
   forgetOldFiles,
@@ -155,8 +165,39 @@ describe("stored files", () => {
 
     const result = await deleteStoredFiles(folder, [file.storageRef, "../notes.txt", randomUUID()]);
 
-    expect(result).toEqual({ deleted: 2, failed: [] });
+    expect(result).toEqual({ deleted: 1, failed: [] });
     expect(await readdir(folder)).toEqual(["notes.txt"]);
+  });
+
+  it("keeps a forgotten file on the list until it is gone from the folder", async () => {
+    const file = await storedFile(new Date());
+    const other = await storedFile(new Date());
+    await forgetStoredFile(getAppDatabase(), file.id);
+    await forgetStoredFile(getAppDatabase(), other.id);
+    // A folder in its place: its deletion fails, whatever the rights of who runs the tests.
+    await unlink(join(folder, file.storageRef));
+    await mkdir(join(folder, file.storageRef));
+
+    const first = await deleteForgottenFiles(getDatabase(), folder);
+    expect(first).toEqual({
+      deleted: 1,
+      failed: [
+        {
+          storageRef: file.storageRef,
+          reason: expect.stringContaining(join(folder, file.storageRef)),
+        },
+      ],
+    });
+    await rmdir(join(folder, file.storageRef));
+    await writeFile(join(folder, file.storageRef), "image");
+
+    expect(await deleteForgottenFiles(getDatabase(), folder, [other.storageRef])).toEqual({
+      deleted: 0,
+      failed: [],
+    });
+    expect(await deleteForgottenFiles(getDatabase(), folder)).toEqual({ deleted: 1, failed: [] });
+    expect(await getDatabase().select().from(filesToDelete)).toEqual([]);
+    expect(await readdir(folder)).toEqual([]);
   });
 
   it("finds the files no message refers to, once they are as old as the retention", async () => {

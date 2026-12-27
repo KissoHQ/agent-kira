@@ -7,6 +7,7 @@ import {
   contacts,
   conversations,
   events,
+  filesToDelete,
   messages,
   organizations,
   projectChannels,
@@ -83,6 +84,20 @@ describe("application role", () => {
     );
     await expect(
       db.execute(sql`alter table requests add column intruder int`),
+    ).rejects.toMatchObject(permissionDenied);
+  });
+});
+
+describe("the files to delete", () => {
+  it("are listed by the web interface, which can neither read nor empty the list", async () => {
+    await getAppDatabase().insert(filesToDelete).values({ storageRef: "a" });
+
+    await expect(getAppDatabase().select().from(filesToDelete)).rejects.toMatchObject(
+      permissionDenied,
+    );
+    await expect(getAppDatabase().delete(filesToDelete)).rejects.toMatchObject(permissionDenied);
+    await expect(
+      getServerDatabase().insert(filesToDelete).values({ storageRef: "b" }),
     ).rejects.toMatchObject(permissionDenied);
   });
 });

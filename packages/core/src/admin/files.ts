@@ -1,11 +1,11 @@
-import { readdir, rm, stat } from "node:fs/promises";
+import { readdir, stat, unlink } from "node:fs/promises";
 import { join } from "node:path";
 
-import { count, desc, eq, isNotNull, sql, sum } from "drizzle-orm";
+import { count, desc, eq, inArray, isNotNull, sql, sum } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "../db/client.ts";
-import { attachments, events, messages, requests } from "../db/schema.ts";
+import { attachments, events, filesToDelete, messages, requests } from "../db/schema.ts";
 import { formatReference } from "../requests/reference.ts";
 import { fail, type Result, succeed } from "../requests/views.ts";
 
@@ -88,8 +88,18 @@ export async function listStoredFiles(db: Database, page: number): Promise<Store
   };
 }
 
+// Ends a statement whose "old" names the files to forget.
+const forgetListed = sql`
+  forgotten as (
+    update ${attachments} set storage_ref = null from old where ${attachments.id} = old.id
+  ), listed as (
+    insert into ${filesToDelete} (storage_ref) select storage_ref from old on conflict do nothing
+  )
+  select storage_ref from old
+`;
+
 // Forgets where a file is stored, so it is no longer served, and returns where it was, for the
-// caller to delete it from the folder. The old location is read in the same statement, so two
+// caller to delete it from the folder. It is listed to be deleted at the same time. The old location is read in the same statement, so two
 // administrators deleting the same file at once delete it once.
 export async function forgetStoredFile(
   db: Database,
@@ -101,10 +111,7 @@ export async function forgetStoredFile(
       from ${attachments}
       where ${attachments.id} = ${id} and ${attachments.storageRef} is not null
       for update
-    )
-    update ${attachments} set storage_ref = null from old
-    where ${attachments.id} = old.id
-    returning old.storage_ref
+    ), ${forgetListed}
   `);
   const [row] = result.rows;
   return row === undefined ? fail("NOT_FOUND") : succeed(row.storage_ref);
@@ -137,12 +144,27 @@ export async function forgetOldFiles(
             )
           end
       for update of ${sql.identifier("attachments")}
-    )
-    update ${attachments} set storage_ref = null from old
-    where ${attachments.id} = old.id
-    returning old.storage_ref
+    ), ${forgetListed}
   `);
   return result.rows.map((row) => row.storage_ref);
+}
+
+export interface FileDeletion {
+  deleted: number;
+  failed: { storageRef: string; reason: string }[];
+}
+
+// Tells whether there was a file to delete.
+async function deleteFile(path: string): Promise<boolean> {
+  try {
+    await unlink(path);
+    return true;
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+      return false;
+    }
+    throw error;
+  }
 }
 
 // Deletes stored files from the folder. Every file is tried; those that cannot be deleted are
@@ -150,18 +172,41 @@ export async function forgetOldFiles(
 export async function deleteStoredFiles(
   folder: string,
   storageRefs: string[],
-): Promise<{ deleted: number; failed: string[] }> {
+): Promise<FileDeletion> {
   const refs = storageRefs.filter((ref) => storageRef.safeParse(ref).success);
-  const removals = await Promise.allSettled(
-    refs.map((ref) => rm(join(folder, ref), { force: true })),
+  const deletions = await Promise.allSettled(refs.map((ref) => deleteFile(join(folder, ref))));
+  return {
+    deleted: deletions.filter((each) => each.status === "fulfilled" && each.value).length,
+    failed: refs.flatMap((ref, index) => {
+      const deletion = deletions[index];
+      return deletion?.status === "rejected"
+        ? [{ storageRef: ref, reason: `${join(folder, ref)}: ${String(deletion.reason)}` }]
+        : [];
+    }),
+  };
+}
+
+// Deletes the files listed to be deleted, or only those given, and takes off the list those that are
+// gone.
+export async function deleteForgottenFiles(
+  ownerDb: Database,
+  folder: string,
+  only?: string[],
+): Promise<FileDeletion> {
+  const listed = await ownerDb
+    .select({ storageRef: filesToDelete.storageRef })
+    .from(filesToDelete)
+    .where(only && inArray(filesToDelete.storageRef, only));
+  const refs = listed.map((row) => row.storageRef);
+  const deletion = await deleteStoredFiles(folder, refs);
+  const left = new Set(deletion.failed.map((failure) => failure.storageRef));
+  await ownerDb.delete(filesToDelete).where(
+    inArray(
+      filesToDelete.storageRef,
+      refs.filter((ref) => !left.has(ref)),
+    ),
   );
-  const failed = refs.flatMap((ref, index) => {
-    const removal = removals[index];
-    return removal?.status === "rejected"
-      ? [`${join(folder, ref)}: ${String(removal.reason)}`]
-      : [];
-  });
-  return { deleted: refs.length - failed.length, failed };
+  return deletion;
 }
 
 // When a file was written, or undefined when it was deleted since the folder was listed.
@@ -176,8 +221,8 @@ async function writtenAt(path: string): Promise<number | undefined> {
   }
 }
 
-// Files in the folder that no message refers to, such as one whose deletion failed once. Only those
-// older than the retention are listed: a file being received is written before its message is stored,
+// Files in the folder that no message refers to, such as one received just before the server was cut.
+// Only those older than the retention are listed: a file being received is written before its message is stored,
 // and after an older copy of the database is put back, the files received since then are unknown to it,
 // so the team has this time to notice and to save them.
 export async function findOrphanFiles(
@@ -195,14 +240,11 @@ export async function findOrphanFiles(
   if (candidates.length === 0) {
     return [];
   }
-  const known = new Set(
-    (
-      await db
-        .select({ storageRef: attachments.storageRef })
-        .from(attachments)
-        .where(isNotNull(attachments.storageRef))
-    ).map((row) => row.storageRef),
-  );
+  const stored = await db
+    .select({ storageRef: attachments.storageRef })
+    .from(attachments)
+    .where(isNotNull(attachments.storageRef));
+  const known = new Set(stored.map((row) => row.storageRef));
   const limit = daysBefore(options.now ?? new Date(), options.retentionDays).getTime();
   const unknown = candidates.filter((name) => !known.has(name));
   const files = await Promise.all(

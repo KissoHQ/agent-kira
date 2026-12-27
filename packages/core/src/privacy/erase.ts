@@ -7,6 +7,7 @@ import {
   contacts,
   conversations,
   events,
+  filesToDelete,
   messages,
   requestEmbeddings,
   requests,
@@ -53,7 +54,7 @@ export interface Erasure {
   requests: number;
   events: number;
   attachments: number;
-  // Files the widget stored for the person, to delete from the attachments folder.
+  // Files the widget stored for the person, to delete from the attachments folder, and listed for it.
   storageRefs: string[];
 }
 
@@ -226,6 +227,12 @@ export async function erasePerson(
             ne(messages.raw, {}),
           ),
         );
+    }
+    if (erasure.storageRefs.length > 0) {
+      await tx
+        .insert(filesToDelete)
+        .values(erasure.storageRefs.map((storageRef) => ({ storageRef })))
+        .onConflictDoNothing();
     }
     if (files.length > 0) {
       await tx.delete(attachments).where(

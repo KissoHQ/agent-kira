@@ -9,7 +9,7 @@ import { parseArgs } from "node:util";
 
 import { z } from "zod";
 
-import { deleteStoredFiles } from "../src/admin/files.ts";
+import { deleteForgottenFiles } from "../src/admin/files.ts";
 import { connectDatabase } from "../src/db/client.ts";
 import { loadDatabaseEnv } from "../src/env.ts";
 import { erasePerson, personInput } from "../src/privacy/erase.ts";
@@ -55,19 +55,20 @@ try {
       erasure.storageRefs.length > 0 &&
       (attachmentsDir === undefined || !isAbsolute(attachmentsDir))
     ) {
-      console.error("Set ATTACHMENTS_DIR to delete the files themselves:");
+      console.error(
+        "The database is erased, but not these files: the daily purge deletes them within a day. Set ATTACHMENTS_DIR for this command to do it at once.",
+      );
       console.error(erasure.storageRefs.join("\n"));
       process.exitCode = 1;
     } else {
-      // Every file is tried: one that cannot be deleted, such as on a read-only folder, is listed,
-      // to be deleted by hand. The daily purge does it otherwise, but only once the file is as old as the
-      // retention period: until then, it cannot tell it from a file received since a copy put back.
-      const { failed: left } = await deleteStoredFiles(attachmentsDir ?? "", erasure.storageRefs);
-      if (left.length > 0) {
+      // Every file is tried: one that cannot be deleted, such as on a read-only folder, is named.
+      const { storageRefs } = erasure;
+      const { failed } = await deleteForgottenFiles(db, attachmentsDir ?? "", storageRefs);
+      if (failed.length > 0) {
         console.error(
-          "The database is erased, but these files could not be deleted. Delete them by hand: the daily purge only does it at the end of ATTACHMENT_RETENTION_DAYS.",
+          "The database is erased, but these files could not be deleted: the daily purge tries them again until they are.",
         );
-        console.error(left.join("\n"));
+        console.error(failed.map(({ reason }) => reason).join("\n"));
         process.exitCode = 1;
       } else {
         console.info("Erased.");

@@ -456,11 +456,9 @@ export function registerAdministration(app: Hono<AdminEnv>, deps: AdminDependenc
     }
     if (deps.attachmentsDir !== undefined) {
       const { failed } = await deleteStoredFiles(deps.attachmentsDir, [forgotten.value]);
-      // The file is no longer served; the daily purge deletes it at the end of the retention period.
-      for (const reason of failed) {
-        deps.audit(
-          `A deleted file stays in the folder until the end of its retention, unless deleted by hand: ${reason}`,
-        );
+      // The file is no longer served, and the daily purge tries again.
+      for (const { reason } of failed) {
+        deps.audit(`A deleted file stays in the folder until the next purge: ${reason}`);
       }
     }
     return done(c, "/admin/files", "deleted", `deleted the file ${target.data}`);

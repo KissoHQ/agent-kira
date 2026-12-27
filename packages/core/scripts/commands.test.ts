@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readdir, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rmdir, unlink, utimes, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -253,6 +253,14 @@ describe("contact:erase", () => {
     expect(nobody).toMatchObject({ code: 1, errors: expect.stringContaining("Invalid person") });
     expect(erased).toMatchObject({ code: 1, errors: expect.stringContaining(file ?? "none") });
     expect(await readdir(folder)).toEqual([file]);
+
+    // However recent the file is.
+    const purged = await run("purge", { env: { ATTACHMENTS_DIR: folder } });
+    expect(purged).toMatchObject({
+      code: 0,
+      out: expect.stringContaining("Files deleted: 1 (1 old"),
+    });
+    expect(await readdir(folder)).toEqual([]);
   });
 });
 
@@ -273,6 +281,30 @@ describe("db:purge", () => {
       out: expect.stringContaining("Files deleted: 1 (0 old, 1 orphan)"),
     });
     expect(await readdir(folder)).toEqual([kept]);
+  });
+
+  it("tries again a file that could not be deleted, even a recent one", async () => {
+    const folder = await mkdtemp(join(tmpdir(), "files-"));
+    const env = { ATTACHMENTS_DIR: folder };
+    await messageWithFile(folder);
+    const [name = ""] = await readdir(folder);
+    // A folder in its place cannot be deleted as a file.
+    await unlink(join(folder, name));
+    await mkdir(join(folder, name));
+
+    const erased = await run("erase-contact", { args: ["--email", bruno, "--confirm"], env });
+    const failed = await run("purge", { env });
+    await rmdir(join(folder, name));
+    await writeFile(join(folder, name), "image");
+    const purged = await run("purge", { env });
+
+    expect(erased).toMatchObject({ code: 1, errors: expect.stringContaining(name) });
+    expect(failed).toMatchObject({ code: 1, errors: expect.stringContaining(name) });
+    expect(purged).toMatchObject({
+      code: 0,
+      out: expect.stringContaining("Files deleted: 1 (1 old"),
+    });
+    expect(await readdir(folder)).toEqual([]);
   });
 
   it.each([

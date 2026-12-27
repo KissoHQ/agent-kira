@@ -1,4 +1,6 @@
+import { once } from "node:events";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { type AddressInfo, connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -19,10 +21,23 @@ import {
 } from "@request-agent/core/testing";
 import { beforeEach, describe, expect, it } from "vitest";
 
+import { streamedRequest, streamOf } from "../../test/streamed-request.ts";
 import { failingWhen } from "../../test/failing-database.ts";
 import type { HandledMessage } from "../agent/handle-message.ts";
-import { conversationLifetimeMs, createWidgetApp, quotaRecountIntervalMs } from "./adapter.ts";
-import { maxWaitingMessages, maxWaitingPerAddress, messageRate } from "./admission.ts";
+import {
+  conversationLifetimeMs,
+  createWidgetApp,
+  identityHeader,
+  maxBodyBytes,
+  quotaRecountIntervalMs,
+} from "./adapter.ts";
+import {
+  maxConcurrentUploads,
+  maxSmallBytes,
+  maxWaitingMessages,
+  maxWaitingPerSender,
+  messageRate,
+} from "./admission.ts";
 import { signIdentity } from "./identity.ts";
 import { listenForWidget } from "./start.ts";
 
@@ -88,6 +103,17 @@ function signed(email = bruno) {
     expires: String(identity.expires),
     signature: identity.signature,
   };
+}
+
+// A message without files, with its size, as a browser sends it.
+function announced(init: ReturnType<typeof newMessage>) {
+  return { ...init, headers: { ...init.headers, "content-length": String(maxSmallBytes) } };
+}
+
+// The same message, with the place of the person signed in asked for first.
+function placed(init: ReturnType<typeof newMessage>, identity: Record<string, string>) {
+  const headers = { ...init.headers, [identityHeader]: String(new URLSearchParams(identity)) };
+  return { ...init, headers };
 }
 
 async function conversationOf(response: Response): Promise<string> {
@@ -368,7 +394,7 @@ describe("the widget channel", () => {
       Array.from({ length: maxWaitingMessages + 10 }, async (_, index) =>
         widget.app.request(
           "/widget/messages",
-          newMessage({ kind: "QUESTION", text: "Bonjour", ...signed() }),
+          announced(newMessage({ kind: "QUESTION", text: "Bonjour", ...signed() })),
           fromAddress(`198.51.100.${index}`),
         ),
       ),
@@ -380,6 +406,101 @@ describe("the widget channel", () => {
     expect(await getDatabase().select().from(messages)).toHaveLength(maxWaitingMessages);
   });
 
+  it("never makes a person the applications know wait for strangers", async () => {
+    const widget = await widgetFor(() => new Promise(() => undefined));
+    const send = (address: string, identity?: Record<string, string>) => {
+      const message = announced(newMessage({ kind: "QUESTION", text: "Bonjour", ...signed() }));
+      return widget.app.request(
+        "/widget/messages",
+        identity === undefined ? message : placed(message, identity),
+        fromAddress(address),
+      );
+    };
+    await Promise.all(
+      Array.from({ length: maxWaitingMessages }, async (_, index) => send(`198.51.100.${index}`)),
+    );
+
+    expect((await send("203.0.113.7")).status).toBe(503);
+    expect((await send("203.0.113.7", signed())).status).toBe(202);
+    // Only a right signature gives this place.
+    expect((await send("203.0.113.7", { ...signed(), signature: "00" })).status).toBe(503);
+    expect((await send("203.0.113.7", { ...signed(), email: "eve@evil.example" })).status).toBe(
+      503,
+    );
+  });
+
+  it("does not verify a message by the place of its sender alone", async () => {
+    const widget = await widgetFor();
+    const message = newMessage({ kind: "BUG", text: "Panne", email: "eve@evil.example" });
+
+    await widget.app.request("/widget/messages", placed(message, signed()));
+    await widget.idle();
+
+    expect(widget.inputs).toMatchObject([{ trust: "UNVERIFIED" }]);
+  });
+
+  it("refuses at once a message that is too large, by the size it announces", async () => {
+    const widget = await widgetFor();
+    const server = await listenForWidget(widget.app.fetch, "127.0.0.1", 0);
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+    const { port } = server.address() as AddressInfo;
+    const socket = connect(port, "127.0.0.1");
+    try {
+      // Nothing of the body is sent.
+      socket.write(
+        `POST /widget/messages HTTP/1.1\r\nHost: kira\r\nContent-Length: ${maxBodyBytes + 1}\r\n\r\n`,
+      );
+      const [received] = await once(socket, "data");
+
+      expect(String(received)).toMatch(/^HTTP\/1\.1 413 /);
+      expect(String(received)).toContain("3 fichiers de 5 Mo au plus");
+    } finally {
+      socket.destroy();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it("refuses a message too large that does not announce its size, and one that is not a form", async () => {
+    const widget = await widgetFor();
+    const post = async (chunks: Uint8Array[], contentType: string) =>
+      (await widget.app.request(streamedRequest(streamOf(chunks), contentType))).status;
+    const large = Array.from({ length: 17 }, () => new Uint8Array(1024 * 1024));
+    const text = [new TextEncoder().encode("Bonjour")];
+
+    expect(await post(large, "multipart/form-data; boundary=x")).toBe(413);
+    expect(await post(text, "multipart/form-data; boundary=x")).toBe(400);
+    expect(await post(text, "text/plain")).toBe(400);
+  });
+
+  it("takes messages without files while slow clients keep every place for files", async () => {
+    const widget = await widgetFor();
+    const server = await listenForWidget(widget.app.fetch, "127.0.0.1", 0);
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+    const { port } = server.address() as AddressInfo;
+    const slow = Array.from({ length: maxConcurrentUploads }, (_, index) => {
+      const socket = connect({ port, host: "127.0.0.1", localAddress: `127.0.0.${index + 2}` });
+      socket.write(
+        `POST /widget/messages HTTP/1.1\r\nHost: kira\r\nContent-Type: multipart/form-data; boundary=x\r\nContent-Length: ${maxSmallBytes + 1}\r\n\r\n--x`,
+      );
+      return socket;
+    });
+    try {
+      await Promise.all(slow.map((socket) => once(socket, "connect")));
+      const response = await fetch(
+        `http://127.0.0.1:${port}/widget/messages`,
+        newMessage({ kind: "QUESTION", text: "Bonjour", ...signed() }),
+      );
+
+      expect(response.status).toBe(202);
+    } finally {
+      for (const socket of slow) {
+        socket.destroy();
+      }
+      await widget.idle();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
   it("keeps one address from filling the queue of the agent", async () => {
     const widget = await widgetFor(() => new Promise(() => undefined));
     const send = (address: string) =>
@@ -388,7 +509,7 @@ describe("the widget channel", () => {
         newMessage({ kind: "QUESTION", text: "Bonjour", ...signed() }),
         fromAddress(address),
       );
-    for (let sent = 0; sent < maxWaitingPerAddress; sent += 1) {
+    for (let sent = 0; sent < maxWaitingPerSender; sent += 1) {
       // oxlint-disable-next-line no-await-in-loop
       expect((await send("203.0.113.7")).status).toBe(202);
     }
@@ -481,7 +602,7 @@ describe("the widget channel", () => {
 
   it("gives the place back when a message is refused, so the sender can correct it", async () => {
     const widget = await widgetFor(() => new Promise(() => undefined));
-    for (let sent = 0; sent < maxWaitingPerAddress + 2; sent += 1) {
+    for (let sent = 0; sent < maxWaitingPerSender + 2; sent += 1) {
       // oxlint-disable-next-line no-await-in-loop
       const refused = await widget.app.request(
         "/widget/messages",

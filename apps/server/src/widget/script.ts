@@ -15,6 +15,7 @@ export const widgetScript = String.raw`(() => {
   const pollMs = 5000;
   // The limits of the server, shown before sending so a person does not pick a fourth file.
   const maxFiles = 3;
+  const maxFileBytes = 5 * 1024 * 1024;
   const svgNamespace = "http://www.w3.org/2000/svg";
 
   // Drawn with strokes of the text color, on a 24 by 24 grid.
@@ -57,6 +58,13 @@ export const widgetScript = String.raw`(() => {
       expires: data.userExpires ?? "",
       signature: data.userSignature ?? "",
     };
+  }
+
+  // The same, sent before the message: strangers never take the place of a person signed in.
+  function identityHeaders() {
+    return signedIn
+      ? { "X-Widget-Identity": String(new URLSearchParams({ ...signedFields(), project: data.project ?? "" })) }
+      : {};
   }
 
   function savedConversations() {
@@ -343,8 +351,16 @@ export const widgetScript = String.raw`(() => {
         button.disabled = files.length >= maxFiles;
       }
     };
+    const problem = element("p", { class: "error", role: "alert" });
     const add = (chosen) => {
-      files.push(...Array.from(chosen).slice(0, maxFiles - files.length));
+      const all = Array.from(chosen);
+      const small = all.filter((file) => file.size <= maxFileBytes);
+      files.push(...small.slice(0, maxFiles - files.length));
+      // Told at once, not after a long upload.
+      problem.textContent = all
+        .filter((file) => file.size > maxFileBytes)
+        .map((file) => file.name + " dépasse 5 Mo : il n'est pas joint.")
+        .join(" ");
       refresh();
     };
     const input = element("input", {
@@ -399,6 +415,7 @@ export const widgetScript = String.raw`(() => {
       input,
       element("div", { class: "row" }, ...buttons),
       list,
+      problem,
       element("p", {
         class: "hint",
         text: "Ou glissez vos fichiers ici · PNG, JPEG, PDF ou texte, 3 fichiers de 5 Mo au plus",
@@ -418,7 +435,7 @@ export const widgetScript = String.raw`(() => {
   }
 
   async function send(url, form) {
-    const response = await fetch(url, { method: "POST", body: form });
+    const response = await fetch(url, { method: "POST", headers: identityHeaders(), body: form });
     const answer = await response.json().catch(() => ({}));
     if (!response.ok) {
       throw new Error(answer.error ?? "Le message n'a pas pu être envoyé.");

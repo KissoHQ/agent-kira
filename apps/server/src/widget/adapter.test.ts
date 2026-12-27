@@ -218,6 +218,22 @@ describe("the widget channel", () => {
     expect(JSON.stringify(stored)).not.toContain(token);
   });
 
+  it("receives once a message sent twice at the same time, and refuses an invented identifier", async () => {
+    const widget = await widgetFor();
+    const send = (id: string) =>
+      widget.app.request(
+        "/widget/messages",
+        newMessage({ kind: "BUG", id, text: "Panne", ...signed() }),
+      );
+
+    const [first, second] = await Promise.all([send("c3".repeat(32)), send("c3".repeat(32))]);
+    await widget.idle();
+
+    expect([first?.status, second?.status]).toEqual([202, 202]);
+    expect(widget.inputs).toHaveLength(1);
+    expect((await send("not-a-secret")).status).toBe(400);
+  });
+
   it("shows the conversation with the answer of the agent to the browser that holds it", async () => {
     const widget = await widgetFor();
     const token = await conversationOf(

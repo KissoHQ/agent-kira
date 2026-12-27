@@ -19,6 +19,8 @@ export interface ConnectionOptions {
   onError?: (error: Error) => void;
   // Longest run of one statement, in milliseconds; 0 for none, as for migrations.
   statementTimeoutMs?: number;
+  // Longest wait of a statement for a lock that another one holds. No limit by default.
+  lockTimeoutMs?: number;
 }
 
 // A request waits at most this long for a connection, instead of forever when the database is down.
@@ -65,6 +67,7 @@ export function connectDatabase(
     statement_timeout: statementTimeoutMs,
     ...(statementTimeoutMs > 0 && { query_timeout: statementTimeoutMs + queryTimeoutMarginMs }),
     idle_in_transaction_session_timeout: idleInTransactionTimeoutMs,
+    ...(options.lockTimeoutMs !== undefined && { lock_timeout: options.lockTimeoutMs }),
     keepAlive: true,
     keepAliveInitialDelayMillis: keepAliveDelayMs,
   });

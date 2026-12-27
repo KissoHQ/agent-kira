@@ -253,6 +253,19 @@ describe("startEmailAdapter", () => {
     ]);
   });
 
+  it("keeps two people of the other name of Gmail in threads of their own", async () => {
+    const mail = await fakeMail(answered("ok"));
+    await mail.receive({ from: "alice@googlemail.com", messageId: "<first@gmail.com>" });
+
+    await mail.receive({
+      from: "someone@googlemail.com",
+      messageId: "<other@gmail.com>",
+      references: ["<first@gmail.com>"],
+    });
+
+    expect(await getDatabase().select().from(conversations)).toHaveLength(2);
+  });
+
   it("finds the address of the project among the other recipients", async () => {
     const mail = await fakeMail(answered("ok"));
     await seedDatabase(getDatabase());

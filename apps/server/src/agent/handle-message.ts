@@ -31,8 +31,8 @@ import {
 
 import { type AnswerContext, answerProblems, toPlainText } from "./answer-check.ts";
 import type { AgentClient } from "./client.ts";
-import { linkSources, namesIn, unknownLinks } from "./links.ts";
-import { composeReply, filedForReviewReply, whichProjectQuestion } from "./reply.ts";
+import { linkSources, namesIn } from "./links.ts";
+import { composeReply, filedForReviewReply, questionOfTheSystem } from "./reply.ts";
 
 // The length of a question passed to the team when the system forwards the message itself.
 const forwardedQuestionLength = 500;
@@ -174,12 +174,19 @@ function askedForDetails(outcomes: ToolOutcome[]): boolean {
   return outcomes.some((o) => o.tool === "request_clarification" && o.result.ok);
 }
 
-// That question is sent as the model wrote it, but for a link that no source gives.
-function withCheckedQuestion(outcome: ToolOutcome, sources: string[]): ToolOutcome {
-  return outcome.tool === "request_clarification" &&
-    unknownLinks(outcome.question, sources).length > 0
-    ? { ...outcome, question: whichProjectQuestion }
-    : outcome;
+// That question is checked like an answer. Nobody writes it again: code asks its own instead.
+function withCheckedQuestion(
+  outcome: ToolOutcome,
+  { project }: ClassifiedTurn,
+  context: AnswerContext,
+): ToolOutcome {
+  if (outcome.tool !== "request_clarification") {
+    return outcome;
+  }
+  const question = toPlainText(outcome.question);
+  return answerProblems(question, context).length === 0
+    ? { ...outcome, question }
+    : { ...outcome, question: questionOfTheSystem(project.status === "identified") };
 }
 
 function wasForwarded(outcomes: ToolOutcome[]): boolean {
@@ -312,9 +319,8 @@ export async function handleMessage(
     });
   }
   const { answer, result, rejectedAnswers } = run;
-  const outcomes = result.outcomes.map((outcome) =>
-    withCheckedQuestion(outcome, linkSources(turn, result.outcomes, names)),
-  );
+  const context = answerContext(request, result.outcomes, names);
+  const outcomes = result.outcomes.map((outcome) => withCheckedQuestion(outcome, turn, context));
   settings.onAgentRun?.({
     messageId: turn.messageId,
     modelCalls: result.modelCalls,

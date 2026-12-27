@@ -106,7 +106,7 @@ export function createRequestTools(
       safely(async () => ({
         tool: "request_clarification",
         question: input.question,
-        result: await requestClarification(db, turn, input),
+        result: await requestClarification(db, turn),
       })),
     toModelOutput: explained,
     // A question asked to the sender is the answer itself: the agent stops there.

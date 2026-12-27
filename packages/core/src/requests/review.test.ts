@@ -585,7 +585,7 @@ describe("rejectDuplicate", () => {
     await linkAsPossible(2, 1);
     const reference = "REQ-0002";
     await updateRequest(getAppDatabase(), turn, { reference, changes: { priority: "LOW" } });
-    await requestClarification(getAppDatabase(), turn, { question: "Quel navigateur ?" });
+    await requestClarification(getAppDatabase(), turn);
 
     expect(await rejectDuplicate(getAppDatabase(), reviewer, { reference })).toMatchObject({
       ok: true,

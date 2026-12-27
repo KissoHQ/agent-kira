@@ -14,7 +14,6 @@ import {
 import type {
   CreateRequestInput,
   ForwardToTeamInput,
-  RequestClarificationInput,
   RequestReferenceInput,
   UpdateRequestInput,
 } from "./inputs.ts";
@@ -480,7 +479,6 @@ async function stopWaiting(
 export function requestClarification(
   db: Database,
   turn: ClassifiedTurn,
-  input: RequestClarificationInput,
 ): Promise<Result<RequestView, "CLARIFICATION_LIMIT">> {
   return db.transaction(async (tx) => {
     const message = await lockTurnMessage(tx, turn);
@@ -522,7 +520,7 @@ export function requestClarification(
       actorType: "AGENT",
       channel: message.channel,
       messageId: message.id,
-      data: { question: input.question },
+      // Not the question: code may still replace it. The conversation keeps the one that was sent.
     });
     return succeed(await loadView(tx, requestId));
   });

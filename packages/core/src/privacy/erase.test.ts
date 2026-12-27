@@ -170,9 +170,15 @@ describe("erasePerson", () => {
     const turn = classified(
       await prepareTurn(getAppDatabase(), { messageId, trust: "VERIFIED", channelAddress: null }),
     );
-    await requestClarification(getAppDatabase(), turn, {
-      question: "Alice, quel est votre login ?",
-    });
+    await requestClarification(getAppDatabase(), turn);
+    // Until December 2026, the history kept the question.
+    const data = { question: "Alice, quel est votre login ?" };
+    const [{ requestId } = { requestId: "" }] = await getDatabase()
+      .select({ requestId: events.requestId })
+      .from(events);
+    await getDatabase()
+      .insert(events)
+      .values({ requestId, type: "CLARIFICATION_REQUESTED", actorType: "AGENT", messageId, data });
 
     await erasePerson(getDatabase(), personInput.parse({ email: alice }), true);
 
@@ -180,7 +186,7 @@ describe("erasePerson", () => {
       .select({ data: events.data })
       .from(events)
       .where(eq(events.type, "CLARIFICATION_REQUESTED"));
-    expect(asked).toEqual([{ data: {} }]);
+    expect(asked).toEqual([{ data: {} }, { data: {} }]);
   });
 
   it("erases the messages of a sender who is no contact, by their address", async () => {

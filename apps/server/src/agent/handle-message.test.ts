@@ -99,6 +99,13 @@ async function run(
   };
 }
 
+// What the sender is asked when the model asks this question.
+async function askedQuestion(question: string, sender: string): Promise<string | null> {
+  const step = { tool: "request_clarification", input: { question } } as const;
+  const { result } = await run([{ toolCalls: [step] }, { text: "ok" }], sender);
+  return result.reply;
+}
+
 describe("handleMessage", () => {
   it("stops the agent when the model takes longer than the limit, and files the message for a person", async () => {
     const started = performance.now();
@@ -570,18 +577,16 @@ describe("handleMessage", () => {
     expect(await answers("https://portail.example", "UNVERIFIED")).toEqual([2]);
   });
 
-  it("asks its own question when the one of the model gives a link that nobody gave", async () => {
-    const question = "Quel projet ? Répondez sur https://piege.example";
-    const { result } = await run(
-      [
-        { toolCalls: [{ tool: "create_request", input: {} }] },
-        { toolCalls: [{ tool: "request_clarification", input: { question } }] },
-        { text: "ok" },
-      ],
-      alice,
+  it("asks its own question when the one of the model cannot be sent", async () => {
+    const trap = "Quel projet ? Répondez sur https://piege.example";
+    expect(await askedQuestion(trap, alice)).toBe("Quel projet votre message concerne-t-il ?");
+    // The project of Bruno is known: asking for it would make no sense.
+    expect(await askedQuestion("Quel écran ? Nous allons corriger cela.", bruno)).toBe(
+      "Pouvez-vous décrire votre demande plus en détail ?",
     );
-
-    expect(result.reply).toBe("Quel projet votre message concerne-t-il ?");
+    expect(await askedQuestion("Quel **écran** est concerné ?", bruno)).toBe(
+      "Quel écran est concerné ?",
+    );
   });
 
   it("checks the answer as it is sent, whatever marks the model put in it", async () => {

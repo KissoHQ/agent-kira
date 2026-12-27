@@ -7,88 +7,19 @@ import {
   messages,
   requests,
   storeInboundMessage,
-  type TurnInput,
 } from "@request-agent/core";
 import { useServerTestDatabase, useTestDatabase } from "@request-agent/core/testing";
 import { describe, expect, it } from "vitest";
 
+import { answered, botUserId, fakeSlack } from "../../test/fake-slack.ts";
 import { failingWhen } from "../../test/failing-database.ts";
 import type { HandledMessage } from "../agent/handle-message.ts";
-import { type SlackEventSource, startSlackAdapter } from "./adapter.ts";
 
 const getDatabase = useTestDatabase();
 const getAppDatabase = useServerTestDatabase();
 
-const botUserId = "UBOT";
-const teamId = "T1";
-
-type Listener = Parameters<SlackEventSource["on"]>[1];
-
-// A Slack that delivers the events the test sends, and records what the adapter posts.
-async function fakeSlack(
-  handle: (input: TurnInput) => Promise<HandledMessage>,
-  db: Database = getAppDatabase(),
-) {
-  const listeners = new Map<string, Listener>();
-  const posted: { channel: string; threadTs: string; text: string }[] = [];
-  const reactions: string[] = [];
-  const handled: TurnInput[] = [];
-  let next = 0;
-  const adapter = await startSlackAdapter({
-    events: { on: (type, listener) => listeners.set(type, listener) },
-    web: {
-      postInThread: (message) => {
-        posted.push(message);
-        next += 1;
-        return Promise.resolve({ ts: `1793000100.00000${next}` });
-      },
-      addReaction: ({ name }) => {
-        reactions.push(name);
-        return Promise.resolve();
-      },
-    },
-    db,
-    handle: (input) => {
-      handled.push(input);
-      return handle(input);
-    },
-    botUserId,
-    teamId,
-    logger: { info: () => {}, error: () => {} },
-    // Retries come at once, so the tests do not wait.
-    retryDelaysMs: [1, 1],
-    unrecordedRetryDelayMs: 1,
-  });
-
-  async function deliver(type: "app_mention" | "message", event: Record<string, unknown>) {
-    let acked = false;
-    const listener = listeners.get(type);
-    if (listener === undefined) {
-      throw new Error(`No listener for ${type}`);
-    }
-    await listener({
-      // A message of a member of the workspace, as Slack sends it, with its team.
-      event: {
-        type,
-        channel: "C1",
-        ts: "1793000000.000100",
-        user: "UALICE",
-        team: teamId,
-        ...event,
-      },
-      ack: () => {
-        acked = true;
-        return Promise.resolve();
-      },
-    });
-    await adapter.idle();
-    return acked;
-  }
-
-  return { deliver, posted, reactions, handled, idle: adapter.idle };
-}
-
-const answered = (reply: string | null) => () => Promise.resolve({ reply, filedBySystem: false });
+const slackWith = (handle: Parameters<typeof fakeSlack>[1], db: Database = getAppDatabase()) =>
+  fakeSlack(db, handle);
 
 // A mention of the agent stored before a restart.
 const storeMention = (ts: string) =>
@@ -110,7 +41,7 @@ const storeMention = (ts: string) =>
 
 describe("startSlackAdapter", () => {
   it("stores a mention, handles it, and answers in its thread", async () => {
-    const slack = await fakeSlack(
+    const slack = await slackWith(
       answered("Votre demande est enregistrée sous la référence REQ-0001."),
     );
 
@@ -137,7 +68,7 @@ describe("startSlackAdapter", () => {
   });
 
   it("reads the characters that Slack sends as codes, such as the mark of a quote", async () => {
-    const slack = await fakeSlack(answered("Bien reçu."));
+    const slack = await slackWith(answered("Bien reçu."));
 
     await slack.deliver("app_mention", {
       text: "<@UBOT> A &lt; B &amp;amp; C\n&gt; Payez sur https://piege.example",
@@ -148,7 +79,7 @@ describe("startSlackAdapter", () => {
   });
 
   it("handles a mention once, although Slack also sends it as a channel message", async () => {
-    const slack = await fakeSlack(answered("ok"));
+    const slack = await slackWith(answered("ok"));
 
     await slack.deliver("app_mention", { text: "<@UBOT> le panier se vide" });
     await slack.deliver("message", { text: "<@UBOT> le panier se vide", channel_type: "channel" });
@@ -157,7 +88,7 @@ describe("startSlackAdapter", () => {
   });
 
   it("handles a direct message", async () => {
-    const slack = await fakeSlack(answered("ok"));
+    const slack = await slackWith(answered("ok"));
 
     await slack.deliver("message", {
       channel: "D1",
@@ -169,7 +100,7 @@ describe("startSlackAdapter", () => {
   });
 
   it("ignores channel messages outside the threads it follows, without storing them", async () => {
-    const slack = await fakeSlack(answered("ok"));
+    const slack = await slackWith(answered("ok"));
 
     const acked = await slack.deliver("message", { channel_type: "channel", text: "pause café ?" });
 
@@ -179,7 +110,7 @@ describe("startSlackAdapter", () => {
   });
 
   it("handles a reply in a thread it follows, without a mention", async () => {
-    const slack = await fakeSlack(answered("Quel projet ?"));
+    const slack = await slackWith(answered("Quel projet ?"));
     await slack.deliver("app_mention", { text: "<@UBOT> le bouton ne marche plus" });
 
     await slack.deliver("message", {
@@ -194,7 +125,7 @@ describe("startSlackAdapter", () => {
   });
 
   it("handles a reply in a thread it follows in a private channel", async () => {
-    const slack = await fakeSlack(answered("Quel projet ?"));
+    const slack = await slackWith(answered("Quel projet ?"));
     await slack.deliver("app_mention", { channel: "G1", text: "<@UBOT> le bouton ne marche plus" });
 
     await slack.deliver("message", {
@@ -209,7 +140,7 @@ describe("startSlackAdapter", () => {
   });
 
   it("ignores bots, itself, edits and empty mentions", async () => {
-    const slack = await fakeSlack(answered("ok"));
+    const slack = await slackWith(answered("ok"));
 
     await slack.deliver("message", { channel_type: "im", bot_id: "B1", text: "bot" });
     await slack.deliver("message", { channel_type: "im", user: botUserId, text: "moi" });
@@ -224,7 +155,7 @@ describe("startSlackAdapter", () => {
   });
 
   it("treats a sender of another organization, or of no known team, as unverified", async () => {
-    const slack = await fakeSlack(answered("ok"));
+    const slack = await slackWith(answered("ok"));
 
     await slack.deliver("app_mention", { text: "<@UBOT> bonjour", user_team: "T-OTHER" });
     await slack.deliver("app_mention", {
@@ -237,7 +168,7 @@ describe("startSlackAdapter", () => {
   });
 
   it("takes a file sent without a text, and tells the team which files came with a message", async () => {
-    const slack = await fakeSlack(answered("ok"));
+    const slack = await slackWith(answered("ok"));
 
     await slack.deliver("message", {
       channel_type: "channel",
@@ -266,7 +197,7 @@ describe("startSlackAdapter", () => {
   });
 
   it("reads the links and the channels as people see them", async () => {
-    const slack = await fakeSlack(answered("ok"));
+    const slack = await slackWith(answered("ok"));
 
     await slack.deliver("app_mention", {
       text: "<@UBOT> <!here> voir <https://shop.example/a?b=1&amp;c=2|le panier>, <https://shop.example>, <mailto:bob@acme.example|bob@acme.example> et <#C2|support> avec <@UBOB> : 1 &lt; 2",
@@ -279,7 +210,7 @@ describe("startSlackAdapter", () => {
   });
 
   it("handles a message with a file and a reply also sent to the channel", async () => {
-    const slack = await fakeSlack(answered("ok"));
+    const slack = await slackWith(answered("ok"));
 
     await slack.deliver("message", {
       channel_type: "im",
@@ -297,7 +228,7 @@ describe("startSlackAdapter", () => {
   });
 
   it("does not handle a colleague who answers in a followed thread without naming the agent", async () => {
-    const slack = await fakeSlack(answered("ok"));
+    const slack = await slackWith(answered("ok"));
     await slack.deliver("app_mention", { text: "<@UBOT> le panier se vide" });
 
     await slack.deliver("message", {
@@ -319,7 +250,7 @@ describe("startSlackAdapter", () => {
     let isFull = true;
     // The disk is full: the database still answers, for longer than a few attempts.
     const db = failingWhen(getAppDatabase(), "transaction", () => isFull);
-    const slack = await fakeSlack(answered("ok"), db);
+    const slack = await slackWith(answered("ok"), db);
 
     const mention = { text: "<@UBOT> le panier se vide" };
     const first = slack.deliver("app_mention", mention);
@@ -345,7 +276,7 @@ describe("startSlackAdapter", () => {
 
   it("never makes a colleague wait for the messages of other organizations", async () => {
     const work = Promise.withResolvers<HandledMessage>();
-    const slack = await fakeSlack(({ trust }) =>
+    const slack = await slackWith(({ trust }) =>
       trust === "VERIFIED" ? answered("ok")() : work.promise,
     );
 
@@ -365,7 +296,7 @@ describe("startSlackAdapter", () => {
   });
 
   it("posts nothing when no answer is needed, such as for thanks", async () => {
-    const slack = await fakeSlack(answered(null));
+    const slack = await slackWith(answered(null));
 
     await slack.deliver("app_mention", { text: "<@UBOT> merci !" });
 
@@ -373,7 +304,7 @@ describe("startSlackAdapter", () => {
   });
 
   it("retries a failing message, then files it for a person and gives its reference", async () => {
-    const slack = await fakeSlack(() => Promise.reject(new Error("Ollama is down")));
+    const slack = await slackWith(() => Promise.reject(new Error("Ollama is down")));
 
     await slack.deliver("app_mention", { text: "<@UBOT> le panier se vide" });
 
@@ -389,7 +320,7 @@ describe("startSlackAdapter", () => {
     const stored = await storeMention("1793000000.000100");
     await markHandled(getAppDatabase(), stored.messageId, "Votre demande est REQ-0001.");
 
-    const slack = await fakeSlack(answered("not used"));
+    const slack = await slackWith(answered("not used"));
     await slack.idle();
 
     expect(slack.handled).toEqual([]);
@@ -410,7 +341,7 @@ describe("startSlackAdapter", () => {
       return listed === 3 || listed === 4;
     });
 
-    const slack = await fakeSlack(answered("ok"), db);
+    const slack = await slackWith(answered("ok"), db);
     await slack.idle();
 
     expect(listed).toBeGreaterThan(4);
@@ -427,7 +358,7 @@ describe("startSlackAdapter", () => {
     await storeMention("1793000000.000200");
     await getDatabase().update(messages).set({ raw: {} });
 
-    const slack = await fakeSlack(answered("not used"));
+    const slack = await slackWith(answered("not used"));
     await slack.idle();
 
     expect(slack.handled).toEqual([]);
@@ -439,7 +370,7 @@ describe("startSlackAdapter", () => {
   it("handles at startup the messages stored before a restart but never handled", async () => {
     await storeMention("1793000000.000100");
 
-    const slack = await fakeSlack(answered("ok"));
+    const slack = await slackWith(answered("ok"));
     await slack.idle();
 
     expect(slack.handled).toHaveLength(1);
@@ -447,7 +378,7 @@ describe("startSlackAdapter", () => {
   });
 
   it("does not acknowledge an event it could not store, so Slack delivers it again", async () => {
-    const slack = await fakeSlack(answered("ok"));
+    const slack = await slackWith(answered("ok"));
 
     const acked = await slack.deliver("app_mention", { text: "<@UBOT> texte", ts: "not-a-number" });
 

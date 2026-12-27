@@ -1,8 +1,9 @@
 import { EventEmitter } from "node:events";
 
+import { WebClient } from "@slack/web-api";
 import { describe, expect, it } from "vitest";
 
-import { escapeForSlack, keepConnected, openSocket } from "./connect.ts";
+import { escapeForSlack, keepConnected, openSocket, slackHistory } from "./connect.ts";
 
 describe("escapeForSlack", () => {
   it("keeps a text written by the model from notifying a channel or hiding a link", () => {
@@ -40,6 +41,61 @@ function fakeSocket(outcomes: ("connects" | "is refused" | "closes at once")[]) 
     },
   };
 }
+
+// A Slack that gives these answers, one after the other.
+function historyWith(answers: Record<string, unknown>[]) {
+  const calls: string[] = [];
+  const client = new WebClient("xoxb-test", {
+    retryConfig: { retries: 0 },
+    fetch: async (url, init) => {
+      const request = new Request(url, init);
+      calls.push(`${new URL(request.url).pathname}?${await request.text()}`);
+      return Response.json(answers.shift() ?? { ok: true });
+    },
+  });
+  return { history: slackHistory(client), calls };
+}
+
+describe("slackHistory", () => {
+  it("reads a channel and a thread to their last page, from the time given", async () => {
+    const { history, calls } = historyWith([
+      { ok: true, messages: [{ ts: "2" }], response_metadata: { next_cursor: "next=" } },
+      { ok: true, messages: [{ ts: "1" }], response_metadata: { next_cursor: "" } },
+      { ok: true, messages: [{ ts: "3" }] },
+    ]);
+    const since = new Date("2026-12-20T10:00:00.250Z");
+
+    expect(await history.messages("C1", since)).toEqual([{ ts: "2" }, { ts: "1" }]);
+    expect(await history.replies("C1", "1793000000.000100", since)).toEqual([{ ts: "3" }]);
+
+    expect(calls).toEqual([
+      "/api/conversations.history?channel=C1&oldest=1797760800.250000&limit=200",
+      "/api/conversations.history?channel=C1&oldest=1797760800.250000&limit=200&cursor=next%3D",
+      "/api/conversations.replies?channel=C1&ts=1793000000.000100&oldest=1797760800.250000&limit=200",
+    ]);
+  });
+
+  it("lists the channels, and tells when the app has no right to", async () => {
+    const { history } = historyWith([
+      {
+        ok: true,
+        channels: [
+          { id: "C1", is_ext_shared: true },
+          { id: "D1", is_im: true },
+        ],
+      },
+      { ok: false, error: "missing_scope", needed: "channels:read" },
+      { ok: false, error: "invalid_auth" },
+    ]);
+
+    expect(await history.channels()).toEqual([
+      { id: "C1", isDirect: false, isShared: true },
+      { id: "D1", isDirect: true, isShared: false },
+    ]);
+    expect(await history.channels()).toBeUndefined();
+    await expect(history.channels()).rejects.toThrow("invalid_auth");
+  });
+});
 
 describe("openSocket", () => {
   it("tells that a connection is lost, and does not open it again by itself", () => {

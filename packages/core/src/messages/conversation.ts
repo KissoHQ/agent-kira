@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, max } from "drizzle-orm";
+import { and, asc, eq, inArray, lte, max } from "drizzle-orm";
 
 import type { Database } from "../db/client.ts";
 import { attachments, conversations, events, messages, requests } from "../db/schema.ts";
@@ -137,14 +137,16 @@ export async function conversationSenders(
   return rows.map((row) => row.sender);
 }
 
-// Whether this sender already wrote in the conversation. In a thread the agent follows, a message
-// of someone who never wrote to it, such as a colleague of the team answering the client, is not
-// handled as a new message to the agent.
+// Whether this sender already wrote in the conversation, up to that time. In a thread the agent
+// follows, a message of someone who never wrote to it, such as a colleague of the team answering the
+// client, is not handled as a new message to the agent. Neither is it when it is read again later, once
+// its sender has written to the agent.
 export async function hasWrittenIn(
   db: Database,
   channel: Channel,
   externalId: string,
   sender: string,
+  until: Date,
 ): Promise<boolean> {
   const conversationId = await findConversation(db, channel, externalId);
   if (conversationId === undefined) {
@@ -158,6 +160,7 @@ export async function hasWrittenIn(
         eq(messages.conversationId, conversationId),
         eq(messages.direction, "INBOUND"),
         eq(messages.sender, sender),
+        lte(messages.sentAt, until),
       ),
     )
     .limit(1);

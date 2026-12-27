@@ -145,17 +145,18 @@ describe("conversationSenders", () => {
 
 describe("hasWrittenIn", () => {
   it("tells whether a sender already wrote in the conversation", async () => {
+    const later = new Date(Date.now() + 60_000);
     await storeInboundMessage(getAppDatabase(), widgetMessage("c6", "Bonjour"));
     await storeOutboundMessage(getAppDatabase(), {
       ...widgetMessage("c6", "Réponse"),
       sender: "agent",
     });
 
-    expect(await hasWrittenIn(getAppDatabase(), "WIDGET", "c6", bruno)).toBe(true);
-    expect(await hasWrittenIn(getAppDatabase(), "WIDGET", "c6", "agent")).toBe(false);
-    expect(await hasWrittenIn(getAppDatabase(), "WIDGET", "c6", "other@globex.example")).toBe(
-      false,
-    );
-    expect(await hasWrittenIn(getAppDatabase(), "WIDGET", "none", bruno)).toBe(false);
+    expect(await hasWrittenIn(getAppDatabase(), "WIDGET", "c6", bruno, later)).toBe(true);
+    expect(await hasWrittenIn(getAppDatabase(), "WIDGET", "c6", "agent", later)).toBe(false);
+    expect(
+      await hasWrittenIn(getAppDatabase(), "WIDGET", "c6", "other@globex.example", later),
+    ).toBe(false);
+    expect(await hasWrittenIn(getAppDatabase(), "WIDGET", "none", bruno, later)).toBe(false);
   });
 });

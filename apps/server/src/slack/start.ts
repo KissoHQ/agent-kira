@@ -3,7 +3,7 @@ import { describeError } from "@request-agent/core";
 import type { ChannelContext } from "../channel.ts";
 import { loadSlackTokens } from "../config.ts";
 import { retryUntilDone } from "../retry.ts";
-import { startSlackAdapter } from "./adapter.ts";
+import { type SlackAdapter, startSlackAdapter } from "./adapter.ts";
 import { connectSlack } from "./connect.ts";
 
 // Connects the agent to Slack when the Slack tokens are configured. Returns false otherwise, so
@@ -25,7 +25,16 @@ export async function startSlackIfConfigured({
   const onFailure = (step: string) => (error: unknown, attempt: number) => {
     logger.error(`Slack could not ${step}, attempt ${attempt}`, { error: describeError(error) });
   };
-  const connection = { onConnection, onFailure: onFailure("open its connection") };
+  let adapter: SlackAdapter | undefined;
+  const connection = {
+    onConnection: (isConnected: boolean) => {
+      onConnection(isConnected);
+      if (isConnected) {
+        adapter?.connected();
+      }
+    },
+    onFailure: onFailure("open its connection"),
+  };
   const slack = await retryUntilDone(() => connectSlack(tokens, connection), {
     onFailure: onFailure("check the bot token"),
   });
@@ -33,9 +42,10 @@ export async function startSlackIfConfigured({
     return false;
   }
   onStop(() => slack.close());
-  await startSlackAdapter({
+  adapter = await startSlackAdapter({
     events: slack.events,
     web: slack.web,
+    history: slack.history,
     db,
     botUserId: slack.botUserId,
     teamId: slack.teamId,

@@ -209,6 +209,17 @@ How far the agent has read an IMAP mailbox, so it finds the new emails even when
 
 It is not linked to the other tables.
 
+### `slack_cursors`
+
+Until when every message sent to the agent on Slack was received, so the server finds those sent while it was off. Only the server reads and writes it.
+
+| Column           | Description                                      |
+| ---------------- | ------------------------------------------------ |
+| `workspace`      | ID of the Slack workspace, such as `T0123456789` |
+| `received_until` | Nothing written before this time is missing      |
+
+It is not linked to the other tables.
+
 ### `model_ends`
 
 The day the service that runs a model in use will stop it. The server asks the service each day, and only the server writes it; the web interface tells the administrators ([Web interface](../README.md#web-interface)).

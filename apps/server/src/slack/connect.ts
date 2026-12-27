@@ -3,10 +3,13 @@ import { WebClient } from "@slack/web-api";
 
 import { retryUntilDone } from "../retry.ts";
 import type { SlackEventSource, SlackWebApi } from "./adapter.ts";
+import type { SlackChannel, SlackHistory } from "./catch-up.ts";
+import { isMissingRight } from "./errors.ts";
 
 export interface SlackConnection {
   events: SlackEventSource;
   web: SlackWebApi;
+  history: SlackHistory;
   botUserId: string;
   teamId: string;
   // Resolves once connected, whatever the number of attempts. The connection is then opened again each
@@ -89,6 +92,84 @@ type ClientOptions = NonNullable<ConstructorParameters<typeof WebClient>[1]>;
 export const openSocket = (appToken: string, clientOptions: ClientOptions) =>
   new SocketModeClient({ appToken, autoReconnectEnabled: false, clientOptions });
 
+// As many as Slack recommends to ask for at once.
+const pageSize = 200;
+
+// Slack writes a time in seconds, with microseconds after the dot.
+const slackTime = (date: Date) => (date.getTime() / 1000).toFixed(6);
+
+interface Page {
+  response_metadata?: { next_cursor?: string };
+}
+
+// Reads a list to its end, one page after the other.
+async function everyPage<Answer extends Page, Item>(
+  read: (cursor: { cursor?: string }) => Promise<Answer>,
+  itemsOf: (answer: Answer) => Item[] | undefined,
+): Promise<Item[]> {
+  const items: Item[] = [];
+  let cursor: string | undefined;
+  do {
+    // oxlint-disable-next-line no-await-in-loop
+    const answer = await read(cursor === undefined ? {} : { cursor });
+    items.push(...(itemsOf(answer) ?? []));
+    // Empty on the last page.
+    cursor = answer.response_metadata?.next_cursor || undefined;
+  } while (cursor !== undefined);
+  return items;
+}
+
+// Reads again what was written in Slack.
+export function slackHistory(client: WebClient): SlackHistory {
+  return {
+    channels: async () => {
+      try {
+        const channels = await everyPage(
+          (page) =>
+            client.users.conversations({
+              types: "public_channel,private_channel,im",
+              exclude_archived: true,
+              limit: pageSize,
+              ...page,
+            }),
+          (answer) => answer.channels,
+        );
+        return channels.flatMap(({ id, is_im: isIm, is_ext_shared: isShared }): SlackChannel[] =>
+          id === undefined ? [] : [{ id, isDirect: isIm === true, isShared: isShared === true }],
+        );
+      } catch (error) {
+        if (isMissingRight(error)) {
+          return undefined;
+        }
+        throw error;
+      }
+    },
+    messages: (channel, since) =>
+      everyPage(
+        (page) =>
+          client.conversations.history({
+            channel,
+            oldest: slackTime(since),
+            limit: pageSize,
+            ...page,
+          }),
+        (answer) => answer.messages,
+      ),
+    replies: (channel, threadTs, since) =>
+      everyPage(
+        (page) =>
+          client.conversations.replies({
+            channel,
+            ts: threadTs,
+            oldest: slackTime(since),
+            limit: pageSize,
+            ...page,
+          }),
+        (answer) => answer.messages,
+      ),
+  };
+}
+
 // Opens the Socket Mode connection: the server connects to Slack, so no public address is needed.
 // Events arrive on a connection authenticated by the app token, so their sender is the Slack user.
 export async function connectSlack(
@@ -105,7 +186,11 @@ export async function connectSlack(
     throw new Error("Slack did not return the identity of the bot");
   }
   const socket = openSocket(tokens.appToken, clientOptions);
+  // A client of its own: when Slack asks for a pause, a client holds all its calls, and reading must not
+  // hold the answers. It then goes on by itself.
+  const reader = new WebClient(tokens.botToken, { ...clientOptions, retryConfig: { retries: 3 } });
   return {
+    history: slackHistory(reader),
     botUserId: identity.user_id,
     teamId: identity.team_id,
     events: {

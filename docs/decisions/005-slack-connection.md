@@ -38,9 +38,25 @@ Collaborators must be able to drive the system from Slack: create a request, add
 - A message whose handling is interrupted by a restart is taken up at the next start: its answer is sent when it was already written, otherwise the message is handled again.
 - Slack closes each connection after some hours. The server opens the next one itself at once and, while Slack refuses it, tries again after 10 seconds, then waits longer each time, up to 5 minutes. The client of Slack can do it (`autoReconnectEnabled`), but in version 3.1 an attempt that Slack refuses fails without anyone to catch it, which stops the whole server. While the connection is lost, `/ready` says that Slack is in error.
 
+## Revision: messages sent while the server is off (December 2026)
+
+Slack delivers an event again [three times over about six minutes](https://docs.slack.dev/apis/events-api/#retries), then gives it up: a message sent during a longer cut never came, and its sender waited for nothing.
+
+| Option                                                                 | Assessment                                                                                                                                                                                                     |
+| ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The setting **Delayed Events** of the app, a retry each hour for a day | Set by hand in Slack, limited to a day, and not documented for Socket Mode. An event received then lost, such as by a restart while the database was down, would not come back                                 |
+| A second server, always on                                             | The server keeps counts in memory and runs once                                                                                                                                                                |
+| **Read the conversations again at each connection**                    | **Chosen.** `conversations.history` and `conversations.replies` give what was written since a time kept in the database. A message already stored is recognized by its ID, so reading too much changes nothing |
+
+- The time moves forward only once everything was read and stored. After a failure, the reading starts again; at the first connection, nothing earlier is read.
+- A message found this way follows the same path as an event, in the order it was written. Someone who wrote in a thread before they first wrote to the agent there is still not handled.
+- `conversations.history` finds a message by its own date: a thread started in the last 7 days is read again when it has new replies, and an older one when the agent takes part in it. A mention written during a cut, in an older thread where the agent never was, is not found.
+- Slack documents the team of a sender for an event, not for a message read again. In a channel shared with another organization, a message found this way is therefore not verified, and waits for a person. Neither is any of them while the app has no right to list the channels, since the server then cannot tell which ones are shared.
+
 ## Sources
 
 - [Slack Socket Mode](https://docs.slack.dev/apis/events-api/using-socket-mode/)
+- [`conversations.history`](https://docs.slack.dev/reference/methods/conversations.history/), [`conversations.replies`](https://docs.slack.dev/reference/methods/conversations.replies/) and [`users.conversations`](https://docs.slack.dev/reference/methods/users.conversations/), read on 2026-12-27
 - [`@slack/socket-mode`](https://www.npmjs.com/package/@slack/socket-mode) and [`@slack/web-api`](https://www.npmjs.com/package/@slack/web-api)
 - [Mastra Slack channel](https://mastra.ai/docs/channels)
 - [Slack `app_mention` event](https://docs.slack.dev/reference/events/app_mention/) and [`message` event](https://docs.slack.dev/reference/events/message/)

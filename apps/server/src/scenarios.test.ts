@@ -22,6 +22,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { useAgent } from "../test/agent.ts";
 import { rawEmail } from "../test/emails.ts";
+import { nothingWritten } from "../test/fake-slack.ts";
 import { type HandledMessage, handleMessage } from "./agent/handle-message.ts";
 import { type OutgoingEmail, type ReceivedEmail, startEmailAdapter } from "./email/adapter.ts";
 import { type SlackEventSource, startSlackAdapter } from "./slack/adapter.ts";
@@ -133,6 +134,7 @@ async function slackChannel(handle: Handler) {
       },
       addReaction: () => Promise.resolve(),
     },
+    history: nothingWritten,
     db: getAppDatabase(),
     handle,
     botUserId: "UBOT",

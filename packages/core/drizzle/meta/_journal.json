@@ -127,6 +127,13 @@
       "when": 1798367593916,
       "tag": "0017_model_ends",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1798404054504,
+      "tag": "0018_slack_cursors",
+      "breakpoints": true
     }
   ]
 }

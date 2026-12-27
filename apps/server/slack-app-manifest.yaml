@@ -23,6 +23,10 @@ oauth_config:
       - groups:history
       # Direct messages to the agent.
       - im:history
+      # The list of the conversations above, to read the messages sent while the server was off.
+      - channels:read
+      - groups:read
+      - im:read
       # Answers in threads.
       - chat:write
       # The reaction that tells the sender the message is being handled.

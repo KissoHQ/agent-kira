@@ -396,6 +396,15 @@ export const mailboxCursors = pgTable("mailbox_cursors", {
   updatedAt: updatedAt(),
 });
 
+// Until when every message sent to the agent on Slack was received. Slack does not keep the messages for
+// a program that is off: at each connection, the server reads what was written since then.
+export const slackCursors = pgTable("slack_cursors", {
+  // The ID of the workspace, such as T0123456789.
+  workspace: text("workspace").primaryKey(),
+  receivedUntil: timestamp("received_until", { withTimezone: true }).notNull(),
+  updatedAt: updatedAt(),
+});
+
 // Size of the vectors of the embedding model, qwen3-embedding:0.6b (decision 010).
 export const embeddingDimensions = 1024;
 

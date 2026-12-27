@@ -160,6 +160,12 @@ export {
   type MailboxCursor,
   saveMailboxCursor,
 } from "./messages/mailbox-cursor.ts";
+export {
+  getSlackCursor,
+  listSlackThreads,
+  saveSlackCursor,
+  type SlackThread,
+} from "./messages/slack-cursor.ts";
 export { assessDuplicate, linkSimilarRequest } from "./requests/duplicates.ts";
 export {
   listReviewQueue,

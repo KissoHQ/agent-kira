@@ -262,7 +262,7 @@ docker compose -f compose.production.yaml exec web node -e "fetch('http://127.0.
 
 ### Updating
 
-An update stops the server first, then the agent. A message in progress has 25 seconds to end; a longer one, such as with a model on a CPU, is cut, and handled from its start once the server is back. The emails received meanwhile wait in the mailbox. The widget and the web interface do not answer for a minute or so, and KIRA does not look for the messages sent on Slack during that time: choose a quiet moment.
+An update stops the server first, then the agent. A message in progress has 25 seconds to end; a longer one, such as with a model on a CPU, is cut, and handled from its start once the server is back. The emails received meanwhile wait in the mailbox. So do the messages sent on Slack, which KIRA reads once it is back ([Connecting Slack](#connecting-slack)). The widget and the web interface do not answer for a minute or so: choose a quiet moment.
 
 1. [Copy the database](#maintenance), and wait for the end of the copy: the migrations cannot run during one. They wait for it for about 10 minutes, then give up.
 2. Check the settings: KIRA refuses to start with these, which earlier versions accepted.
@@ -325,7 +325,7 @@ Get the version of the code to run, the one of the copy or a later one, and star
 
 - erase again the people erased since the copy: it still holds their data;
 - expect the answers that waited to be sent at the time of the copy to go out, and the messages not handled yet then to be handled, again if they had been since;
-- expect the emails received since the copy to be read and answered again. The messages of Slack and of the widget received since then are only in the database set aside;
+- expect the emails and the messages of Slack received since the copy to be read and answered again, up to 30 days for Slack. Those of the widget are only in the database set aside;
 - once all is checked, delete `attachments-replaced.tgz` and the database set aside, which hold personal data: `docker compose -f compose.production.yaml exec postgres dropdb -U request_agent request_agent_replaced`.
 
 ### One container each
@@ -407,6 +407,8 @@ The agent connects to Slack in Socket Mode: the server opens the connection, so 
 6. In Slack, invite the bot to a channel with `/invite @Request agent`, then mention it, or send it a direct message.
 
 The agent handles mentions, direct messages, messages with a file, and replies in the threads it already takes part in, from people who already wrote to it there: a colleague who answers in the thread without naming the agent is not handled. It ignores the other messages of a channel, without storing them. It adds 👀 to a message it handles, then answers in its thread, usually 2 to 7 minutes later on a CPU. Its answers are posted as plain text: they cannot notify a channel or hide a link.
+
+A message sent while the server is off, such as during an update, is read once it is back, and answered then: at each connection, the server reads what was written since the last one, up to 30 days before, in the conversations the agent is in. For this, the app needs the rights `channels:read`, `groups:read` and `im:read`. An app created before them keeps working, but only finds these messages in the channels where the agent already received one, and gives them to a person as unverified; the log says so: in the settings of the app, under **App Manifest**, paste the file again, then choose **Install App** and **Reinstall**. The two tokens stay the same.
 
 A Slack user only gets rights when a contact with their Slack member ID exists, and when Slack says they belong to the workspace of the app: a person of another organization, such as in a Slack Connect channel, is unverified. An administrator sets the Slack member ID of a contact, and the channels dedicated to a project, in the web interface.
 
@@ -595,6 +597,7 @@ agent-kira/
 │           ├── slack/
 │           │   ├── events.ts       Which Slack events reach the agent
 │           │   ├── adapter.ts      Stores, queues and answers Slack messages
+│           │   ├── catch-up.ts     Reads the messages sent while the server was off
 │           │   ├── connect.ts      Socket Mode and Web API clients
 │           │   └── start.ts        Starts Slack with the server when it is configured
 │           └── agent/
@@ -620,7 +623,8 @@ agent-kira/
 │       │   │   ├── conversation.ts What a conversation said, where it started, who wrote in it
 │       │   │   ├── storable.ts     Replaces the characters PostgreSQL refuses
 │       │   │   ├── handling.ts     Which messages are handled, and the attempts
-│       │   │   └── mailbox-cursor.ts  How far the agent has read its mailbox
+│       │   │   ├── mailbox-cursor.ts  How far the agent has read its mailbox
+│       │   │   └── slack-cursor.ts    Until when the messages of Slack were received
 │       │   ├── contacts/
 │       │   │   ├── save-contact.ts Registers a person who writes to the agent
 │       │   │   └── membership.ts   Whether a person works on a project

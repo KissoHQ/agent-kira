@@ -297,6 +297,17 @@ describe("checkSender", () => {
     });
   });
 
+  it.each(["acme%2Eexample", "acme.example\\.evil.example"])(
+    "does not read a known domain in a result about %s",
+    async (domain) => {
+      const email = await acme.sign(await rawEmail({}));
+
+      expect(await check(`mx.requests.example; dmarc=pass header.from=${domain}`, email)).toEqual(
+        unverified,
+      );
+    },
+  );
+
   it("accepts the signature of the parent domain, and not of a domain below", async () => {
     const parent = await acme.sign(await rawEmail({ from: "alice.martin@paris.acme.example" }));
     const results = "mx.requests.example; dmarc=pass header.from=paris.acme.example";

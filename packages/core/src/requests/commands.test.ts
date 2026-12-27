@@ -1,4 +1,4 @@
-import { asc, eq, inArray, sql } from "drizzle-orm";
+import { asc, count, eq, inArray, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { alice, bruno, chloeSlackId, classified, storeMessage } from "../../test/fixtures.ts";
@@ -18,6 +18,8 @@ import {
   updateRequest,
 } from "./commands.ts";
 import type { CreateRequestInput } from "./inputs.ts";
+import { changeRequestStatus } from "./console.ts";
+import { markDuplicate, reviewRequest } from "./review.ts";
 import { prepareTurn, type Trust } from "./turn.ts";
 
 const getDatabase = useTestDatabase();
@@ -653,7 +655,7 @@ const requestIdsOf = async (sender: string) => {
   return new Set(rows.map((row) => row.requestId));
 };
 const fileBeyondLimit = async (...args: Parameters<typeof turnFor>) =>
-  fileMessageBeyondLimit(getAppDatabase(), await turnFor(...args));
+  fileMessageBeyondLimit(getAppDatabase(), await turnFor(...args), args[1]?.trust ?? "VERIFIED");
 
 describe("fileMessageBeyondLimit", () => {
   const eve = "eve@evil.example";
@@ -687,6 +689,64 @@ describe("fileMessageBeyondLimit", () => {
     expect(request).toMatchObject({ needsReview: true });
   });
 
+  it("never adds a forged message to the request of a verified stranger", async () => {
+    await fileBeyondLimit(eve, { thread: "t-1" });
+    await fileBeyondLimit(eve, { trust: "UNVERIFIED", thread: "t-1" });
+    await fileBeyondLimit(eve, { trust: "UNVERIFIED", thread: "t-2" });
+    await fileBeyondLimit(eve, { thread: "t-2" });
+
+    const sizes = await getDatabase()
+      .select({ requestId: messages.requestId, size: count() })
+      .from(messages)
+      .groupBy(messages.requestId);
+    expect(sizes.map(({ size }) => size)).toEqual([2, 2]);
+  });
+
+  it("no longer waits for information once the person answered", async () => {
+    const turn = await turnFor(bruno, { thread: "t-1" });
+    await requestClarification(getAppDatabase(), turn, { question: "Quel navigateur ?" });
+    await fileBeyondLimit(bruno, { thread: "t-1", text: "Firefox." });
+
+    const [request, ...others] = await getDatabase().select().from(requests);
+    expect(others).toEqual([]);
+    expect(request).toMatchObject({ status: "NEW", needsReview: true });
+  });
+
+  it("lets a person close a request that still receives messages", async () => {
+    await fileBeyondLimit(eve, { trust: "UNVERIFIED", thread: "t-1" });
+    const [opened] = await getDatabase().select().from(requests);
+    await fileBeyondLimit(eve, { trust: "UNVERIFIED", thread: "t-2" });
+
+    const [request] = await getDatabase().select().from(requests);
+    expect(request?.updatedAt).toEqual(opened?.updatedAt);
+  });
+
+  it("puts back in the queue a gathering that a person closed as a duplicate, then opened again", async () => {
+    await createRequest(getAppDatabase(), await turnFor(bruno), {});
+    await fileBeyondLimit(eve, { trust: "UNVERIFIED", thread: "t-1" });
+    const reviewer = { contactId: null };
+    const reference = "REQ-0002";
+    await markDuplicate(getAppDatabase(), reviewer, { reference, duplicateOf: "REQ-0001" });
+    await changeRequestStatus(getAppDatabase(), reviewer, { reference, status: "NEW" });
+    await fileBeyondLimit(eve, { trust: "UNVERIFIED", thread: "t-2" });
+
+    expect((await requestIdsOf(eve)).size).toBe(1);
+    const [gathering] = await getDatabase().select().from(requests).where(eq(requests.number, 2));
+    expect(gathering).toMatchObject({ status: "NEW", needsReview: true });
+  });
+
+  it("starts another request once a person reviewed the first one", async () => {
+    await fileBeyondLimit(eve, { trust: "UNVERIFIED", thread: "t-1" });
+    await reviewRequest(
+      getAppDatabase(),
+      { contactId: null },
+      { reference: "REQ-0001", changes: {} },
+    );
+    await fileBeyondLimit(eve, { trust: "UNVERIFIED", thread: "t-2" });
+
+    expect((await requestIdsOf(eve)).size).toBe(2);
+  });
+
   it("starts another request once the first one is closed, or a day later", async () => {
     await fileBeyondLimit(eve, { trust: "UNVERIFIED", thread: "t-1" });
     await getDatabase().update(requests).set({ status: "CLOSED" });
@@ -701,8 +761,8 @@ describe("fileMessageBeyondLimit", () => {
 
   it("changes nothing for a message already filed", async () => {
     const turn = await turnFor(eve, { trust: "UNVERIFIED" });
-    await fileMessageBeyondLimit(getAppDatabase(), turn);
-    await fileMessageBeyondLimit(getAppDatabase(), turn);
+    await fileMessageBeyondLimit(getAppDatabase(), turn, "UNVERIFIED");
+    await fileMessageBeyondLimit(getAppDatabase(), turn, "UNVERIFIED");
 
     expect(await getDatabase().select().from(requests)).toHaveLength(1);
     expect(await getDatabase().select().from(events)).toHaveLength(2);

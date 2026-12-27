@@ -20,7 +20,7 @@ import type {
 } from "./inputs.ts";
 import { findConversationRequestId } from "./queries.ts";
 import { parseReference } from "./reference.ts";
-import { assignableProjectIds, type Turn } from "./turn.ts";
+import { assignableProjectIds, type Trust, type Turn } from "./turn.ts";
 import {
   fail,
   type RequestView,
@@ -130,10 +130,10 @@ async function insertRequest(
   message: TurnMessage,
   projectId: string | null,
   status: RequestStatus,
-  extraReasons: ReviewReason[] = [],
-  duplicateOf?: string,
+  extra: { reasons?: ReviewReason[]; duplicateOf?: string | undefined; trust?: Trust } = {},
 ): Promise<string> {
   const { classification } = turn;
+  const { reasons: extraReasons = [], duplicateOf, trust } = extra;
   const reasons = [...reviewReasons(turn, projectId), ...extraReasons];
   const [request] = await tx
     .insert(requests)
@@ -178,6 +178,7 @@ async function insertRequest(
         reviewReasons: reasons,
         model: classification.model,
         promptVersion: classification.promptVersion,
+        ...(trust === undefined ? {} : { trust }),
       },
     },
   ]);
@@ -244,15 +245,9 @@ export function createRequest(
         duplicate: true,
       });
     }
-    const requestId = await insertRequest(
-      tx,
-      turn,
-      message,
-      project.value,
-      "NEW",
-      [],
-      duplicateOf?.id,
-    );
+    const requestId = await insertRequest(tx, turn, message, project.value, "NEW", {
+      duplicateOf: duplicateOf?.id,
+    });
     return succeed({ request: await loadView(tx, requestId), created: true, duplicate: false });
   });
 }
@@ -270,7 +265,7 @@ export function fileUnhandledMessage(
       return undefined;
     }
     const project = turn.project.status === "identified" ? turn.project.projectId : null;
-    const requestId = await insertRequest(tx, turn, message, project, "NEW", [reason]);
+    const requestId = await insertRequest(tx, turn, message, project, "NEW", { reasons: [reason] });
     return loadView(tx, requestId);
   });
 }
@@ -278,21 +273,33 @@ export function fileUnhandledMessage(
 // Someone who writes too much has their messages beyond the limit gathered for this long.
 const gatheringMs = 24 * 60 * 60 * 1000;
 
-export const isBeyondLimit = sql`exists (
+// Whether a request only holds messages beyond the limit, that nobody looked at yet.
+export const isBeyondLimit = sql<boolean>`(exists (
   select from ${events}
   where ${events.requestId} = ${requests.id} and ${events.type} = 'CLASSIFIED'
     and ${events.data} @> '{"reviewReasons": ["TOO_MANY_MESSAGES"]}'
+) and not exists (
+  select from ${events} where ${events.requestId} = ${requests.id} and ${events.type} = 'REVIEWED'
+))`;
+
+const wasSentWith = (trust: Trust) => sql`exists (
+  select from ${events}
+  where ${events.requestId} = ${requests.id} and ${events.type} = 'CLASSIFIED'
+    and ${events.data} @> ${JSON.stringify({ trust })}::jsonb
 )`;
 
 // The open request of the same sender that a message beyond the limit joins: the one of its
-// conversation, or the one that gathers their messages of the day beyond the limit.
-async function requestToJoin(
-  tx: Transaction,
-  turn: Turn,
-  message: TurnMessage,
-): Promise<{ id: string; needsReview: boolean } | undefined> {
+// conversation, or the one that gathers their messages of the day beyond the limit. An email may be
+// written under the name of someone else: it only joins those that were not verified either.
+async function requestToJoin(tx: Transaction, turn: Turn, message: TurnMessage, trust: Trust) {
+  const isProved = turn.actor.kind === "contact" || message.channel !== "EMAIL";
   const [request] = await tx
-    .select({ id: requests.id, needsReview: requests.needsReview })
+    .select({
+      id: requests.id,
+      status: requests.status,
+      needsReview: requests.needsReview,
+      isBeyondLimit,
+    })
     .from(requests)
     .innerJoin(messages, eq(messages.requestId, requests.id))
     .where(
@@ -304,8 +311,12 @@ async function requestToJoin(
           : isNull(requests.requesterContactId),
         inArray(requests.status, [...openStatuses]),
         or(
-          eq(messages.conversationId, message.conversationId),
-          and(gt(requests.createdAt, new Date(Date.now() - gatheringMs)), isBeyondLimit),
+          isProved ? eq(messages.conversationId, message.conversationId) : undefined,
+          and(
+            gt(requests.createdAt, new Date(Date.now() - gatheringMs)),
+            isBeyondLimit,
+            wasSentWith(trust),
+          ),
         ),
       ),
     )
@@ -317,16 +328,23 @@ async function requestToJoin(
 
 // Files a message beyond the limit of its sender for a person, without the model. Those of one sender
 // are gathered in one request, so a flood does not hide the requests of everyone else.
-export function fileMessageBeyondLimit(db: Database, turn: ClassifiedTurn): Promise<void> {
+export function fileMessageBeyondLimit(
+  db: Database,
+  turn: ClassifiedTurn,
+  trust: Trust,
+): Promise<void> {
   return db.transaction(async (tx) => {
     const message = await lockTurnMessage(tx, turn);
     if (message.requestId !== null) {
       return;
     }
-    const joined = await requestToJoin(tx, turn, message);
+    const joined = await requestToJoin(tx, turn, message, trust);
     if (joined === undefined) {
       const project = turn.project.status === "identified" ? turn.project.projectId : null;
-      await insertRequest(tx, turn, message, project, "NEW", ["TOO_MANY_MESSAGES"]);
+      await insertRequest(tx, turn, message, project, "NEW", {
+        reasons: ["TOO_MANY_MESSAGES"],
+        trust,
+      });
       return;
     }
     const origin = {
@@ -337,11 +355,19 @@ export function fileMessageBeyondLimit(db: Database, turn: ClassifiedTurn): Prom
       data: { reason: "TOO_MANY_MESSAGES" },
     };
     await tx.update(messages).set({ requestId: joined.id }).where(eq(messages.id, message.id));
-    await tx
-      .update(requests)
-      .set({ needsReview: true, updatedAt: new Date() })
-      .where(eq(requests.id, joined.id));
     await tx.insert(events).values({ ...origin, type: "MESSAGE_ADDED" });
+    // The sender answered, as when the agent adds the message.
+    if (joined.status === "WAITING_FOR_INFO") {
+      await setStatus(tx, joined.id, joined.status, "NEW", message);
+    }
+    // Nothing else changes on a request that gathers a flood and waits for a person already: they
+    // could never close one that changes at each message.
+    if (!joined.isBeyondLimit || !joined.needsReview) {
+      await tx
+        .update(requests)
+        .set({ needsReview: true, updatedAt: new Date() })
+        .where(eq(requests.id, joined.id));
+    }
     if (!joined.needsReview) {
       await tx.insert(events).values({ ...origin, type: "REVIEW_REQUESTED" });
     }
@@ -356,7 +382,9 @@ export function fileFailedMessage(db: Database, turn: ClassifiedTurn): Promise<R
     const message = await lockTurnMessage(tx, turn);
     if (message.requestId === null) {
       const project = turn.project.status === "identified" ? turn.project.projectId : null;
-      const requestId = await insertRequest(tx, turn, message, project, "NEW", ["UNHANDLED"]);
+      const requestId = await insertRequest(tx, turn, message, project, "NEW", {
+        reasons: ["UNHANDLED"],
+      });
       return loadView(tx, requestId);
     }
     const requestId = message.requestId;
@@ -476,7 +504,7 @@ async function requestForQuestion(
   }
   if (existingId === undefined) {
     const project = turn.project.status === "identified" ? turn.project.projectId : null;
-    return insertRequest(tx, turn, message, project, "NEW", ["QUESTION_FOR_TEAM"]);
+    return insertRequest(tx, turn, message, project, "NEW", { reasons: ["QUESTION_FOR_TEAM"] });
   }
   await tx.update(messages).set({ requestId: existingId }).where(eq(messages.id, message.id));
   await tx.insert(events).values({

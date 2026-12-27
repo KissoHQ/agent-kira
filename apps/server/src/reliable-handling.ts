@@ -79,7 +79,7 @@ export function createHandling(
         await file((turn) => fileUnhandledMessage(db, turn, withoutAgent));
         return { kind: "handled", reply: null };
       }
-      await file((turn) => fileMessageBeyondLimit(db, turn));
+      await file((turn) => fileMessageBeyondLimit(db, turn, input.trust));
       // Read from the database: the message may have been filed before a restart.
       const reference = await requestReferenceOf(db, input.messageId);
       const reply = reference === undefined ? null : filedForReviewReply(reference);

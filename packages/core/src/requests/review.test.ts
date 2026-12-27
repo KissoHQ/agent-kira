@@ -76,6 +76,7 @@ describe("listReviewQueue", () => {
     await fileMessageBeyondLimit(
       getAppDatabase(),
       classified(await turnFor(bruno, "Encore un message.")),
+      "VERIFIED",
     );
     const later = await reviewedLater();
 

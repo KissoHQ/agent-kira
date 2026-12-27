@@ -1,4 +1,5 @@
 import {
+  attachments,
   type Database,
   listPendingReplies,
   listUnhandledMessages,
@@ -233,6 +234,38 @@ describe("startSlackAdapter", () => {
     });
 
     expect(slack.handled.map((input) => input.trust)).toEqual(["UNVERIFIED", "UNVERIFIED"]);
+  });
+
+  it("takes a file sent without a text, and tells the team which files came with a message", async () => {
+    const slack = await fakeSlack(answered("ok"));
+
+    await slack.deliver("message", {
+      channel_type: "channel",
+      subtype: "file_share",
+      text: "<@UBOT>",
+      files: [{ name: "capture.png", mimetype: "image/png", size: 2048 }, { file_access: "check" }],
+    });
+
+    expect(slack.handled).toHaveLength(1);
+    const [stored] = await getDatabase().select().from(messages).orderBy(messages.receivedAt);
+    expect(stored?.bodyText).toBe("[Fichier envoyé sans texte : capture.png, fichier sans nom]");
+    expect(await getDatabase().select().from(attachments)).toMatchObject([
+      { filename: "capture.png", contentType: "image/png", sizeBytes: 2048, storageRef: null },
+      { filename: "fichier sans nom", sizeBytes: 0 },
+    ]);
+  });
+
+  it("reads the links and the channels as people see them", async () => {
+    const slack = await fakeSlack(answered("ok"));
+
+    await slack.deliver("app_mention", {
+      text: "<@UBOT> <!here> voir <https://shop.example/a?b=1&amp;c=2|le panier>, <https://shop.example>, <mailto:bob@acme.example|bob@acme.example> et <#C2|support> avec <@UBOB> : 1 &lt; 2",
+    });
+
+    const [stored] = await getDatabase().select().from(messages).orderBy(messages.receivedAt);
+    expect(stored?.bodyText).toBe(
+      "@here voir le panier (https://shop.example/a?b=1&c=2), https://shop.example, bob@acme.example et #support avec <@UBOB> : 1 < 2",
+    );
   });
 
   it("handles a message with a file and a reply also sent to the channel", async () => {

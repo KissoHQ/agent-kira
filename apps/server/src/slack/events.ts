@@ -1,5 +1,12 @@
 import { z } from "zod";
 
+// A file, described only. Slack gives no name for one it does not share with the application.
+const slackFileSchema = z.object({
+  name: z.string().min(1).nullish(),
+  mimetype: z.string().nullish(),
+  size: z.number().int().nonnegative().nullish(),
+});
+
 // The fields the adapter reads from a Slack event. Others are kept in the raw payload only.
 const slackEventSchema = z.object({
   type: z.string(),
@@ -13,6 +20,7 @@ const slackEventSchema = z.object({
   thread_ts: z.string().optional(),
   channel: z.string(),
   channel_type: z.string().optional(),
+  files: z.array(slackFileSchema).catch([]).default([]),
 });
 
 export interface SlackMessage {
@@ -22,6 +30,8 @@ export interface SlackMessage {
   threadTs: string;
   user: string;
   text: string;
+  // The files stay in Slack, where the team opens them.
+  files: { filename: string; contentType: string; sizeBytes: number }[];
   // A mention or a direct message is addressed to the agent. Any other message is only handled
   // when it continues a thread the agent already follows.
   addressedToAgent: boolean;
@@ -36,11 +46,24 @@ const personSubtypes = new Set(["file_share", "thread_broadcast"]);
 // Slack sends these characters as codes, as it keeps them for its own marks (Slack, "Escaping text").
 const escapedCharacters: Record<string, string> = { "&lt;": "<", "&gt;": ">", "&amp;": "&" };
 
+// Slack writes a link as <address|its text>, a channel as <#C123|its name>, and @here as <!here>.
+function readableMark(_mark: string, kind: string, target: string, label?: string): string {
+  if (kind === "#") {
+    return `#${label || target}`;
+  }
+  if (kind === "!") {
+    return label || `@${target.replace(/\^.*$/, "")}`;
+  }
+  const address = target.replace(/^(?:mailto|tel):/, "");
+  return label === undefined || label === address ? address : `${label} (${address})`;
+}
+
 // The text as its sender wrote it: a line that quotes someone else starts with ">". Without the mention
 // of the agent, the classifier reads the request, not the bot name.
 function writtenText(text: string, botUserId: string): string {
   return text
     .replaceAll(`<@${botUserId}>`, "")
+    .replaceAll(/<([#!]|(?=(?:https?|mailto|tel):))([^<>|]+)(?:\|([^<>]*))?>/g, readableMark)
     .replaceAll(/&(?:lt|gt|amp);/g, (code) => escapedCharacters[code] ?? code)
     .trim();
 }
@@ -66,7 +89,17 @@ export function parseSlackEvent(
   if (event.user === undefined || event.user === context.botUserId) {
     return undefined;
   }
-  const text = writtenText(event.text ?? "", context.botUserId);
+  const namesAgent = (text = "") => text.includes(`<@${context.botUserId}>`);
+  const files = event.files.map((file) => ({
+    filename: file.name ?? "fichier sans nom",
+    contentType: file.mimetype ?? "application/octet-stream",
+    sizeBytes: file.size ?? 0,
+  }));
+  const names = files.map(({ filename }) => filename).join(", ");
+  // A screenshot sent alone is a message too: the agent then asks what it is about.
+  const text =
+    writtenText(event.text ?? "", context.botUserId) ||
+    (names === "" ? "" : `[Fichier envoyé sans texte : ${names}]`);
   if (text === "") {
     return undefined;
   }
@@ -76,7 +109,10 @@ export function parseSlackEvent(
     threadTs: event.thread_ts ?? event.ts,
     user: event.user,
     text,
-    addressedToAgent: event.type === "app_mention" || event.channel_type === "im",
+    files,
+    // Slack sends a mention twice, as a mention and as a message of the channel: either one is enough.
+    addressedToAgent:
+      event.type === "app_mention" || event.channel_type === "im" || namesAgent(event.text),
     sameTeam: (event.user_team ?? event.team) === context.teamId,
   };
 }

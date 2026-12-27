@@ -136,6 +136,7 @@ export async function startSlackAdapter(
       bodyText: message.text,
       raw: event,
       sentAt: sentAt(message.ts),
+      attachments: message.files,
     });
     // A mention arrives both as a mention and as a channel message: it is handled once.
     inbox.accept(stored.messageId, message.user);

@@ -180,7 +180,9 @@ describe("connectDatabase", () => {
     });
 
     expect(await pingDatabase(connection.db)).toBe(true);
-    expect(await pingDatabase(down.db)).toBe(false);
+    const failures: unknown[] = [];
+    expect(await pingDatabase(down.db, (error) => failures.push(error))).toBe(false);
+    expect(failures).toHaveLength(1);
     await down.close();
   });
 });

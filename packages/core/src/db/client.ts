@@ -123,12 +123,17 @@ export function isRefusedData(error: unknown): boolean {
   return false;
 }
 
-// Whether the database answers, for the readiness checks of the servers.
-export async function pingDatabase(db: Database): Promise<boolean> {
+// Whether the database answers, for the readiness checks of the servers. The reason why it does not,
+// such as a wrong password, is given apart.
+export async function pingDatabase(
+  db: Database,
+  onFailure?: (error: unknown) => void,
+): Promise<boolean> {
   try {
     await db.execute(sql`select 1`);
     return true;
-  } catch {
+  } catch (error) {
+    onFailure?.(error);
     return false;
   }
 }

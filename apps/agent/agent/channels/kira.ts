@@ -122,6 +122,11 @@ async function runTurn(
   };
 }
 
+// For the logs only: the answer does not tell the reason to anyone who asks.
+function reportNotReady(error: unknown): void {
+  console.error(`The agent is not ready: ${describeError(error)}`);
+}
+
 export default defineChannel({
   routes: [
     // Handles a message. An earlier attempt at the same message, cut by a restart, is ended first:
@@ -178,11 +183,10 @@ export default defineChannel({
     // nothing else, so it needs no password.
     GET("/eve/v1/kira/ready", async () => {
       try {
-        const ready = await pingDatabase(agentResources().db);
+        const ready = await pingDatabase(agentResources().db, reportNotReady);
         return Response.json({ ready }, { status: ready ? 200 : 503 });
       } catch (error) {
-        // A mistake in the settings, which the answer does not tell to anyone who asks.
-        console.error(`The agent is not ready: ${describeError(error)}`);
+        reportNotReady(error);
         return Response.json({ ready: false }, { status: 503 });
       }
     }),

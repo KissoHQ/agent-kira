@@ -13,6 +13,7 @@ import type { DeliveryResult, Session } from "eve/sessions";
 
 import { agentEnv } from "../lib/env.ts";
 import { agentResources } from "../lib/resources.ts";
+import { streamedReply } from "../lib/streamed-reply.ts";
 import { turnCaller } from "../lib/turn.ts";
 import { turnResult } from "../lib/turn-result.ts";
 
@@ -25,11 +26,6 @@ const maxBodyBytes = 128 * 1024;
 
 // Longest wait for a turn to stop once the route cancelled it at the time limit.
 const cancelWaitMs = 60_000;
-
-// fetch of Node.js gives up on an answer whose headers, or next bytes, take more than 300 s, and
-// a turn takes longer on a CPU. The route sends its headers at once, then a space at this interval
-// while the turn runs, then the result: JSON allows spaces before a value.
-const heartbeatMs = 15_000;
 
 let auth: ReturnType<typeof httpBasic> | undefined;
 
@@ -124,31 +120,6 @@ async function runTurn(
       timedOut,
     }),
   };
-}
-
-// The answer to a turn, sent as the turn runs: its headers at once, spaces while it runs, then
-// its result, or why it failed.
-function streamedReply(reply: Promise<AgentTurnReply>): Response {
-  const encoder = new TextEncoder();
-  const stream = new ReadableStream<Uint8Array>({
-    async start(controller) {
-      const beat = () => {
-        controller.enqueue(encoder.encode(" "));
-      };
-      // The headers leave with the first piece of the body.
-      beat();
-      const heartbeat = setInterval(beat, heartbeatMs);
-      try {
-        controller.enqueue(encoder.encode(JSON.stringify(await reply)));
-      } catch (error) {
-        controller.enqueue(encoder.encode(JSON.stringify({ error: describeError(error) })));
-      } finally {
-        clearInterval(heartbeat);
-        controller.close();
-      }
-    },
-  });
-  return new Response(stream, { headers: { "content-type": "application/json" } });
 }
 
 export default defineChannel({

@@ -27,3 +27,12 @@ export function usualAddress(address: string): string {
     at > 0 && domain !== "" && !invisible.test(local) && usual.length <= maxAddressLength;
   return isUsable ? usual : "";
 }
+
+// The address of a sender or a recipient. Contact forms and some mail clients write an address as the
+// name too, without quotes, such as `client@x.example <form@y.example>`: postal-mime then gives no
+// address. The one between the brackets is the right one (RFC 5322, 3.4) when the text holds nothing
+// else that could be read as an address, a comment or a second person.
+const nameThenAddress = /^[^<>,;:()"\\]*<([^\s<>,;:()"\\@]+@[^\s<>,;:()"\\@]+)>\s*$/;
+export function addressIn(mailbox: { address?: string }, text: string | undefined): string {
+  return usualAddress(mailbox.address || nameThenAddress.exec(text ?? "")?.[1] || "");
+}

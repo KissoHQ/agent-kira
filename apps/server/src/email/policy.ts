@@ -94,8 +94,20 @@ export interface SenderOutcome {
   because?: string;
 }
 
-// The address without what follows a "+", which leads to the same mailbox.
-const withoutTag = (address: string) => address.toLowerCase().replace(/\+[^@]*(?=@)/, "");
+// One way to write the addresses that lead to the same mailbox: without what follows a "+" and, at
+// Gmail, without dots.
+function mailboxOf(address: string): string {
+  const untagged = address.toLowerCase().replace(/\+[^@]*(?=@)/, "");
+  return /@g(?:oogle)?mail\.com$/.test(untagged)
+    ? `${untagged.slice(0, untagged.indexOf("@")).replaceAll(".", "")}@gmail.com`
+    : untagged;
+}
+
+// How mail programs start the subject of the answer they send while a person is away. It repeats the
+// subject of the email it answers, and the company may not sign the field that says it is automatic:
+// someone else could write the subject, then remove this field.
+const automaticSubject =
+  /^\s*(automatic reply|auto-?reply|automatic answer|out of office|r[ée]ponse automatique|absence du bureau|automatische antwort|respuesta autom[áa]tica)\s*:/iu;
 
 const unverified = (because: string): SenderOutcome => ({
   sender: { trust: "UNVERIFIED", forged: false },
@@ -117,7 +129,7 @@ export async function checkSender(
     receivedAt,
     ownAddresses,
   }: {
-    email: Pick<ParsedEmail, "headers" | "from">;
+    email: Pick<ParsedEmail, "headers" | "from" | "subject">;
     source: Uint8Array;
     // Gives the whole email when the source is only its beginning.
     openWhole?: (() => Promise<Readable>) | undefined;
@@ -146,6 +158,9 @@ export async function checkSender(
       because: "DMARC did not pass for its domain",
     };
   }
+  if (automaticSubject.test(email.subject ?? "")) {
+    return unverified("its subject is the one of an automatic answer");
+  }
   const signature = await checkSignature({
     source,
     openWhole,
@@ -158,11 +173,13 @@ export async function checkSender(
       ? { sender: undefined, because: signature.because }
       : unverified(signature.because);
   }
-  const own = new Set(ownAddresses.map(withoutTag));
-  const isForAgent = signature.recipients?.some((address) => own.has(withoutTag(address)));
+  const own = new Set(ownAddresses.map(mailboxOf));
+  const isForAgent = signature.recipients?.some((address) => own.has(mailboxOf(address)));
   // An email that the person wrote to someone else, who sends it to the agent.
   return isForAgent === false
-    ? unverified("it was written to other people: add a forwarded address to its project")
+    ? unverified(
+        "its signature says it was written to other people, or the agent is only in copy: an address that forwards to the agent must be added to its project",
+      )
     : { sender: { trust: "VERIFIED", forged: false } };
 }
 
@@ -171,15 +188,10 @@ export async function checkSender(
 const automaticSenders =
   /^((mailer-daemon|postmaster|bounces?)|([^@]*[._-])?(no-?reply|do-?not-?reply))(\+[^@]*)?@/i;
 
-// How mail programs start the subject of the answer they send while a person is away. The company may
-// not sign the field that says it is automatic, and someone else could then remove it.
-const automaticSubject =
-  /^\s*(automatic reply|auto(-?reply|matic answer)?|out of office|r[ée]ponse automatique|absence du bureau|automatische antwort|respuesta autom[áa]tica)\s*:/iu;
-
 // Whether the email was sent by a program: an automatic reply, a mailing list or a bounce. The
 // agent neither handles nor answers it, which also prevents loops of automatic replies (RFC 3834).
 export function isAutomatic(
-  email: Pick<ParsedEmail, "headers" | "from" | "subject">,
+  email: Pick<ParsedEmail, "headers" | "from">,
   ownAddress: string,
 ): boolean {
   const autoSubmitted = header(email, "auto-submitted")?.trim().toLowerCase();
@@ -193,7 +205,6 @@ export function isAutomatic(
     fromList ||
     header(email, "return-path")?.trim() === "<>" ||
     automaticSenders.test(email.from) ||
-    automaticSubject.test(email.subject ?? "") ||
     email.from === ownAddress.toLowerCase()
   );
 }

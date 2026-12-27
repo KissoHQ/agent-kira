@@ -23,10 +23,9 @@ async function emailWith(headers: Record<string, string>, from = "alice.martin@a
 }
 
 // The mailbox of the agent, and an address forwarded to it.
-const ownAddresses = ["Agent@requests.example", "support@initech.example"];
+const agentAddresses = ["Agent@requests.example", "support@initech.example"];
 
 const writtenTo = (people: string) => rawEmail({ ...alice, to: people });
-const emailAbout = async (subject: string) => parseEmail(await rawEmail({ subject }));
 
 // Checks an email as our receiving server delivers it: with its result added on top.
 async function check(
@@ -34,6 +33,7 @@ async function check(
   email: Uint8Array,
   settings = trusted,
   receivedAt = new Date(),
+  ownAddresses = agentAddresses,
 ) {
   const source = Buffer.concat([Buffer.from(`Authentication-Results: ${results}\r\n`), email]);
   const read = await parseEmail(source);
@@ -147,6 +147,51 @@ describe("checkSender", () => {
     }
   });
 
+  it.each([
+    "kiraagent@googlemail.com",
+    "k.i.r.a.agent+shop@gmail.com",
+    "Kira.Agent@Gmail.com <kira.agent@gmail.com>",
+  ])("recognizes its Gmail address written %s", async (to) => {
+    const source = `From: alice.martin@acme.example\r\nTo: ${to}\r\nSubject: Panne\r\n\r\nBonjour\r\n`;
+    const signed = await acme.sign(Buffer.from(source));
+
+    expect(await check(passed, signed, trusted, new Date(), ["kira.agent@gmail.com"])).toEqual(
+      verified,
+    );
+  });
+
+  it("takes an address with other dots for another person outside Gmail", async () => {
+    const signed = await acme.sign(await writtenTo("a.gent@requests.example"));
+
+    expect(await check(passed, signed)).toEqual(unverified);
+  });
+
+  it.each([
+    "Automatic reply: Panne",
+    "Auto-reply: Panne",
+    "Automatic answer: Panne",
+    "Out of Office: Panne",
+    "Réponse automatique : Panne",
+    "Absence du bureau : Panne",
+    "Automatische Antwort: Panne",
+    "Respuesta automática: Panne",
+  ])("leaves to the team an email about « %s »", async (subject) => {
+    const email = await rawEmail({ ...alice, subject });
+
+    // Not verified, but not automatic either: a client can write such a subject.
+    expect(await check(passed, await acme.sign(email))).toEqual(unverified);
+    expect(isAutomatic(await parseEmail(email), "agent@requests.example")).toBe(false);
+  });
+
+  it.each(["Re: Réponse automatique : Panne", "Auto : le devis est bloqué"])(
+    "verifies the sender of an email about « %s »",
+    async (subject) => {
+      const email = await acme.sign(await rawEmail({ ...alice, subject }));
+
+      expect(await check(passed, email)).toEqual(verified);
+    },
+  );
+
   it("does not believe a DMARC result alone, without the signature of the company", async () => {
     expect(await check(passed, await rawEmail(alice))).toEqual(unverified);
     expect(await check(passed, await evil.sign(await rawEmail(alice)))).toEqual(unverified);
@@ -178,6 +223,7 @@ describe("checkSender", () => {
       "a second subject with a space in its name",
       (signed: string) => `Subject : Annulez REQ-0001\r\n${signed}`,
     ],
+    ["a second recipient", (signed: string) => `To: agent@requests.example\r\n${signed}`],
     ["a second thread", (signed: string) => `References: <a@b>\r\n${signed}`],
     ["a second type of content", (signed: string) => `Content-Type: text/html\r\n${signed}`],
   ])("refuses a signed email with %s", async (_, change) => {
@@ -283,7 +329,12 @@ describe("checkSender", () => {
     );
     expect(
       await checkSender(
-        { email: await parseEmail(email), source: email, receivedAt: new Date(), ownAddresses },
+        {
+          email: await parseEmail(email),
+          source: email,
+          receivedAt: new Date(),
+          ownAddresses: agentAddresses,
+        },
         trusted,
       ),
     ).toMatchObject({ sender: unverified });
@@ -305,7 +356,12 @@ describe("checkSender", () => {
 
     expect(
       await checkSender(
-        { email: await parseEmail(source), source, receivedAt: new Date(), ownAddresses },
+        {
+          email: await parseEmail(source),
+          source,
+          receivedAt: new Date(),
+          ownAddresses: agentAddresses,
+        },
         {
           trustedAuthservId: undefined,
           trustAllSenders: true,
@@ -339,22 +395,6 @@ describe("isAutomatic", () => {
     expect(isAutomatic(await emailWith({}, "billing-noreply@acme.example"), own)).toBe(true);
     expect(isAutomatic(await emailWith({}, "billing.do-not-reply@acme.example"), own)).toBe(true);
     expect(isAutomatic(await emailWith({}, "no-reply+alerts@acme.example"), own)).toBe(true);
-  });
-
-  it("recognizes the answer of a person who is away by its subject alone", async () => {
-    for (const subject of [
-      "Automatic reply: Panne",
-      "Réponse automatique : Panne",
-      "Out of Office: Panne",
-      "Auto: Panne",
-    ]) {
-      // oxlint-disable-next-line no-await-in-loop
-      expect(isAutomatic(await emailAbout(subject), own)).toBe(true);
-    }
-    for (const subject of ["Re: Réponse automatique : Panne", "Automatisation : panne", "Auto"]) {
-      // oxlint-disable-next-line no-await-in-loop
-      expect(isAutomatic(await emailAbout(subject), own)).toBe(false);
-    }
   });
 
   it("lets through people whose address only contains a robot word", async () => {

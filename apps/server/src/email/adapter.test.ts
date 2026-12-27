@@ -32,6 +32,7 @@ import {
   startEmailAdapter,
   verifiedReplyRate,
 } from "./adapter.ts";
+import { parseEmail } from "./parse.ts";
 import type { TrustSettings } from "./policy.ts";
 
 const getDatabase = useTestDatabase();
@@ -241,6 +242,7 @@ describe("startEmailAdapter", () => {
 
     expect(mail.handled).toHaveLength(0);
     expect(mail.sent).toHaveLength(0);
+    expect(mail.infos.filter((info) => info.includes("was sent by a program"))).toHaveLength(2);
     expect(await getDatabase().select().from(messages)).toHaveLength(2);
   });
 
@@ -352,18 +354,49 @@ describe("startEmailAdapter", () => {
 
   it("checks after a restart an email that could not be checked before", async () => {
     dns.isDown = true;
+    let isStopped = true;
+    // The database goes away once the email is stored, so the work on it waits for the restart.
     const stopped = await fakeMail(
       answered("not used"),
-      failingWhen(getAppDatabase(), "update", () => true),
+      failingWhen(getAppDatabase(), "update", () => isStopped),
       receivingServer,
     );
     await stopped.deliverSource(await signedByAcme({ messageId: "<restart@acme.example>" }));
-    await stopped.idle();
     dns.isDown = false;
     const restarted = await fakeMail(answered("Votre demande."), undefined, receivingServer);
     await restarted.idle();
+    isStopped = false;
+    await stopped.idle();
 
     expect(restarted.handled.map((input) => input.trust)).toEqual(["VERIFIED"]);
+  });
+
+  it("checks an email that an earlier version stored, at the time it arrived", async () => {
+    const day = 24 * 60 * 60 * 1000;
+    const arrivedAt = new Date(Date.now() - 20 * day);
+    const source = await signedByAcme({ messageId: "<old@acme.example>" }, { signedAt: arrivedAt });
+    const email = await parseEmail(source);
+    await storeInboundMessage(getAppDatabase(), {
+      channel: "EMAIL",
+      conversationExternalId: email.messageId,
+      externalId: email.messageId,
+      sender: email.from,
+      subject: email.subject,
+      bodyText: email.text,
+      // Neither the outcome of a check nor the time it arrived: only the message says it.
+      raw: {
+        source: Buffer.from(source).toString("base64"),
+        headers: email.headers,
+        recipients: email.recipients,
+      },
+      sentAt: arrivedAt,
+    });
+    await getDatabase().update(messages).set({ receivedAt: arrivedAt });
+
+    const mail = await fakeMail(answered("Votre demande."), undefined, receivingServer);
+    await mail.idle();
+
+    expect(mail.handled.map((input) => input.trust)).toEqual(["VERIFIED"]);
   });
 
   it("verifies an email sent to an address of a project, forwarded to the agent", async () => {

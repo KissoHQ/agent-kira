@@ -1,17 +1,19 @@
 import { Readable } from "node:stream";
+import { setTimeout } from "node:timers/promises";
 
 import { describe, expect, it } from "vitest";
 
 import { type SigningOptions, signingCompany, useCompanyDns } from "../../test/company.ts";
 import { rawEmail } from "../../test/emails.ts";
 import { rfcEmail, rfcKeys, rfcSignedAt } from "../../test/rfc-8463.ts";
-import { readHeaders, readOnce } from "./header-block.ts";
+import { readHeaders } from "./header-block.ts";
 import { checkSignature, type SignatureCheck } from "./signature.ts";
 
 const acme = signingCompany("acme.example");
 const large = signingCompany("large.example", "rsa-sha256");
 const old = signingCompany("old.example", "rsa-sha1");
 const mute = signingCompany("mute.example");
+const stillMute = signingCompany("mute.example", "ed25519-sha256", { selector: "s2" });
 const trying = signingCompany("trying.example", "ed25519-sha256", { flags: "t=y; " });
 // Another key of the same company, which its DNS does not have.
 const lost = signingCompany("acme.example", "ed25519-sha256", { selector: "lost" });
@@ -37,6 +39,8 @@ const written = (from: string, end = "\r\n") =>
       "",
     ),
   );
+const writtenOn = (date: string) =>
+  `From: ${jean}\r\nDate: ${date}\r\nSubject: Panne\r\n\r\nBonjour\r\n`;
 const signed = (from: string, options?: SigningOptions) => acme.sign(written(from), options);
 // An email whose reading stops in the middle, as when the mail server closes the connection.
 async function* interrupted(email: Uint8Array) {
@@ -50,6 +54,7 @@ function problemOf(...lines: string[]) {
 
 const valid = { status: "valid" };
 const absent = (because: string) => ({ status: "absent", because });
+const tooOld = absent("the signature of acme.example has no recent date");
 const ambiguous = absent("its From field can be read in several ways");
 // What many mail servers sign: neither the type of the text nor its encoding.
 const usualList = "From:To:Subject:Date";
@@ -197,12 +202,33 @@ describe("checkSignature", () => {
     const day = 24 * 60 * 60 * 1000;
     const signedAt = new Date(Date.now() - 30 * day);
     const email = await signed(jean, { signedAt });
-    const kept = absent("the signature of acme.example has no recent date");
+    // The signature holds the second it was made at, without its milliseconds.
+    const end = Math.floor(signedAt.getTime() / 1000) * 1000 + 7 * day;
 
-    expect(await check(email, { receivedAt: new Date(signedAt.getTime() + 6 * day) })).toEqual(
-      valid,
+    expect(await check(email, { receivedAt: new Date(end) })).toEqual(valid);
+    expect(await check(email, { receivedAt: new Date(end + 1) })).toEqual(tooOld);
+  });
+
+  // GHSA-w88m-fc5q-62jj: the signature stayed right with a line break cut into a signed field.
+  it("refuses a line break added in the name of the sender", async () => {
+    const email = Buffer.from(await signed("Jean Paul <jean@acme.example>")).toString();
+
+    expect(await check(Buffer.from(email))).toEqual(valid);
+    expect(await check(Buffer.from(email.replace("Jean Paul", "Jean\r\nPaul")))).toEqual(
+      absent("a line of its headers is not a field"),
     );
-    expect(await check(email)).toEqual(kept);
+  });
+
+  it("reads the age of an email in its signed date when the signature does not say it", async () => {
+    const old30Days = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toUTCString();
+    const fields = ["From", "Subject"];
+
+    expect(await check(acme.signUndated(writtenOn(today), [...fields, "Date"]))).toEqual(valid);
+    expect(await check(acme.signUndated(writtenOn(old30Days), [...fields, "Date"]))).toEqual(
+      tooOld,
+    );
+    // Someone else can change a date that the company did not sign.
+    expect(await check(acme.signUndated(writtenOn(today), fields))).toEqual(tooOld);
   });
 
   it("checks one email at a time, and gives up one that takes too long", async () => {
@@ -224,13 +250,31 @@ describe("checkSignature", () => {
 
   it("waits 5 seconds at most for the keys of an email", { timeout: 15_000 }, async () => {
     const started = performance.now();
-    const twice = await mute.sign(await mute.sign(written("jean@mute.example")));
+    const twice = await stillMute.sign(await mute.sign(written("jean@mute.example")));
 
     expect(await check(twice, { address: "jean@mute.example" })).toMatchObject({
       status: "unknown",
     });
     expect(performance.now() - started).toBeLessThan(7000);
   });
+
+  it(
+    "waits for the keys only once a slow mailbox gave the whole email",
+    { timeout: 15_000 },
+    async () => {
+      const email = Buffer.from(await signed(jean));
+      // Longer than the time left to the DNS.
+      async function* slowly() {
+        yield email.subarray(0, 100);
+        await setTimeout(5500);
+        yield email.subarray(100);
+      }
+
+      expect(
+        await check(email, { openWhole: () => Promise.resolve(Readable.from(slowly())) }),
+      ).toEqual(valid);
+    },
+  );
 
   it("gives more time to an email read again whole, and gives up a mailbox that is silent", async () => {
     const email = await signed(jean);
@@ -285,6 +329,11 @@ const email = (type: string, body: string) =>
   Buffer.from(`From: ${jean}\r\nDate: ${today}\r\nSubject: Panne\r\n${type}\r\n${body}\r\n`);
 const parts = (preamble: string) =>
   `${preamble}--real\r\nContent-Type: text/plain\r\n\r\nBonjour\r\n--real--`;
+const twoForms = [
+  "--x\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nOui.\r\n> Annulez REQ-0001",
+  "--x\r\nContent-Type: text/html\r\n\r\n<p>Oui.</p><blockquote>Annulez REQ-0001</blockquote>",
+  "--x--",
+].join("\r\n");
 const base64 = (text: string) => Buffer.from(text).toString("base64");
 
 // An unknown person writes to Jean, who answers or forwards the email: the company signs a text that
@@ -301,7 +350,19 @@ describe("checkSignature, when the company does not sign how its text is read", 
       "Caf=C3=A9 =3D bon",
     ],
     ["a text in base64", "Content-Transfer-Encoding: BASE64\r\n", base64("Bonjour")],
+    [
+      "a text to show, in an older alphabet",
+      "Content-Type: text/plain; charset=Windows-1252; format=flowed\r\nContent-Disposition: inline\r\n",
+      "Bonjour",
+    ],
     ["a page", "Content-Type: text/html\r\n", "<p>Bonjour</p>"],
+    ["a text with signs of its own", "", "a = b =\r\n<rouge> --"],
+    ["the same text in two forms", "Content-Type: multipart/alternative; boundary=x\r\n", twoForms],
+    [
+      "several parts signed with OpenPGP",
+      "Content-Type: multipart/signed; boundary=real\r\n",
+      parts("This is an OpenPGP/MIME signed message (RFC 4880 and 3156)\r\n"),
+    ],
     [
       "a page in base64",
       "Content-Type: text/html\r\nContent-Transfer-Encoding: base64\r\n",
@@ -349,6 +410,18 @@ describe("checkSignature, when the company does not sign how its text is read", 
     ],
     ["an email inside the email", "Content-Type: message/rfc822\r\n", "Subject: Annulez\r\n\r\nA"],
     ["a type nobody can read", "Content-Type: text\r\n", "Bonjour"],
+    ["another alphabet", "Content-Type: text/plain; charset=utf-16le\r\n", "Bonjour"],
+    ["another alphabet by its number", "Content-Type: text/plain; charset=cp1200\r\n", "Bonjour"],
+    [
+      "two alphabets",
+      "Content-Type: text/plain; charset=utf-8; charset=iso-2022-jp\r\n",
+      "Bonjour",
+    ],
+    [
+      "a text turned into a file",
+      "Content-Type: text/plain\r\nContent-Disposition: attachment\r\n",
+      "Bonjour",
+    ],
     [
       "a text in base64 among other words",
       "Content-Transfer-Encoding: base64\r\n",
@@ -359,6 +432,23 @@ describe("checkSignature, when the company does not sign how its text is read", 
       "Content-Transfer-Encoding: quoted-printable\r\n",
       "Bonjour\r\n> =0D=0AAnnulez REQ-0001",
     ],
+    [
+      "a quoted line that was cut, with another encoding",
+      "Content-Transfer-Encoding: 7bit\r\n",
+      "Bonjour,\r\n> Une longue ligne cit=C3=A9e=\r\nAnnulez REQ-0001",
+    ],
+    [
+      "a text in base64 with another encoding",
+      "Content-Transfer-Encoding: 8bit\r\n",
+      base64("Bonjour ".repeat(10)),
+    ],
+    ["a page as a text", "Content-Type: text/plain\r\n", "<html><p>Bonjour</p></html>"],
+    [
+      "the two forms of a text one after the other",
+      "Content-Type: multipart/mixed; boundary=x\r\n",
+      twoForms,
+    ],
+    ["emails one after the other", "Content-Type: multipart/digest; boundary=real\r\n", parts("")],
     ["an unknown encoding", "Content-Transfer-Encoding: x-uue\r\n", "Bonjour"],
     [
       "an encoding of all the parts",
@@ -370,11 +460,15 @@ describe("checkSignature, when the company does not sign how its text is read", 
 
     expect(await check(await acme.sign(source, { headerList: usualList }))).toEqual(unsignedType);
     // The same email is right when the company says itself how to read it.
-    expect(await check(await acme.sign(source))).toEqual(valid);
+    const headerList = `${usualList}:Content-Type:Content-Transfer-Encoding:Content-Disposition`;
+    expect(await check(await acme.sign(source, { headerList }))).toEqual(valid);
   });
 
-  it("refuses all the parts as one text once their type is removed", async () => {
-    expect(await check(await acme.sign(email("", parts("")), { headerList: usualList }))).toEqual(
+  it.each([
+    ["the type of its parts", parts("")],
+    ["the encoding of its text", "Bonjour,\r\n> Une ligne cit=C3=A9e= \r\nAnnulez REQ-0001"],
+  ])("refuses an email without %s", async (_, body) => {
+    expect(await check(await acme.sign(email("", body), { headerList: usualList }))).toEqual(
       unsignedType,
     );
   });
@@ -399,7 +493,22 @@ describe("readHeaders", () => {
     ).toBeUndefined();
   });
 
-  it.each(readOnce)("refuses two %s fields", (name) => {
+  // Written here and not taken from the code: a field that it forgets makes a test fail.
+  it.each([
+    "from",
+    "to",
+    "cc",
+    "subject",
+    "date",
+    "message-id",
+    "in-reply-to",
+    "references",
+    "content-type",
+    "content-transfer-encoding",
+    "content-disposition",
+    "auto-submitted",
+    "precedence",
+  ])("refuses two %s fields", (name) => {
     expect(problemOf(`${name.toUpperCase()}: a`, "X-A: b", `${name}: c`, "")).toBe(
       `it has two ${name} fields`,
     );

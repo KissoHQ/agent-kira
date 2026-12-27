@@ -5,7 +5,7 @@ import { dkimVerify } from "mailauth/lib/dkim/verify";
 import { addressParser } from "postal-mime";
 import { z } from "zod";
 
-import { usualAddress, usualDomain } from "./address.ts";
+import { addressIn, usualAddress, usualDomain } from "./address.ts";
 import { type HeaderBlock, readHeaders } from "./header-block.ts";
 import type { Signature } from "./signature.ts";
 import { isReadAsSigned } from "./unsigned-type.ts";
@@ -50,16 +50,16 @@ function keysFor(domain: string, dnsServers: string[] | undefined) {
   if (dnsServers !== undefined) {
     dns.setServers(dnsServers);
   }
-  const outOfTime = wait(dnsTotalMs, undefined, { ref: false }).then(() => {
-    throw dnsError("ETIMEOUT");
-  });
-  // Without a question at that moment, nobody waits for it.
-  outOfTime.catch(() => {});
+  // Counted from the first question, which comes once the whole email is read: that can take longer.
+  let outOfTime: Promise<never> | undefined;
   return async (name: string) => {
     const signingDomain = name.slice(name.indexOf("._domainkey.") + "._domainkey.".length);
     if (!speaksFor(signingDomain, domain)) {
       throw dnsError("ENOTFOUND");
     }
+    outOfTime ??= wait(dnsTotalMs, undefined, { ref: false }).then(() => {
+      throw dnsError("ETIMEOUT");
+    });
     return Promise.race([dns.resolveTxt(name), outOfTime]);
   };
 }
@@ -80,7 +80,7 @@ function signedRecipients(fields: HeaderBlock["fields"], signed: Set<string>) {
     ? undefined
     : lists
         .flatMap((list) => addressParser(list ?? "", { flatten: true }))
-        .map(({ address }) => usualAddress(address ?? ""))
+        .map((recipient) => addressIn(recipient, recipient.name))
         .filter((address) => address !== "");
 }
 

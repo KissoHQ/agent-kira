@@ -1,4 +1,4 @@
-import { generateKeyPairSync } from "node:crypto";
+import { createHash, generateKeyPairSync, type KeyObject, sign as signBytes } from "node:crypto";
 import { createSocket } from "node:dgram";
 
 import { dkimSign } from "mailauth/lib/dkim/sign";
@@ -24,6 +24,24 @@ export interface SigningOptions {
   headerList?: string;
 }
 
+const sha256 = (text: string) => createHash("sha256").update(text).digest();
+
+// A signature that does not say when it was made, as RFC 6376 allows (section 3.5) and the library
+// that signs the other emails does not. For a short email in ASCII, with one line by field.
+function undatedSignature(email: string, privateKey: KeyObject, tags: string, fields: string[]) {
+  const [headers = "", body = ""] = email.split("\r\n\r\n");
+  const signature = `v=1; a=ed25519-sha256; c=relaxed/relaxed; ${tags}; h=${fields.join(":")}; bh=${sha256(body).toString("base64")}; b=`;
+  const written = headers.split("\r\n").map((line) => line.split(/:\s*/));
+  const signedText = [...fields, "DKIM-Signature"]
+    .map((field) => {
+      const line = written.find(([name]) => name?.toLowerCase() === field.toLowerCase());
+      return `${field.toLowerCase()}:${line?.slice(1).join(":") ?? signature}`;
+    })
+    .join("\r\n");
+  const proof = signBytes(null, sha256(signedText), privateKey).toString("base64");
+  return Buffer.from(`DKIM-Signature: ${signature}${proof}\r\n${email}`);
+}
+
 // A company that signs its emails, as its mail server does.
 export function signingCompany(
   domain: string,
@@ -36,23 +54,24 @@ export function signingCompany(
     domain,
     dnsName: `${selector}._domainkey.${domain}`,
     dnsText: `v=DKIM1; ${flags}${published}`,
+    signUndated: (email: string, fields: string[]) =>
+      undatedSignature(email, privateKey, `d=${domain}; s=${selector}`, fields),
     // The email with the signature of the company, over its whole text unless a length is given.
     sign: async (email: Uint8Array, options: SigningOptions = {}): Promise<Uint8Array> => {
       // An email is sent with CRLF line ends, and the signature covers them.
       const sent = Buffer.from(Buffer.from(email).toString().replaceAll(/\r?\n/g, "\r\n"));
+      const signature = {
+        signingDomain: domain,
+        selector,
+        algorithm,
+        privateKey: privateKey.export({ type: "pkcs8", format: "pem" }),
+        maxBodyLength: options.maxBodyLength,
+        headerList: options.headerList,
+      };
       const { signatures } = await dkimSign(sent, {
         signTime: options.signedAt,
         expires: options.expiresAt,
-        signatureData: [
-          {
-            signingDomain: domain,
-            selector,
-            algorithm,
-            privateKey: privateKey.export({ type: "pkcs8", format: "pem" }),
-            maxBodyLength: options.maxBodyLength,
-            headerList: options.headerList,
-          },
-        ],
+        signatureData: [signature],
       });
       return Buffer.concat([Buffer.from(signatures), sent]);
     },

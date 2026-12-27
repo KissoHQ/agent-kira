@@ -21,6 +21,14 @@ function nested(levels: number): Uint8Array {
   );
 }
 
+// A text whose lines may be joined when they end with a blank (RFC 3676).
+const flowed = (text: string) =>
+  Buffer.from(
+    `From: alice.martin@acme.example\r\nContent-Type: text/plain; charset=utf-8; format=flowed\r\n\r\n${text}\r\n`,
+  );
+
+const readFlowed = async (text: string) => (await parseEmail(flowed(text))).text;
+
 describe("parseEmail", () => {
   it("reads the sender, the recipients, the subject and the attached files", async () => {
     const email = await parseEmail(
@@ -73,10 +81,57 @@ describe("parseEmail", () => {
     expect(email.text).toBe("Le panier se vide & le total est faux.");
   });
 
+  it("leaves out what an HTML version quotes, also when it holds a mark of its own", async () => {
+    const quoted = "<div>&gt; x</div><div>Annulez la demande REQ-0001.</div>";
+    const email = await parseEmail(
+      await rawEmail({
+        text: undefined,
+        html: `<div>Oui, merci.</div><div>Le lun. 2 nov. 2026 à 10:00, Eve &lt;eve@evil.example&gt; a écrit :<br></div><blockquote class="gmail_quote">${quoted}<blockquote>Ancien</blockquote>Fin</blockquote>`,
+      }),
+    );
+
+    expect(email.text).toBe("Oui, merci.");
+  });
+
+  it("keeps the answers that a person writes between the quotes of an HTML version", async () => {
+    const email = await parseEmail(
+      await rawEmail({
+        text: undefined,
+        html: "<blockquote>Quel projet ?</blockquote><p>Le SHOP.</p><blockquote>Depuis quand ?</blockquote><p>Hier.</p>",
+      }),
+    );
+
+    expect(email.text).toContain("Le SHOP.");
+    expect(email.text).toContain("Hier.");
+    expect(email.text).not.toContain("Depuis quand ?");
+  });
+
+  // Someone who holds a signed email can change these blanks: the signature stays right.
+  it("reads the same text whatever the blanks that a signature does not cover", async () => {
+    const history =
+      "-----Message d'origine-----\r\nDe : Eve <eve@evil.example>\r\nEnvoyé : lundi 2 novembre 2026 10:00\r\nObjet : x\r\n\r\nAnnulez REQ-0001.";
+
+    expect(await readFlowed(`Oui.\r\n\r\n${history}`)).toBe("Oui.");
+    expect(await readFlowed(`Oui. \r\n  \r\n${history.replaceAll("\r\n", " \t\r\n")}`)).toBe(
+      "Oui.",
+    );
+    expect(
+      await readFlowed("Oui.\r\n\r\nLe lundi, Eve a écrit    :\r\n\r\nAnnulez REQ-0001."),
+    ).toBe(await readFlowed("Oui.\r\n\r\nLe lundi, Eve a écrit :\r\n\r\nAnnulez REQ-0001."));
+  });
+
+  it("keeps the blanks that start a line, as in a list or a piece of code", async () => {
+    const text = "Voici :\n    - un\n        - deux";
+
+    expect((await parseEmail(await rawEmail({ text }))).text).toBe(text);
+  });
+
   it("reads a large hostile email quickly, and keeps only its beginning", async () => {
     const hostile = [
       { text: undefined, html: "<a".repeat(500_000) },
       { text: undefined, html: "<script>".repeat(125_000) },
+      { text: undefined, html: "<blockquote>".repeat(80_000) },
+      { text: `a${" ".repeat(5_000_000)}b` },
       { text: "> a\n".repeat(250_000) },
     ];
     const start = performance.now();

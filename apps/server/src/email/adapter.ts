@@ -418,6 +418,7 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
     if (stored.isNew) {
       // Automatic replies and mailing lists are kept, but neither handled nor answered.
       if (automatic) {
+        logger.info(`Email ${mail.uid} was sent by a program: it is kept, and nobody answers it`);
         await markHandled(db, stored.messageId);
       } else if (sender === undefined) {
         queue.later(retryDelaysMs[0] ?? 0, async () => {

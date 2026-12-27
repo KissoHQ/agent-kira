@@ -4,7 +4,8 @@ import EmailReplyParser from "email-reply-parser";
 import PostalMime, { addressParser } from "postal-mime";
 import { z } from "zod";
 
-import { usualAddress } from "./address.ts";
+import { addressIn } from "./address.ts";
+import { readHeaders } from "./header-block.ts";
 import { messageIds, type ParsedEmail, type ReadingStep } from "./parse.ts";
 
 // Runs in a process of its own, started by parseEmail for one email: reading an email written to be
@@ -20,11 +21,36 @@ const maxPartLevels = 50;
 // Forwarded emails inside each other: each level keeps its own copy of what it holds.
 const maxForwardedLevels = 3;
 
+const lineFeed = 0x0a;
+const carriageReturn = 0x0d;
+const isBlank = (byte: number | undefined) => byte === 0x20 || byte === 0x09;
+
+// Marks each line that an HTML text quotes with ">", as a plain text does. Without it, a text written
+// by someone else would read like one of the sender.
+function withQuoteMarks(html: string): string {
+  let depth = 0;
+  return html
+    .split(/(<\/?blockquote\b[^<>]*>)/i)
+    .map((piece) => {
+      if (/^<blockquote\b/i.test(piece)) {
+        depth += 1;
+        return "\n";
+      }
+      if (/^<\/blockquote\b/i.test(piece)) {
+        depth = Math.max(0, depth - 1);
+        return "\n";
+      }
+      return depth === 0
+        ? piece
+        : piece.replaceAll(/^|\n|<br\s*\/?>|<\/(p|div|li|tr|h[1-6])>/gi, "\n&gt; ");
+    })
+    .join("");
+}
+
 // A plain text version of an HTML-only email, good enough for the classifier to read.
 function htmlToText(html: string): string {
   return (
-    html
-      .slice(0, maxReadLength)
+    withQuoteMarks(html.slice(0, maxReadLength))
       .replaceAll(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, "")
       .replaceAll(/<br\s*\/?>|<\/(p|div|li|tr|h[1-6])>/gi, "\n")
       // A tag ends at the next bracket, so a run of "<" without ">" is not scanned again and again.
@@ -40,23 +66,43 @@ function htmlToText(html: string): string {
   );
 }
 
+// The email without the blanks at the end of the lines of its text. A signature does not cover them
+// (RFC 6376, 3.4.4), and they would join lines together (`format=flowed`): anyone who holds a signed
+// email could then mix a text it quotes with the one of the sender.
+function withoutLineEndBlanks(source: Uint8Array): Uint8Array {
+  const headers = readHeaders(Buffer.from(source.buffer, source.byteOffset, source.byteLength));
+  // Its headers can be read in several ways: its sender is never verified.
+  if ("problem" in headers) {
+    return source;
+  }
+  const kept = new Uint8Array(source);
+  let length = headers.bodyStart;
+  for (let index = headers.bodyStart; index < source.length; index += 1) {
+    const isLineEnd =
+      source[index] === lineFeed ||
+      (source[index] === carriageReturn && source[index + 1] === lineFeed);
+    if (isLineEnd) {
+      while (length > headers.bodyStart && isBlank(kept[length - 1])) {
+        length -= 1;
+      }
+    }
+    kept[length] = source[index] ?? 0;
+    length += 1;
+  }
+  return kept.subarray(0, length);
+}
+
 // Without the earlier messages quoted in a reply, the classifier reads what the sender just wrote.
-function newPart(text: string): string {
+// Blanks in a row count as one, except at the start of a line: a signature does not cover their
+// number, and with more of them the start of the history would not be recognized.
+function newPart(fullText: string): string {
+  const text = fullText.replaceAll(/(?<=\S)[ \t]{2,}/g, " ");
   const visible = new EmailReplyParser().read(text).getVisibleText().trim();
   return visible === "" ? text.trim() : visible;
 }
 
-// The address of a sender or a recipient. Contact forms and some mail clients write an address as the
-// name too, without quotes, such as `client@x.example <form@y.example>`: postal-mime then gives no
-// address. The one between the brackets is the right one (RFC 5322, 3.4) when the text holds nothing
-// else that could be read as an address, a comment or a second person.
-const nameThenAddress = /^[^<>,;:()"\\]*<([^\s<>,;:()"\\@]+@[^\s<>,;:()"\\@]+)>\s*$/;
-function addressIn(mailbox: { address?: string }, text: string | undefined): string {
-  return usualAddress(mailbox.address || nameThenAddress.exec(text ?? "")?.[1] || "");
-}
-
 async function readEmail(source: Uint8Array): Promise<ParsedEmail> {
-  const email = await PostalMime.parse(source, {
+  const email = await PostalMime.parse(withoutLineEndBlanks(source), {
     maxNestingDepth: maxPartLevels,
     maxRfc822NestingDepth: maxForwardedLevels,
   });

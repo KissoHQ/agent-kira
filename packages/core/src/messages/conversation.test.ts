@@ -7,7 +7,7 @@ import { addMessageToRequest, createRequest } from "../requests/commands.ts";
 import { prepareTurn } from "../requests/turn.ts";
 import {
   conversationOrigin,
-  conversationSenderDomains,
+  conversationSenders,
   hasWrittenIn,
   readConversation,
 } from "./conversation.ts";
@@ -125,8 +125,8 @@ describe("conversationOrigin", () => {
   });
 });
 
-describe("conversationSenderDomains", () => {
-  it("gives the domains of the people who wrote, once each, and nothing for an unknown one", async () => {
+describe("conversationSenders", () => {
+  it("gives the people who wrote, once each, and nothing for an unknown one", async () => {
     await storeInboundMessage(getAppDatabase(), widgetMessage("c5", "Bonjour"));
     await storeInboundMessage(getAppDatabase(), {
       ...widgetMessage("c5", "Moi aussi"),
@@ -137,10 +137,9 @@ describe("conversationSenderDomains", () => {
       sender: "agent",
     });
 
-    expect(await conversationSenderDomains(getAppDatabase(), "WIDGET", "c5")).toEqual([
-      "globex.example",
-    ]);
-    expect(await conversationSenderDomains(getAppDatabase(), "WIDGET", "none")).toBeUndefined();
+    const senders = await conversationSenders(getAppDatabase(), "WIDGET", "c5");
+    expect(senders?.toSorted()).toEqual([bruno, "chloe.durand@globex.example"]);
+    expect(await conversationSenders(getAppDatabase(), "WIDGET", "none")).toBeUndefined();
   });
 });
 

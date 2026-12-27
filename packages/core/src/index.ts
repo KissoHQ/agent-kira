@@ -130,7 +130,7 @@ export {
 } from "./messages/inbox.ts";
 export {
   conversationOrigin,
-  conversationSenderDomains,
+  conversationSenders,
   hasWrittenIn,
   readConversation,
   type ConversationThread,

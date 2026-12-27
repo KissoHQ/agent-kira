@@ -2,7 +2,7 @@ import type { Readable } from "node:stream";
 
 import {
   conversationOfMessage,
-  conversationSenderDomains,
+  conversationSenders,
   dedicatedAddresses,
   type Database,
   emailSourceOf,
@@ -18,7 +18,7 @@ import { z } from "zod";
 import { createInbox, type Identity, type InboxOptions, type RetryDelays } from "../inbox.ts";
 import { createFailureCheck } from "../lasting-failure.ts";
 import { isPermanentSmtpError } from "./errors.ts";
-import { domainOf } from "./address.ts";
+import { domainOf, isPublicDomain, mailboxOf, usualAddress } from "./address.ts";
 import { messageIds, type ParsedEmail, parseEmail, UnreadableEmailError } from "./parse.ts";
 import { checkSender, isAutomatic, type SenderCheck, type TrustSettings } from "./policy.ts";
 import { createReplyQuota } from "./reply-quota.ts";
@@ -139,7 +139,8 @@ export function acknowledgementOf(reference: string | undefined): string {
 
 // The thread an email belongs to, named after its first message. A reply that lost its References
 // header is still attached through the message it answers. The sender chooses these headers: an
-// email that names a known thread where nobody of its domain wrote starts its own thread instead.
+// email that names a known thread where nobody of its company wrote starts its own thread instead. The
+// people of a public mail service, such as Gmail, are not of one company.
 async function threadOf(db: Database, email: ParsedEmail): Promise<string> {
   const [root] = email.references;
   let named: string | undefined = root;
@@ -149,9 +150,13 @@ async function threadOf(db: Database, email: ParsedEmail): Promise<string> {
   if (named === undefined) {
     return email.messageId;
   }
-  const domains = await conversationSenderDomains(db, "EMAIL", named);
-  const domain = email.from.slice(email.from.lastIndexOf("@") + 1);
-  return domains === undefined || domains.includes(domain) ? named : email.messageId;
+  const senders = await conversationSenders(db, "EMAIL", named);
+  const domain = domainOf(email.from);
+  const belongs = (sender: string) =>
+    isPublicDomain(domain)
+      ? mailboxOf(sender) === mailboxOf(email.from)
+      : domainOf(usualAddress(sender)) === domain;
+  return senders === undefined || senders.some(belongs) ? named : email.messageId;
 }
 
 // Keeps one "Re:" and adds the request reference, so people and mail clients follow the thread. The words
@@ -282,8 +287,16 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
     checkAgain,
     isUnreadable: (email) => email.isUnreadable,
     // An address dedicated to a project, such as one forwarded to the agent's mailbox.
-    channelAddress: ({ recipients }) =>
-      recipients.find((address) => address !== ownAddress) ?? ownAddress,
+    channelAddress: async ({ recipients }) => {
+      const dedicated = new Set(
+        (await dedicatedAddresses(db, "EMAIL")).map((address) => address.toLowerCase()),
+      );
+      return (
+        recipients.find((address) => dedicated.has(address)) ??
+        recipients.find((address) => address !== ownAddress) ??
+        ownAddress
+      );
+    },
     answerAs,
     answer: async ({ message: email, messageId, identity, reply }) => {
       // Found again after a restart, when the check of the sender has changed meanwhile.

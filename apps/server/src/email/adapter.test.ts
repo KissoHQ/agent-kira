@@ -21,7 +21,7 @@ import {
   type TurnInput,
   unclassifiedTurn,
 } from "@request-agent/core";
-import { useServerTestDatabase, useTestDatabase } from "@request-agent/core/testing";
+import { seedDatabase, useServerTestDatabase, useTestDatabase } from "@request-agent/core/testing";
 import type Mail from "nodemailer/lib/mailer";
 import { afterAll, describe, expect, it } from "vitest";
 
@@ -227,6 +227,42 @@ describe("startEmailAdapter", () => {
       "<first@acme.example>",
       "<outsider@evil.example>",
     ]);
+  });
+
+  it("keeps two people of a public mail service in threads of their own", async () => {
+    const mail = await fakeMail(answered("ok"));
+    await mail.receive({ from: "alice.martin@gmail.com", messageId: "<first@gmail.com>" });
+
+    await mail.receive({
+      from: "someone.else@gmail.com",
+      messageId: "<other@gmail.com>",
+      references: ["<first@gmail.com>"],
+    });
+    await mail.receive({
+      from: "alicemartin+shop@gmail.com",
+      messageId: "<again@gmail.com>",
+      references: ["<first@gmail.com>"],
+    });
+
+    const threads = await getDatabase()
+      .select({ externalId: conversations.externalId })
+      .from(conversations);
+    expect(threads.map((thread) => thread.externalId).toSorted()).toEqual([
+      "<first@gmail.com>",
+      "<other@gmail.com>",
+    ]);
+  });
+
+  it("finds the address of the project among the other recipients", async () => {
+    const mail = await fakeMail(answered("ok"));
+    await seedDatabase(getDatabase());
+
+    await mail.receive({
+      to: "colleague@acme.example",
+      cc: `portal-support@initech.example, ${address}`,
+    });
+
+    expect(mail.handled[0]?.channelAddress).toBe("portal-support@initech.example");
   });
 
   it("uses an address dedicated to a project, such as a forwarded one", async () => {

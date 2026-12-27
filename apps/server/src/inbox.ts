@@ -81,7 +81,7 @@ export interface InboxOptions<Message> extends RetryDelays {
   // The network address of a sender who only typed who they are, counted in place of their domain.
   networkAddress?: (messageId: string) => string | undefined;
   // Slack channel or email address the message was sent to, to recognize a dedicated channel.
-  channelAddress: (message: Message) => string | null;
+  channelAddress: (message: Message) => string | null | Promise<string | null>;
   // What the sender will read of an answer (see HandlingOptions).
   answerAs?: (
     message: Message,
@@ -233,10 +233,11 @@ export function createInbox<Message>(options: InboxOptions<Message>) {
         sendAnswer(messageId, identity);
         return undefined;
       }
+      const channelAddress = await options.channelAddress(message);
       // Made once, so a message is counted once in the quota, whatever the number of attempts.
       handling ??= createHandling(
         db,
-        { messageId, trust: identity.trust, channelAddress: options.channelAddress(message) },
+        { messageId, trust: identity.trust, channelAddress },
         {
           handle: (input) => options.handle(input, identity),
           withoutAgent: whyWithoutAgent(message),

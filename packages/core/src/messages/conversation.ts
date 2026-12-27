@@ -121,7 +121,7 @@ export async function conversationOrigin(
 // is unknown. An email that names a conversation of another company starts its own conversation
 // instead, so its classification never reads their messages; a colleague of the same company who
 // answers in the thread joins it.
-export async function conversationSenderDomains(
+export async function conversationSenders(
   db: Database,
   channel: Channel,
   externalId: string,
@@ -134,7 +134,7 @@ export async function conversationSenderDomains(
     .selectDistinct({ sender: messages.sender })
     .from(messages)
     .where(and(eq(messages.conversationId, conversationId), eq(messages.direction, "INBOUND")));
-  return [...new Set(rows.map((row) => row.sender.slice(row.sender.lastIndexOf("@") + 1)))];
+  return rows.map((row) => row.sender);
 }
 
 // Whether this sender already wrote in the conversation. In a thread the agent follows, a message

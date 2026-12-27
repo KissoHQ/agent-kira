@@ -334,6 +334,15 @@ describe("loadWidgetEnv", () => {
     }
   });
 
+  it.each(["portal.example.com", "https://portal.example.com,", "https://portal.example.com/"])(
+    "names the setting of an origin that is not one: %s",
+    (origins) => {
+      expect(() => loadWidgetEnv({ ...widget, WIDGET_ALLOWED_ORIGINS: origins })).toThrow(
+        /WIDGET_ALLOWED_ORIGINS/,
+      );
+    },
+  );
+
   it("refuses an origin with a path or a relative folder", () => {
     expect(() =>
       loadWidgetEnv({ ...widget, WIDGET_ALLOWED_ORIGINS: "https://portal.example.com/app" }),

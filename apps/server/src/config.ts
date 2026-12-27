@@ -7,6 +7,7 @@ import {
   loadClassifierEnv,
   loadEmbeddingModel,
   loadServerDatabaseEnv,
+  originOnly,
   parseEnv,
   timeoutSeconds,
   timeZone,
@@ -105,11 +106,6 @@ const emailEnvSchema = z
     },
   );
 
-// An origin alone, such as https://portal.example.com: no path, no trailing slash.
-const origin = z
-  .url()
-  .refine((value) => new URL(value).origin === value, { message: "Must be an origin only" });
-
 const projectKey = /^[A-Z][A-Z0-9]{1,9}$/;
 const minSecretLength = 32;
 
@@ -142,7 +138,7 @@ const widgetEnvSchema = z.object({
   WIDGET_ALLOWED_ORIGINS: z
     .string()
     .transform((value) => value.split(",").map((item) => item.trim()))
-    .pipe(z.array(origin).min(1)),
+    .pipe(z.array(originOnly).min(1)),
   // One secret per project, shared with the application of that project only, which signs the
   // identity of the person signed in: "PORTAL=secret,SHOP=other-secret". Optional: without it,
   // every person who writes through the widget is unverified.

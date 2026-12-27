@@ -3,6 +3,7 @@ import { isAbsolute } from "node:path";
 import {
   attachmentRetentionDays,
   loadAppDatabaseEnv,
+  originOnly,
   parseEnv,
   timeZone,
 } from "@request-agent/core";
@@ -25,10 +26,7 @@ const webEnvSchema = z.object({
   WEB_TRUST_PROXY: z.stringbool().default(false),
   // Origin of the interface as people reach it behind a reverse proxy, such as
   // https://kira.example.com: forms are only accepted from it.
-  WEB_PUBLIC_ORIGIN: z
-    .url()
-    .refine((value) => new URL(value).origin === value, { message: "Must be an origin only" })
-    .optional(),
+  WEB_PUBLIC_ORIGIN: originOnly.optional(),
   // Time zone of the dates shown to the team, as an IANA name.
   WEB_TIME_ZONE: timeZone,
 });

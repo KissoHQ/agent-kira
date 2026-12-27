@@ -44,9 +44,11 @@ describe("loadWebEnv", () => {
       loadWebEnv({ ...required, WEB_PUBLIC_ORIGIN: "https://kira.example.com" }).WEB_PUBLIC_ORIGIN,
     ).toBe("https://kira.example.com");
     expect(loadWebEnv({ ...required, WEB_PUBLIC_ORIGIN: "" }).WEB_PUBLIC_ORIGIN).toBeUndefined();
-    expect(() =>
-      loadWebEnv({ ...required, WEB_PUBLIC_ORIGIN: "https://kira.example.com/app" }),
-    ).toThrow(/WEB_PUBLIC_ORIGIN/);
+    for (const wrong of ["https://kira.example.com/app", "kira.example.com"]) {
+      expect(() => loadWebEnv({ ...required, WEB_PUBLIC_ORIGIN: wrong })).toThrow(
+        /WEB_PUBLIC_ORIGIN/,
+      );
+    }
   });
 
   it("trusts the proxy only when asked", () => {

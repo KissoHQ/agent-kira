@@ -48,6 +48,11 @@ const appDatabaseEnvSchema = z.object({ APP_DATABASE_URL: roleUrl(appRole) });
 const serverDatabaseEnvSchema = z.object({ SERVER_DATABASE_URL: roleUrl(serverRole) });
 const testDatabaseEnvSchema = z.object({ TEST_DATABASE_URL: postgresUrl });
 
+// An origin alone, such as https://portal.example.com: no path, no trailing slash.
+export const originOnly = z
+  .url({ abort: true })
+  .refine((value) => new URL(value).origin === value, { message: "Must be an origin only" });
+
 // Below this confidence, a classified request waits for a human review. Measured on the evaluation
 // messages with the model of each: those of OpenAI are surer of themselves, right or wrong. See
 // docs/agent.md.

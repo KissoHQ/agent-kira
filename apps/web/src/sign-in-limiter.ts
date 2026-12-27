@@ -1,5 +1,5 @@
 // Slows down password guessing (OWASP Authentication Cheat Sheet): after a few attempts for one
-// key, an email or a network address, sign-in is refused for a while, whatever the password. Kept
+// key, such as an email or a network address, sign-in is refused for a while, whatever the password. Kept
 // in memory: a restart clears it, which is acceptable for one server process.
 
 export interface LimiterSettings {
@@ -13,8 +13,9 @@ export interface LimiterSettings {
 
 const fifteenMinutes = 15 * 60 * 1000;
 
-// Five tries for one account, as the cheat sheet suggests.
-export const emailLimits: LimiterSettings = {
+// Five tries for one account: from all the browsers it does not know together, and from each one it
+// knows.
+export const accountLimits: LimiterSettings = {
   maxAttempts: 5,
   lockDurationMs: fifteenMinutes,
   maxTrackedKeys: 10_000,

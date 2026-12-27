@@ -9,10 +9,13 @@ import {
   changeRequestStatus,
   changeStatusInput,
   closeSession,
+  deviceLifetimeMs,
+  deviceOf,
   type Database,
   findSession,
   getRequestRecord,
   getStoredAttachment,
+  isKnownDevice,
   listProjects,
   listRequests,
   listRequestsInput,
@@ -41,7 +44,7 @@ import {
   type Admission,
   addressLimits,
   createAttemptLimiter,
-  emailLimits,
+  accountLimits,
 } from "./sign-in-limiter.ts";
 import { dateFormatter } from "./views/labels.ts";
 import { icon } from "./views/icon.ts";
@@ -82,6 +85,8 @@ type Env = WebEnv;
 // for a narrower path, so nobody can make a person work in a session they chose.
 const sessionCookie = "session";
 const cookiePrefix = "host";
+// Tells, after the session ended, that this browser already signed in to an account.
+const deviceCookie = "device";
 const invalidCredentials = "E-mail ou mot de passe incorrect.";
 const busy = "Trop de connexions en cours. Réessayez dans quelques secondes.";
 const busyRetryAfterSeconds = 5;
@@ -187,7 +192,8 @@ function formValue(form: Record<string, unknown>, name: string): string | undefi
 
 export function createWebApp(options: WebAppOptions) {
   const { db } = options;
-  const emailLimiter = createAttemptLimiter(emailLimits);
+  const emailLimiter = createAttemptLimiter(accountLimits);
+  const deviceLimiter = createAttemptLimiter(accountLimits);
   const addressLimiter = createAttemptLimiter(addressLimits);
   const passwordChecks = createCheckQueue();
   const trustProxy = options.trustProxy ?? false;
@@ -265,22 +271,29 @@ export function createWebApp(options: WebAppOptions) {
     if (email.length > maxEmailLength) {
       return render(c, signInPage(invalidCredentials, "", next), 401);
     }
-    // Both an account and a network address get a few attempts: the first stops guessing one
-    // password, the second stops trying a few passwords on every account.
     const address = clientAddress(c, trustProxy);
-    const byAddress = addressLimiter.begin(address);
-    if (!byAddress.allowed) {
-      return refuse(c, byAddress, email, next);
-    }
-    const byEmail = emailLimiter.begin(email);
-    if (!byEmail.allowed) {
-      return refuse(c, byEmail, email, next);
+    const device = getCookie(c, deviceCookie, cookiePrefix) ?? "";
+    // A browser that already signed in to this account has attempts of its own, so a stranger who
+    // fails on purpose does not lock its owner out (OWASP, device cookies). For the others, both an
+    // account and a network address get a few attempts: the first stops guessing one password, the
+    // second stops trying a few passwords on every account.
+    const isKnown = await isKnownDevice(db, email, device);
+    const byAccount = isKnown
+      ? { limiter: deviceLimiter, key: device }
+      : { limiter: emailLimiter, key: email };
+    const attempts = isKnown ? [byAccount] : [{ limiter: addressLimiter, key: address }, byAccount];
+    for (const { limiter, key } of attempts) {
+      const admission = limiter.begin(key);
+      if (!admission.allowed) {
+        return refuse(c, admission, email, next);
+      }
     }
     const check = await passwordChecks.run(() => authenticateStaff(db, email, password));
     if (!check.ran) {
       // Nothing was checked: the attempt does not count.
-      addressLimiter.giveBack(address);
-      emailLimiter.giveBack(email);
+      for (const { limiter, key } of attempts) {
+        limiter.giveBack(key);
+      }
       c.header("Retry-After", String(busyRetryAfterSeconds));
       return render(c, signInPage(busy, email, next), 503);
     }
@@ -292,7 +305,8 @@ export function createWebApp(options: WebAppOptions) {
     audit(`Signed in: ${quoted(email)} from ${address}`);
     // The attempt of the address is not given back: otherwise someone with an account could
     // alternate one failure and one success, and try passwords on other accounts without limit.
-    emailLimiter.clear(email);
+    // Nor are the failures of strangers forgotten when a known browser signs in.
+    byAccount.limiter.clear(byAccount.key);
     // A session the browser still held ends: signing in always starts a new one.
     const previous = getCookie(c, sessionCookie, cookiePrefix);
     if (previous !== undefined) {
@@ -307,6 +321,14 @@ export function createWebApp(options: WebAppOptions) {
       sameSite: "Lax",
       path: "/",
       expires: expiresAt,
+    });
+    setCookie(c, deviceCookie, deviceOf(token), {
+      prefix: cookiePrefix,
+      httpOnly: true,
+      secure: true,
+      sameSite: "Lax",
+      path: "/",
+      maxAge: deviceLifetimeMs / 1000,
     });
     return c.redirect(next, 303);
   });
@@ -479,7 +501,6 @@ export function createWebApp(options: WebAppOptions) {
     render,
     audit,
     passwordChecks,
-    emailLimiter,
     attachmentsDir: options.attachmentsDir,
     attachmentRetentionDays: options.attachmentRetentionDays ?? defaultAttachmentRetentionDays,
   });

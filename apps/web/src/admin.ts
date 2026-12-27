@@ -53,7 +53,7 @@ import type { Fragment, ViewContext } from "./views/layout.ts";
 
 import type { WebEnv as AdminEnv } from "./app.ts";
 import type { CheckQueue } from "./password-checks.ts";
-import type { AttemptLimiter } from "./sign-in-limiter.ts";
+import { accountLimits, createAttemptLimiter } from "./sign-in-limiter.ts";
 
 type Status = 200 | 400 | 403 | 404 | 409 | 429 | 503;
 
@@ -70,8 +70,6 @@ export interface AdminDependencies {
   // The queue of password checks and hashes shared with sign-in, so pages of accounts cannot use
   // the thread pool of the server either.
   passwordChecks: CheckQueue;
-  // The attempts of each account, shared with sign-in: a wrong password here counts as there.
-  emailLimiter: AttemptLimiter;
   // Folder of the files attached through the widget, to delete them. Without it, none is kept.
   attachmentsDir?: string;
   // Days the daily purge keeps them, as the page of the files tells.
@@ -156,7 +154,10 @@ const contactFields = (form: Record<string, string | string[]>) => ({
 const actor = (c: Context<AdminEnv>) => JSON.stringify(c.get("staff").email);
 
 export function registerAdministration(app: Hono<AdminEnv>, deps: AdminDependencies): void {
-  const { db, passwordChecks, emailLimiter } = deps;
+  const { db, passwordChecks } = deps;
+  // The passwords a signed-in person gives again. Apart from those of the sign-in page, where a
+  // stranger could use up the attempts of an administrator and stop them from acting.
+  const ownPasswordLimiter = createAttemptLimiter(accountLimits);
   const record = (c: Context<AdminEnv>, action: string) => {
     deps.audit(`Administration by ${actor(c)}: ${action}`);
   };
@@ -168,28 +169,28 @@ export function registerAdministration(app: Hono<AdminEnv>, deps: AdminDependenc
     return back(c, path, notice);
   };
 
-  // Checks the own password of the person who acts, counted as a sign-in attempt of their account
-  // and run in the queue of password checks. Undefined when it is right.
+  // Checks the own password of the person who acts, limited like the attempts to sign in, and
+  // run in the queue of password checks. Undefined when it is right.
   async function checkOwnPassword(
     c: Context<AdminEnv>,
     given: string | string[] | undefined,
   ): Promise<"WRONG_PASSWORD" | "TOO_MANY" | "BUSY" | undefined> {
     const email = c.get("staff").email ?? "";
-    const attempt = emailLimiter.begin(email);
+    const attempt = ownPasswordLimiter.begin(c.get("staff").contactId);
     if (!attempt.allowed) {
       return "TOO_MANY";
     }
     const password = typeof given === "string" ? given : "";
     const check = await passwordChecks.run(() => authenticateStaff(db, email, password));
     if (!check.ran) {
-      emailLimiter.giveBack(email);
+      ownPasswordLimiter.giveBack(c.get("staff").contactId);
       return "BUSY";
     }
     if (check.value?.contactId !== c.get("staff").contactId) {
       deps.audit(`Wrong password of ${actor(c)} to confirm an action on accounts`);
       return "WRONG_PASSWORD";
     }
-    emailLimiter.giveBack(email);
+    ownPasswordLimiter.giveBack(c.get("staff").contactId);
     return undefined;
   }
 
@@ -583,7 +584,7 @@ export function registerAdministration(app: Hono<AdminEnv>, deps: AdminDependenc
   });
 
   // The own account of each person, administrator or not. The current password is checked like a
-  // sign-in: in the queue of checks, and counted among the attempts of the account.
+  // sign-in: in the queue of checks, and with a few attempts.
   app.get("/account", (c) => deps.render(c, accountPage(deps.view(c), feedbackOf(c)), 200));
   app.post("/account/password", async (c) => {
     const form = await formOf(c);
@@ -593,8 +594,7 @@ export function registerAdministration(app: Hono<AdminEnv>, deps: AdminDependenc
       return deps.render(c, accountPage(deps.view(c), failure("INVALID")), 400);
     }
     const staff = c.get("staff");
-    const email = staff.email ?? "";
-    const attempt = emailLimiter.begin(email);
+    const attempt = ownPasswordLimiter.begin(c.get("staff").contactId);
     if (!attempt.allowed) {
       return deps.render(c, accountPage(deps.view(c), failure("TOO_MANY")), 429);
     }
@@ -602,14 +602,14 @@ export function registerAdministration(app: Hono<AdminEnv>, deps: AdminDependenc
       changeOwnPassword(db, staff, current, next.data, c.get("sessionToken")),
     );
     if (!outcome.ran) {
-      emailLimiter.giveBack(email);
+      ownPasswordLimiter.giveBack(c.get("staff").contactId);
       return deps.render(c, accountPage(deps.view(c), failure("BUSY")), 503);
     }
     if (!outcome.value.ok) {
       deps.audit(`Wrong current password of ${actor(c)} to change it`);
       return deps.render(c, accountPage(deps.view(c), failure(outcome.value.error)), 400);
     }
-    emailLimiter.giveBack(email);
+    ownPasswordLimiter.giveBack(c.get("staff").contactId);
     deps.audit(`Password changed by ${actor(c)}`);
     return done(c, "/account", "password");
   });

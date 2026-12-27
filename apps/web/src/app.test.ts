@@ -27,7 +27,7 @@ import {
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { createWebApp } from "./app.ts";
-import { addressLimits, emailLimits } from "./sign-in-limiter.ts";
+import { addressLimits, accountLimits } from "./sign-in-limiter.ts";
 
 const getDatabase = useTestDatabase();
 const getAppDatabase = useAppTestDatabase();
@@ -78,6 +78,27 @@ async function signIn(): Promise<string> {
     throw new Error("No session cookie");
   }
   return cookie;
+}
+
+// The browser of Dana signed in once, then signed out.
+async function browserOfDana(): Promise<string> {
+  const response = await post("/login", { email, password });
+  const cookies = response.headers.getSetCookie();
+  const session = cookies.find((cookie) => cookie.startsWith("__Host-session="));
+  const device = cookies.find((cookie) => cookie.startsWith("__Host-device="));
+  await post("/logout", {}, { cookie: session?.split(";")[0] ?? "" });
+  expect(device).toMatch(
+    /^__Host-device=[0-9a-f]{64}; Max-Age=2592000; Path=\/; HttpOnly; Secure; SameSite=Lax$/,
+  );
+  return device?.split(";")[0] ?? "";
+}
+const signInWithCookie = async (cookie: string, given = password, account = email) =>
+  (await post("/login", { email: account, password: given }, { cookie })).status;
+async function failAsStranger(times: number): Promise<void> {
+  for (let failure = 0; failure < times; failure += 1) {
+    // oxlint-disable-next-line no-await-in-loop
+    await post("/login", { email, password: "wrong password" });
+  }
 }
 
 async function portalRequest(text: string): Promise<string> {
@@ -200,7 +221,7 @@ describe("sign-in", () => {
   });
 
   it("refuses even the right password after too many failures", async () => {
-    for (let failure = 0; failure < emailLimits.maxAttempts; failure += 1) {
+    for (let failure = 0; failure < accountLimits.maxAttempts; failure += 1) {
       // oxlint-disable-next-line no-await-in-loop
       await post("/login", { email, password: "wrong password" });
     }
@@ -213,14 +234,60 @@ describe("sign-in", () => {
     expect(await response.text()).toContain("Réessayez dans 15 minutes.");
   });
 
+  describe("while a stranger fails on purpose", () => {
+    it("lets in the browser that already signed in, and keeps the stranger out", async () => {
+      const cookie = await browserOfDana();
+      await failAsStranger(accountLimits.maxAttempts);
+
+      expect(await signInWithCookie(cookie)).toBe(303);
+      expect(await signInWithCookie("")).toBe(429);
+    });
+
+    it("lets it in even when the stranger shares its network address", async () => {
+      const cookie = await browserOfDana();
+      for (let index = 0; index < addressLimits.maxAttempts; index += 1) {
+        // oxlint-disable-next-line no-await-in-loop
+        await post("/login", { email: `user-${index}@team.example`, password: "guess" });
+      }
+
+      expect(await signInWithCookie(cookie)).toBe(303);
+      expect(await signInWithCookie("")).toBe(429);
+    });
+
+    it("gives nothing to the browser of someone else, nor to an invented one", async () => {
+      const cookie = await browserOfDana();
+      const eli = "eli@team.example";
+      await saveStaffAccount(getAppDatabase(), { email: eli, name: "Eli", password });
+      for (let failure = 0; failure < accountLimits.maxAttempts; failure += 1) {
+        // oxlint-disable-next-line no-await-in-loop
+        await post("/login", { email: eli, password: "wrong password" });
+      }
+
+      expect(await signInWithCookie(cookie, password, eli)).toBe(429);
+      expect(await signInWithCookie(`__Host-device=${"0".repeat(64)}`, password, eli)).toBe(429);
+    });
+
+    it("gives the known browser a few attempts too", async () => {
+      const cookie = await browserOfDana();
+      for (let failure = 0; failure < accountLimits.maxAttempts; failure += 1) {
+        // oxlint-disable-next-line no-await-in-loop
+        expect(await signInWithCookie(cookie, "wrong password")).toBe(401);
+      }
+
+      expect(await signInWithCookie(cookie)).toBe(429);
+    });
+  });
+
   it("checks only the allowed number of passwords when many attempts arrive at once", async () => {
     const responses = await Promise.all(
       Array.from({ length: 20 }, () => post("/login", { email, password: "wrong password" })),
     );
 
     const statuses = responses.map((response) => response.status);
-    expect(statuses.filter((status) => status === 401)).toHaveLength(emailLimits.maxAttempts);
-    expect(statuses.filter((status) => status === 429)).toHaveLength(20 - emailLimits.maxAttempts);
+    expect(statuses.filter((status) => status === 401)).toHaveLength(accountLimits.maxAttempts);
+    expect(statuses.filter((status) => status === 429)).toHaveLength(
+      20 - accountLimits.maxAttempts,
+    );
   });
 
   it("limits one network address trying a few passwords on many accounts", async () => {

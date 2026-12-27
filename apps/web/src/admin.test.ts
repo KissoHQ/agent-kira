@@ -23,7 +23,7 @@ import {
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { createWebApp } from "./app.ts";
-import { emailLimits } from "./sign-in-limiter.ts";
+import { accountLimits } from "./sign-in-limiter.ts";
 
 const getDatabase = useTestDatabase();
 const getAppDatabase = useAppTestDatabase();
@@ -298,7 +298,7 @@ describe("accounts of the team", () => {
     const without = await post(`/admin/staff/${dana?.contactId}/role`, { role: "ADMIN" }, cookie);
     const statuses = [];
     // The form without password was the first wrong attempt.
-    for (let attempt = 1; attempt < emailLimits.maxAttempts; attempt += 1) {
+    for (let attempt = 1; attempt < accountLimits.maxAttempts; attempt += 1) {
       // oxlint-disable-next-line no-await-in-loop
       statuses.push((await promote("not my password")).status);
     }
@@ -311,6 +311,24 @@ describe("accounts of the team", () => {
     expect((await listStaff(getAppDatabase())).find((row) => row.email === member)?.role).toBe(
       "MEMBER",
     );
+  });
+
+  it("lets an administrator act while a stranger fails to sign in with their email", async () => {
+    const cookie = await signIn(admin);
+    const dana = (await listStaff(getAppDatabase())).find((row) => row.email === member);
+    for (let failure = 0; failure < accountLimits.maxAttempts; failure += 1) {
+      // oxlint-disable-next-line no-await-in-loop
+      await post("/login", { email: admin, password: "guess" });
+    }
+
+    const promoted = await post(
+      `/admin/staff/${dana?.contactId}/role`,
+      { role: "ADMIN", confirm: password },
+      cookie,
+    );
+
+    expect((await post("/login", { email: admin, password })).status).toBe(429);
+    expect(promoted.status).toBe(303);
   });
 
   it("changes the sign-in email of a member, which ends their sessions", async () => {

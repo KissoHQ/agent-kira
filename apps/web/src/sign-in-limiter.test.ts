@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { createAttemptLimiter, emailLimits, type LimiterSettings } from "./sign-in-limiter.ts";
+import { createAttemptLimiter, accountLimits, type LimiterSettings } from "./sign-in-limiter.ts";
 
 const settings: LimiterSettings = { maxAttempts: 5, lockDurationMs: 1000, maxTrackedKeys: 100 };
 
@@ -86,6 +86,6 @@ describe("createAttemptLimiter", () => {
   });
 
   it("follows the cheat sheet for one account: five attempts every fifteen minutes", () => {
-    expect(emailLimits).toMatchObject({ maxAttempts: 5, lockDurationMs: 15 * 60 * 1000 });
+    expect(accountLimits).toMatchObject({ maxAttempts: 5, lockDurationMs: 15 * 60 * 1000 });
   });
 });

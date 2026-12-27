@@ -61,13 +61,14 @@ beforeEach(async () => {
 async function widgetFor(
   handle?: (input: TurnInput) => Promise<HandledMessage>,
   attachmentsQuotaBytes = 1024 * 1024 * 1024,
-  more: { db?: Database; now?: () => Date } = {},
+  more: { db?: Database; now?: () => Date; trustProxy?: boolean } = {},
 ) {
   const inputs: TurnInput[] = [];
   const folder = await mkdtemp(join(tmpdir(), "widget-"));
   const widget = await createWidgetApp({
     db: more.db ?? getAppDatabase(),
     now: more.now,
+    trustProxy: more.trustProxy,
     unrecordedRetryDelayMs: 0,
     handle:
       handle ??
@@ -149,6 +150,20 @@ async function conversationOf(response: Response): Promise<string> {
   }
   return String(body.conversation);
 }
+
+// Each request says it comes from another address, through the same proxy or the same person.
+const readOften = async (trustProxy: boolean, forwardedFor: (index: number) => string) => {
+  const widget = await widgetFor(undefined, undefined, { trustProxy });
+  const read = async (forwarded: string) => {
+    const init = about("unknown", { headers: { "x-forwarded-for": forwarded } });
+    return (await widget.app.request(readPath, init, fromAddress("127.0.0.1"))).status;
+  };
+  for (let index = 0; index < readRate.max; index += 1) {
+    // oxlint-disable-next-line no-await-in-loop
+    await read(forwardedFor(index));
+  }
+  return read;
+};
 
 const capture = () => new File([png], "capture.png", { type: "image/png" });
 
@@ -595,6 +610,15 @@ describe("the widget channel", () => {
 
     expect(await read("203.0.113.7")).toBe(429);
     expect(await read("198.51.100.4")).toBe(404);
+  });
+
+  it("counts the address that a trusted proxy adds last, and believes no address without a proxy", async () => {
+    const viaProxy = await readOften(true, (index) => `10.0.0.${index}, 203.0.113.7`);
+    expect(await viaProxy("10.0.1.1, 203.0.113.7")).toBe(429);
+    expect(await viaProxy("203.0.113.7, 198.51.100.4")).toBe(404);
+
+    const direct = await readOften(false, (index) => `10.0.0.${index}`);
+    expect(await direct("198.51.100.4")).toBe(429);
   });
 
   it("does not verify a message by the place of its sender alone", async () => {

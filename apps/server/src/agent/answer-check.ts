@@ -7,10 +7,10 @@ import {
   unknownLinks,
 } from "@request-agent/core";
 
-// The model writes the answer to the sender, and code checks it before it is sent: a small local
-// model can name a request it never looked up, promise what nobody will do, or leak the words of
-// the system. A rejected answer is written again once, with the reasons, and a second failure falls
-// back to the answer written by code from the tool outcomes.
+// The model writes the answer to the sender, and code checks it before it is sent: a model can name
+// a request it never looked up, promise what nobody will do, or leak the words of the system. A
+// rejected answer is written again once, with the reasons, and a second failure falls back to the
+// answer written by code from the tool outcomes.
 
 export interface AnswerContext {
   // Numbers of the requests the answer may name: the ones the tools returned, the facts given to

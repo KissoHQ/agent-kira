@@ -74,6 +74,7 @@ export interface EmailAdapterOptions extends RetryDelays {
   address: string;
   trust: TrustSettings;
   logger: EmailAdapterLogger;
+  onStop?: InboxOptions<unknown>["onStop"];
 }
 
 // What the agent needs of an email to handle it and to answer it.

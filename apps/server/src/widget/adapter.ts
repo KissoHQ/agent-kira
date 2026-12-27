@@ -48,6 +48,7 @@ export interface WidgetOptions extends RetryDelays {
   // last one the proxy added to X-Forwarded-For. Only set it when such a proxy is in front.
   trustProxy?: boolean;
   now?: () => Date;
+  onStop?: InboxOptions<unknown>["onStop"];
 }
 
 // The files, and the fields of a form, fit in this size.

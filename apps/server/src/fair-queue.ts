@@ -27,6 +27,8 @@ export function createFairQueue(options: {
   const lanes = new Map<string, Lane>();
   let count = 0;
   const whenIdle: (() => void)[] = [];
+  const running = new Set<Promise<void>>();
+  let isStopped = false;
 
   async function attempt(task: Task): Promise<number | undefined> {
     try {
@@ -52,12 +54,19 @@ export function createFairQueue(options: {
     }
   }
 
-  async function run(lane: Lane): Promise<void> {
-    if (lane.isRunning) {
+  function run(lane: Lane): void {
+    if (lane.isRunning || isStopped) {
       return;
     }
+    const turns = takeTurns(lane).finally(() => running.delete(turns));
+    running.add(turns);
+  }
+
+  const nextTurn = (lane: Lane) => (isStopped ? undefined : lane.turns.shift());
+
+  async function takeTurns(lane: Lane): Promise<void> {
     lane.isRunning = true;
-    for (let sender = lane.turns.shift(); sender !== undefined; sender = lane.turns.shift()) {
+    for (let sender = nextTurn(lane); sender !== undefined; sender = nextTurn(lane)) {
       const tasks = lane.tasks.get(sender) ?? [];
       const [task] = tasks;
       if (task !== undefined) {
@@ -70,7 +79,7 @@ export function createFairQueue(options: {
           const waiting = sender;
           setTimeout(() => {
             lane.turns.push(waiting);
-            void run(lane);
+            run(lane);
           }, delayMs);
         }
       }
@@ -90,7 +99,12 @@ export function createFairQueue(options: {
       } else {
         tasks.push(task);
       }
-      void run(lane);
+      run(lane);
+    },
+    // Starts no other task, and resolves once those that run are over.
+    async stop(): Promise<void> {
+      isStopped = true;
+      await Promise.all(running);
     },
     // Resolves once no task is left, those that wait to run again included.
     async idle(): Promise<void> {

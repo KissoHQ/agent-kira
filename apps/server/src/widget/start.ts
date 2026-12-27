@@ -1,20 +1,18 @@
-import type { Server } from "node:net";
+import { type ServerType, serve } from "@hono/node-server";
 
-import { serve } from "@hono/node-server";
+import { closeServer, describeError, keepAliveBehindProxyMs } from "@request-agent/core";
 
-import { describeError } from "@request-agent/core";
-
-import type { ChannelHandler } from "../channel-handler.ts";
-import type { Logger } from "../logger.ts";
+import type { ChannelContext } from "../channel.ts";
 import { loadWidgetEnv } from "../config.ts";
 import { createWidgetApp } from "./adapter.ts";
 
 type Fetch = Parameters<typeof serve>[0]["fetch"];
 
 // Listens for the widget, and resolves once it listens. A busy port is told in plain words.
-export function listenForWidget(fetch: Fetch, hostname: string, port: number): Promise<Server> {
+export function listenForWidget(fetch: Fetch, hostname: string, port: number): Promise<ServerType> {
   return new Promise((resolve, reject) => {
-    const server = serve({ fetch, hostname, port }, () => {
+    const serverOptions = { keepAliveTimeout: keepAliveBehindProxyMs };
+    const server = serve({ fetch, hostname, port, serverOptions }, () => {
       server.off("error", onError);
       resolve(server);
     });
@@ -37,10 +35,11 @@ export function listenForWidget(fetch: Fetch, hostname: string, port: number): P
 //
 // The widget listens on its own port, apart from /health and /ready: it sees the address of each
 // person and reads no request body before its own limits.
-export async function startWidgetIfConfigured(
-  handler: () => ChannelHandler,
-  logger: Logger,
-): Promise<boolean> {
+export async function startWidgetIfConfigured({
+  handler,
+  logger,
+  onStop,
+}: ChannelContext): Promise<boolean> {
   const env = loadWidgetEnv();
   if (env === undefined) {
     logger.info("The widget is not configured: set WIDGET_ALLOWED_ORIGINS and ATTACHMENTS_DIR");
@@ -66,8 +65,10 @@ export async function startWidgetIfConfigured(
         logger.error(message, { error: describeError(error) });
       },
     },
+    onStop,
   });
-  await listenForWidget(app.fetch, env.WIDGET_HOST, env.WIDGET_PORT);
+  const server = await listenForWidget(app.fetch, env.WIDGET_HOST, env.WIDGET_PORT);
+  onStop(() => closeServer(server));
   logger.info(`Widget listening on ${env.WIDGET_HOST}:${env.WIDGET_PORT}`);
   return true;
 }

@@ -96,6 +96,8 @@ export function imapMailbox(
   logger: MailLogger,
   cursorStore: CursorStore,
   options: {
+    // Told when the mailbox opens, and when its connection is lost.
+    onConnection?: (isConnected: boolean) => void;
     // Waits between attempts to open the mailbox; by default from 10 seconds to 5 minutes.
     retryDelaysMs?: number[];
     maxBytes?: number;
@@ -105,10 +107,10 @@ export function imapMailbox(
   const maxBytes = options.maxBytes ?? maxEmailBytes;
   let client: ImapFlow | undefined;
   let closed = false;
+  // Reads the new emails one after the other, whatever triggered the read.
+  let reading = Promise.resolve();
   return {
     watch: async (listener) => {
-      // Reads the new emails one after the other, whatever triggered the read.
-      let reading = Promise.resolve();
       const readNew = (current: ImapFlow) => {
         const read = async () => {
           if (current.mailbox === false) {
@@ -117,6 +119,10 @@ export function imapMailbox(
           const uidValidity = Number(current.mailbox.uidValidity);
           const uids = await emailsToRead(current, await cursorStore.load(), uidValidity);
           for (const uid of uids) {
+            // The next start reads the others.
+            if (closed) {
+              return;
+            }
             // One byte more tells that an email is larger: some servers only estimate the size they give.
             // oxlint-disable-next-line no-await-in-loop
             const message = await current.fetchOne(
@@ -211,6 +217,7 @@ export function imapMailbox(
           if (closed || client !== current) {
             return;
           }
+          options.onConnection?.(false);
           setTimeout(() => {
             void open();
           }, reconnectDelayMs);
@@ -219,6 +226,7 @@ export function imapMailbox(
           await current.connect();
           await current.mailboxOpen("INBOX");
           client = current;
+          options.onConnection?.(true);
           await readNew(current);
         } catch (error) {
           // The next attempt opens a new connection: this one is closed first, so failed attempts,
@@ -239,8 +247,10 @@ export function imapMailbox(
       }
       await client.messageFlagsAdd(String(uid), ["\\Seen"], { uid: true });
     },
+    // Lets the email being read end first.
     close: async () => {
       closed = true;
+      await reading.catch(() => {});
       await client?.logout();
     },
   };

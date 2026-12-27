@@ -79,4 +79,27 @@ describe("createFairQueue", () => {
   it("is idle at once when nothing waits", async () => {
     await expect(recordingQueue().queue.idle()).resolves.toBeUndefined();
   });
+
+  it("ends the task in progress when it stops, and starts no other one", async () => {
+    const { queue, ran, note } = recordingQueue();
+    const sending = Promise.withResolvers<undefined>();
+    queue.push({ lane: "answers", sender: "paul" }, () => sending.promise);
+    queue.push({ lane: "answers", sender: "anna" }, note("anna"));
+    let isStopped = false;
+
+    async function stop() {
+      await queue.stop();
+      isStopped = true;
+    }
+    const stopping = stop();
+    queue.push({ lane: "known", sender: "alice" }, note("alice"));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 10);
+    });
+    expect(isStopped).toBe(false);
+    sending.resolve(undefined);
+    await stopping;
+
+    expect(ran).toEqual([]);
+  });
 });

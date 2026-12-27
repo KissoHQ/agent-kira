@@ -22,6 +22,7 @@ import {
   unrecordedRetryDelayMs,
 } from "./reliable-handling.ts";
 import { retryUntilDone } from "./retry.ts";
+import type { Stop } from "./shutdown.ts";
 
 // The lanes of a channel move at the same time. A person the company knows never waits for the
 // messages of strangers, which are handled apart, one after the other, and never dropped.
@@ -65,6 +66,8 @@ export interface InboxOptions<Message> extends RetryDelays {
   // Runs the agent on a stored message: handleMessage, bound to the agent and the classifier.
   handle: (input: TurnInput, identity: Identity) => Promise<HandledMessage>;
   logger: InboxLogger;
+  // Registers what to do when the server stops: the messages left are taken up by the next start.
+  onStop?: ((stop: Stop) => void) | undefined;
   // The message as its adapter stored it, or undefined when its original is gone, such as after an
   // erasure: the message is then closed.
   read: (stored: MessageToResume) => Message | undefined;
@@ -112,6 +115,7 @@ export function createInbox<Message>(options: InboxOptions<Message>) {
     },
     errorDelayMs: unrecordedDelayMs,
   });
+  options.onStop?.(() => queue.stop());
   const deliveryTask = createReplyDelivery(
     db,
     logger,

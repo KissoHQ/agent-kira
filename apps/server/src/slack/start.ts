@@ -1,7 +1,6 @@
 import { describeError } from "@request-agent/core";
 
-import type { ChannelHandler } from "../channel-handler.ts";
-import type { Logger } from "../logger.ts";
+import type { ChannelContext } from "../channel.ts";
 import { loadSlackTokens } from "../config.ts";
 import { retryUntilDone } from "../retry.ts";
 import { startSlackAdapter } from "./adapter.ts";
@@ -9,10 +8,12 @@ import { connectSlack } from "./connect.ts";
 
 // Connects the agent to Slack when the Slack tokens are configured. Returns false otherwise, so
 // the server keeps running without Slack.
-export async function startSlackIfConfigured(
-  handler: () => ChannelHandler,
-  logger: Logger,
-): Promise<boolean> {
+export async function startSlackIfConfigured({
+  handler,
+  logger,
+  onStop,
+  onConnection,
+}: ChannelContext): Promise<boolean> {
   const tokens = loadSlackTokens();
   if (tokens === undefined) {
     logger.info("Slack is not configured: set SLACK_BOT_TOKEN and SLACK_APP_TOKEN to connect it");
@@ -24,12 +25,14 @@ export async function startSlackIfConfigured(
   const onFailure = (step: string) => (error: unknown, attempt: number) => {
     logger.error(`Slack could not ${step}, attempt ${attempt}`, { error: describeError(error) });
   };
-  const slack = await retryUntilDone(() => connectSlack(tokens), {
+  const connection = { onConnection, onFailure: onFailure("open its connection") };
+  const slack = await retryUntilDone(() => connectSlack(tokens, connection), {
     onFailure: onFailure("check the bot token"),
   });
   if (slack === undefined) {
     return false;
   }
+  onStop(() => slack.close());
   await startSlackAdapter({
     events: slack.events,
     web: slack.web,
@@ -45,7 +48,8 @@ export async function startSlackIfConfigured(
         logger.error(message, { error: describeError(error) });
       },
     },
+    onStop,
   });
-  await retryUntilDone(() => slack.start(), { onFailure: onFailure("open its connection") });
+  await slack.start();
   return true;
 }

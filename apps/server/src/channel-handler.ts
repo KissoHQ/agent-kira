@@ -18,6 +18,8 @@ import type { Identity } from "./inbox.ts";
 
 export interface ChannelHandler {
   db: Database;
+  // Closes the connections to the database.
+  close: () => Promise<void>;
   handle: (input: TurnInput, identity: Identity) => Promise<HandledMessage>;
 }
 
@@ -39,7 +41,7 @@ export function createChannelHandler(
   // The limits first: a wrong one is named, even when the settings of the model are missing too.
   const limits = loadHandlingLimits();
   const classifierEnv = loadClassifierEnv();
-  const { db } = connectDatabase(loadServerDatabaseEnv().SERVER_DATABASE_URL, {
+  const { db, close } = connectDatabase(loadServerDatabaseEnv().SERVER_DATABASE_URL, {
     onError: events.onDatabaseError,
   });
   const model = { ...classifierEnv.chatModel, timeoutMs: limits.classificationTimeoutMs };
@@ -65,6 +67,7 @@ export function createChannelHandler(
     });
   return {
     db,
+    close,
     handle: (input, { isKnown }) =>
       isLocal ? inTurn(isKnown, () => runAgent(input)) : runAgent(input),
   };

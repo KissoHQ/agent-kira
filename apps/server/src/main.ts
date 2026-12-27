@@ -8,12 +8,14 @@ import {
 } from "@request-agent/core";
 
 import { createAgentClient } from "./agent/client.ts";
+import type { StartChannel } from "./channel.ts";
 import { type ChannelHandler, createChannelHandler } from "./channel-handler.ts";
 import { loadAgentEnv, loadEnv, settingsProblems } from "./config.ts";
 import { startEmailIfConfigured } from "./email/start.ts";
 import { createLogger } from "./logger.ts";
 import { startModelWatch } from "./model-ends.ts";
 import { createHealthApp, createReadiness, ollamaHasModel, openAIHasModel } from "./readiness.ts";
+import { createShutdown } from "./shutdown.ts";
 import { startSlackIfConfigured } from "./slack/start.ts";
 import { startWidgetIfConfigured } from "./widget/start.ts";
 
@@ -29,6 +31,16 @@ const env = loadEnv();
 const agentEnv = loadAgentEnv();
 const logger = createLogger("KIRA", env.LOG_LEVEL);
 const agent = createAgentClient({ url: agentEnv.AGENT_URL, password: agentEnv.AGENT_PASSWORD });
+
+// Longest wait for the work in progress when the server stops: an answer being written or sent ends
+// in this time. Under the stop_grace_period of compose.production.yaml, after which Docker cuts it.
+const shutdownTimeoutMs = 25_000;
+const shutdown = createShutdown({
+  timeoutMs: shutdownTimeoutMs,
+  onError: (error) => {
+    logger.error("A part of the server could not stop well", { error: describeError(error) });
+  },
+});
 
 // One database pool and one classifier for every channel, created only when a channel needs them.
 let channelHandler: ChannelHandler | undefined;
@@ -91,10 +103,32 @@ void startModelWatch({ chatModel: env.chatModel, db: () => handler().db, logger 
 
 // Starts one channel and records its state for /ready: on, off when it is not configured, or in
 // error.
-async function startChannel(name: string, start: typeof startSlackIfConfigured): Promise<void> {
+async function startChannel(name: string, start: StartChannel): Promise<void> {
+  let hasStarted = false;
+  let isConnected = true;
+  const showState = () => {
+    if (hasStarted) {
+      readiness.setChannel(name, isConnected ? "on" : "error");
+    }
+  };
   readiness.setChannel(name, "starting");
   try {
-    readiness.setChannel(name, (await start(handler, logger)) ? "on" : "off");
+    hasStarted = await start({
+      handler,
+      logger,
+      onStop: (stop) => {
+        shutdown.onStop(stop);
+      },
+      onConnection: (state) => {
+        isConnected = state;
+        showState();
+      },
+    });
+    if (hasStarted) {
+      showState();
+    } else {
+      readiness.setChannel(name, "off");
+    }
   } catch (error) {
     readiness.setChannel(name, "error");
     logger.error(`${name} could not be started`, { error: describeError(error) });
@@ -108,4 +142,18 @@ for (const [name, start] of [
   ["Widget", startWidgetIfConfigured],
 ] as const) {
   void startChannel(name, start);
+}
+
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.once(signal, () => {
+    logger.info("Stopping: the work in progress ends, the rest waits for the next start");
+    void shutdown.stop().then(async (isOver) => {
+      if (!isOver) {
+        logger.warn("Stopped before the end of the work in progress: the next start does it again");
+        process.exit(1);
+      }
+      await channelHandler?.close();
+      process.exit(0);
+    });
+  });
 }

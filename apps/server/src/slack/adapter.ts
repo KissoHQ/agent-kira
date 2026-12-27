@@ -42,6 +42,7 @@ export interface SlackAdapterOptions extends RetryDelays {
   botUserId: string;
   teamId: string;
   logger: SlackAdapterLogger;
+  onStop?: InboxOptions<unknown>["onStop"];
 }
 
 // Events kept in memory at most while the database is down. The messages of the channels that do not

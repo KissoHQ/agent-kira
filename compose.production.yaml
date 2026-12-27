@@ -139,6 +139,8 @@ services:
         condition: service_completed_successfully
       agent:
         condition: service_started
+    # The time to end the answers in progress when it stops, such as for an update.
+    stop_grace_period: 30s
     deploy:
       resources:
         limits:
@@ -160,6 +162,7 @@ services:
       # The session of each message while it is handled, so a restart resumes it. eve deletes a
       # session once its message is handled.
       - agent-sessions:/app/.eve
+    stop_grace_period: 30s
     expose:
       - "4120"
     depends_on:

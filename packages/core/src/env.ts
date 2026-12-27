@@ -26,9 +26,10 @@ const appDatabaseEnvSchema = z.object({ APP_DATABASE_URL: roleUrl(appRole) });
 const serverDatabaseEnvSchema = z.object({ SERVER_DATABASE_URL: roleUrl(serverRole) });
 const testDatabaseEnvSchema = z.object({ TEST_DATABASE_URL: postgresUrl });
 
-// Below this confidence, a classified request waits for a human review. 0.8 was measured on the
-// evaluation messages: see docs/agent.md.
-const defaultReviewThreshold = 0.8;
+// Below this confidence, a classified request waits for a human review. Measured on the evaluation
+// messages with the model of each: those of OpenAI are surer of themselves, right or wrong. See
+// docs/agent.md.
+const defaultReviewThresholds: Record<ModelProvider, number> = { ollama: 0.8, openai: 0.99 };
 
 // The documented API of Ollama is under /api: a base URL without it answers 404 to every call.
 // Written with a "/" at the end, it is the same address: the calls add theirs.
@@ -67,7 +68,7 @@ const classifierEnvSchema = z.object({
   // review.
   CLASSIFICATION_REVIEW_THRESHOLD: z.preprocess(
     (value) => (value === "" ? undefined : value),
-    z.coerce.number().min(0).max(1).default(defaultReviewThreshold),
+    z.coerce.number().min(0).max(1).optional(),
   ),
 });
 
@@ -138,7 +139,10 @@ export interface EmbeddingModel {
   apiKey: string | undefined;
 }
 
-export type ClassifierEnv = z.infer<typeof classifierEnvSchema> & { chatModel: ChatModel };
+export interface ClassifierEnv {
+  CLASSIFICATION_REVIEW_THRESHOLD: number;
+  chatModel: ChatModel;
+}
 export type DatabaseEnv = z.infer<typeof databaseEnvSchema>;
 export type AppDatabaseEnv = z.infer<typeof appDatabaseEnvSchema>;
 export type ServerDatabaseEnv = z.infer<typeof serverDatabaseEnvSchema>;
@@ -191,7 +195,12 @@ export function loadChatModel(source: NodeJS.ProcessEnv = process.env): ChatMode
 }
 
 export function loadClassifierEnv(source: NodeJS.ProcessEnv = process.env): ClassifierEnv {
-  return { ...parseEnv(classifierEnvSchema, source), chatModel: loadChatModel(source) };
+  const chatModel = loadChatModel(source);
+  const { CLASSIFICATION_REVIEW_THRESHOLD: threshold } = parseEnv(classifierEnvSchema, source);
+  return {
+    CLASSIFICATION_REVIEW_THRESHOLD: threshold ?? defaultReviewThresholds[chatModel.provider],
+    chatModel,
+  };
 }
 
 export function loadEmbeddingModel(source: NodeJS.ProcessEnv = process.env): EmbeddingModel {

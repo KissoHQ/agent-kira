@@ -63,6 +63,16 @@ describe("loadClassifierEnv", () => {
     ).toBe(0.8);
   });
 
+  it("asks more confidence of a model of the OpenAI kind, which is surer of itself", () => {
+    const openai = { MODEL_PROVIDER: "openai", OPENAI_MODEL: "gpt-6-sol" };
+
+    expect(loadClassifierEnv(openai).CLASSIFICATION_REVIEW_THRESHOLD).toBe(0.99);
+    expect(
+      loadClassifierEnv({ ...openai, CLASSIFICATION_REVIEW_THRESHOLD: "0.5" })
+        .CLASSIFICATION_REVIEW_THRESHOLD,
+    ).toBe(0.5);
+  });
+
   it("reads a threshold between 0 and 1", () => {
     expect(
       loadClassifierEnv({ ...ollama, CLASSIFICATION_REVIEW_THRESHOLD: "0.9" })

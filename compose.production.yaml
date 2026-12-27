@@ -141,8 +141,14 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
+      # Stopped before them when an update replaces them: a message in progress then ends, and an
+      # answer that went out is recorded.
+      postgres:
+        condition: service_healthy
+        restart: true
       agent:
         condition: service_started
+        restart: true
     # The time to end the answers in progress when it stops, such as for an update.
     stop_grace_period: 30s
     deploy:

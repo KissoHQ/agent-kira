@@ -67,7 +67,7 @@ The priority stays empty when the message does not tell enough to estimate it.
 
 ## Human review
 
-A new request waits for a person (`needs_review`) when at least one of these is true:
+A request waits for a person (`needs_review`) when at least one of these is true:
 
 | Reason                | When                                                                                                                |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------- |
@@ -78,16 +78,19 @@ A new request waits for a person (`needs_review`) when at least one of these is 
 | `POSSIBLE_DUPLICATE`  | The request may repeat another open one, of the same person or of someone else: a person confirms it or not         |
 | `UNHANDLED`           | The agent did not file the message, or it could not be handled after three attempts                                 |
 | `TOO_MANY_MESSAGES`   | Its sender, or strangers together, wrote more than the model is given. These requests come last in the review queue |
+| `QUESTION_TO_SENDER`  | The agent asked the sender for details: a person takes over if no answer comes                                      |
+| `CLARIFICATION_LIMIT` | The agent asked its two questions, and something is still missing                                                   |
+| `CHANGED_BY_AGENT`    | The agent changed the request, as its sender asked                                                                  |
 | `UNREADABLE`          | The email could not be read: the request tells how to find it in the mailbox                                        |
 | `QUESTION_FOR_TEAM`   | The agent passed a question or a wish of the sender to the team                                                     |
-| `REPLY_AFTER_CLOSING` | The sender wrote about a request that was resolved or closed                                                        |
+| `REPLY_AFTER_CLOSING` | The sender wrote about a request that was resolved or closed, or a person moved a message to it                     |
 | `MOVED_MESSAGE`       | A person made the request of a message filed in the wrong one                                                       |
 
 The threshold is set with `CLASSIFICATION_REVIEW_THRESHOLD`, between 0 and 1. The code decides the review, never the model.
 
 A message classified `OTHER` with a confidence above the threshold, such as thanks or an advertisement, is not filed as a request. When it asks nothing, the agent is not run, which saves its calls; when it asks a question, the agent answers it. The message stays stored with its conversation. Below the threshold, it is filed for a person to check.
 
-The team works through the review queue in the web interface (`pnpm web`, see [decision 008](decisions/008-web-interface.md)), with the operations of the business core: list the requests waiting for review, with their reasons; review a request, optionally correcting its type, priority, project or status; confirm or reject a duplicate; move a message filed in the wrong request; and close at once the requests that gather too many messages. Each of them is recorded in the history as an action of a person (`REVIEWED`, `MARKED_DUPLICATE`, `DUPLICATE_REJECTED`, `MESSAGE_MOVED`, `STATUS_CHANGED`).
+The team works through the review queue in the web interface (`pnpm web`, see [decision 008](decisions/008-web-interface.md)), with the operations of the business core: list the requests waiting for review, with their reasons; review a request, optionally correcting its type, priority, project or status; confirm or reject a duplicate; move a message filed in the wrong request; and close at once the requests left by too many messages. Each of them is recorded in the history as an action of a person (`REVIEWED`, `MARKED_DUPLICATE`, `DUPLICATE_REJECTED`, `MESSAGE_MOVED`, `STATUS_CHANGED`).
 
 ## Duplicates
 
@@ -99,9 +102,9 @@ A message is compared when it is a new request (any type but `FOLLOW_UP`, `STATU
 2. The model reads the message and the candidates, and names the request about the same problem, or none. Its confidence is read from the probabilities of its answer.
 3. With a confidence of at least the review threshold, `create_request` adds the message to that request instead of filing a new one, and the answer says so. Below it, a new request is filed, linked to the candidate, and waits for a review with the reason `POSSIBLE_DUPLICATE`.
 
-**After the agent, with the requests of everyone.** The candidates are those of the project, and those without a project, by words, by spelling and by meaning. The vectors of the requests are computed with the embedding model of the knowledge base and kept in `request_embeddings`. The model names one, or none, as above. The request is linked to it (`duplicate_of_request_id`) and waits for a review: only a person of the team confirms (`duplicate_confirmed`), whatever the confidence. The agent is not told, nor is the sender.
+**After the agent, with the requests of everyone.** The candidates are those of the project, and those without a project, by words, by spelling and by meaning. The vectors of the requests are computed with the embedding model of the knowledge base and kept in `request_embeddings`. The model names one, or none, as above. The request is linked to it (`duplicate_of_request_id`) and waits for a review: only a person of the team confirms (`duplicate_confirmed`), whatever the confidence. The agent is not told, nor is the sender: for them, the request does not look like it waits for a person. What a flood left (`TOO_MANY_MESSAGES`) is not compared.
 
-A confirmed duplicate follows the status of its original, and points straight to an original that is not itself a confirmed duplicate, so no chain or loop forms: when a request becomes a duplicate, the requests linked to it are linked to its original.
+A confirmed duplicate follows the status that the team gives to its original, and points straight to an original that is not itself a confirmed duplicate, so no chain or loop forms: when a request becomes a duplicate, the requests linked to it are linked to its original.
 
 Measured on 24 messages against 84 requests per project. The candidate search by words and spelling found the request about the same problem 7 times out of 8: the miss shares no word with it ("régler par CB" next to "paiement par carte bancaire"). On 10 messages written without the words of the request they repeat, it found 2, and 6 with the meaning. Given the candidates, the model took the right decision for all 24 messages: it recognized the 9 duplicates among them, and named no request for the 15 others, including close but different problems such as PayPal next to card payments. Its confidence on the right duplicates ranged from 0.56 to 0.92, so with the threshold of 0.8, 3 messages would be added to a request of the same person and 6 filed for review, linked to the right one. The instructions used when the candidates are of several projects were not measured apart. Adding a message to the wrong request would hide it, while an extra review costs a click, so the threshold stays prudent. The check takes about 35 s per message on a CPU.
 

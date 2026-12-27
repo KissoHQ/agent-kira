@@ -1,5 +1,10 @@
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
-import { defaultOpenAIBaseUrl, modelContextTokens, patientFetch } from "@request-agent/core";
+import {
+  defaultOpenAIBaseUrl,
+  modelContextTokens,
+  patientFetch,
+  reasoningEffortOf,
+} from "@request-agent/core";
 import { defineAgent } from "eve";
 import { createOllama } from "ollama-ai-provider-v2";
 
@@ -20,6 +25,8 @@ function ollamaModel() {
   return ollama(process.env.OLLAMA_MODEL ?? "ornith:9b");
 }
 
+const openAIModelName = process.env.OPENAI_MODEL || "gpt-4.1-mini";
+
 function openAIModel() {
   const openai = createOpenAICompatible({
     // Not "openai": for that provider name, eve adds options of the official OpenAI provider
@@ -28,8 +35,13 @@ function openAIModel() {
     baseURL: process.env.OPENAI_BASE_URL || defaultOpenAIBaseUrl,
     apiKey: process.env.OPENAI_API_KEY || undefined,
   });
-  return openai.chatModel(process.env.OPENAI_MODEL || "gpt-4.1-mini");
+  return openai.chatModel(openAIModelName);
 }
+
+// The provider sends no `reasoning_effort` when it is not set.
+const reasoningEffort = reasoningEffortOf(openAIModelName);
+const openAIOptions: Record<string, string> =
+  reasoningEffort === undefined ? {} : { reasoningEffort };
 
 export default defineAgent({
   model: useOpenAI ? openAIModel() : ollamaModel(),
@@ -37,7 +49,7 @@ export default defineAgent({
   // the conversation when it fills 90% of it.
   modelContextWindowTokens: modelContextTokens,
   modelOptions: useOpenAI
-    ? {}
+    ? { providerOptions: { openaiCompatible: openAIOptions } }
     : {
         providerOptions: {
           // Thinking more than triples the answer time on a CPU (decision 001), so it is turned

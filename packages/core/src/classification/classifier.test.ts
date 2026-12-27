@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import { classificationPromptVersion, createClassifier } from "./classifier.ts";
 import { modelContextTokens, valueProbability } from "./ollama.ts";
+import { reasoningEffortOf } from "./openai.ts";
 
 // Splits an answer into tokens the way a model would return them, with one probability per token.
 function tokens(parts: [string, number][]) {
@@ -150,6 +151,33 @@ describe("createClassifier", () => {
       logprobs: true,
       response_format: { type: "json_schema", json_schema: { name: "answer", strict: false } },
     });
+    expect(request?.body).not.toHaveProperty("reasoning_effort");
+  });
+
+  it("asks a model that can reason not to, and tells why the OpenAI API refused a call", async () => {
+    const openai = fakeOllama(
+      { error: { message: "Texte du message", code: "unsupported_value", param: "temperature" } },
+      400,
+    );
+    const classify = createClassifier({
+      provider: "openai",
+      baseUrl: "https://api.openai.com/v1",
+      model: "gpt-6-luna",
+      timeoutMs: 1000,
+      fetch: openai.send,
+    });
+
+    await expect(classify({ text: "Bonjour", context: "" })).rejects.toThrow(
+      "The OpenAI API answered 400 (unsupported_value, temperature)",
+    );
+    expect(openai.requests[0]?.body).toMatchObject({ reasoning_effort: "none", temperature: 0 });
+  });
+
+  it("knows the models that can reason by their name", () => {
+    const reasoning = ["gpt-6-luna", "gpt-6.1-terra", "gpt-5.6", "openai/gpt-6-sol", "gpt-10"];
+    expect(reasoning.map(reasoningEffortOf)).toEqual(reasoning.map(() => "none"));
+    const others = ["gpt-4.1-mini", "gpt-4o", "ornith:9b", "my-gpt"];
+    expect(others.map(reasoningEffortOf)).toEqual(others.map(() => undefined));
   });
 
   it("refuses an OpenAI answer without token probabilities", async () => {

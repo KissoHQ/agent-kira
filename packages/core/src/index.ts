@@ -21,7 +21,7 @@ export {
   type DuplicateJudgement,
 } from "./classification/duplicate-judge.ts";
 export { type ChatModelOptions, type ModelProvider } from "./classification/model.ts";
-export { defaultOpenAIBaseUrl } from "./classification/openai.ts";
+export { defaultOpenAIBaseUrl, reasoningEffortOf } from "./classification/openai.ts";
 export { requestPriorityDefinitions, requestTypeDefinitions } from "./classification/taxonomy.ts";
 export {
   agentPassword,

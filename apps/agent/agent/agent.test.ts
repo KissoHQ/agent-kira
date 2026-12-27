@@ -32,7 +32,14 @@ describe("the agent", () => {
     expect(agent).toMatchObject({
       model: { provider: "openai-compatible.chat", modelId: "gpt-4.1-mini" },
       modelContextWindowTokens: modelContextTokens,
-      modelOptions: {},
+      modelOptions: { providerOptions: { openaiCompatible: {} } },
+    });
+  });
+
+  it("asks a model that can reason not to, since it refuses the tools of the agent otherwise", async () => {
+    vi.stubEnv("OPENAI_MODEL", "gpt-6-luna");
+    expect(await loadAgent("openai")).toMatchObject({
+      modelOptions: { providerOptions: { openaiCompatible: { reasoningEffort: "none" } } },
     });
   });
 

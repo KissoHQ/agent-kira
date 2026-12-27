@@ -484,7 +484,7 @@ export const widgetScript = String.raw`(() => {
   function messageForm(fields, text, submitText, url, extra, compact = false) {
     const files = [];
     // What was sent last: the same content sent again, such as after the connection was lost, is the
-    // same message for the server.
+    // same message for the server. The proof of who the person is may be renewed in between.
     let sent = { content: "", id: "" };
     const error = element("p", { class: "error", role: "alert" });
     const submit = element(
@@ -509,9 +509,10 @@ export const widgetScript = String.raw`(() => {
       const asked = view;
       try {
         const values = extra();
+        const { expires, signature, ...written } = values;
         const content = JSON.stringify([
           text.value,
-          values,
+          written,
           files.map((file) => [file.name, file.size, file.lastModified]),
         ]);
         if (content !== sent.content) {

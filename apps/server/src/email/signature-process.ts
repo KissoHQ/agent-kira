@@ -72,7 +72,8 @@ function signedFields({ signingHeaders }: DkimResult): Set<string> {
   const checked = Buffer.from(signingHeaders?.canonicalizedHeader ?? "", "base64").toString(
     "latin1",
   );
-  const own = checked.slice(checked.toLowerCase().lastIndexOf("dkim-signature:"));
+  // At the start of a line: the list can name this field too.
+  const own = checked.slice(checked.toLowerCase().lastIndexOf("\ndkim-signature:") + 1);
   const names = /[:;]\s*h\s*=([^;]*)/i.exec(own)?.[1] ?? "";
   return new Set(names.toLowerCase().replaceAll(/\s/g, "").split(":"));
 }

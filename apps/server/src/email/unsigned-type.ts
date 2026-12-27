@@ -83,12 +83,15 @@ function encodingAgrees(encoding: string, isMultipart: boolean, body: Buffer): b
     : encoding === "quoted-printable" && !encodedLineEnd.test(text);
 }
 
-// The headers of the parts of an email, each one after its separator.
+// More parts than any real email has.
+const maxParts = 1000;
+
+// The headers of the parts of an email, each one after its separator, up to one more than the limit.
 function partHeaders(boundary: string, body: Buffer): string[] {
   const separator = `--${boundary}`;
   const heads: string[] = [];
   let start = body.indexOf(separator);
-  while (start !== -1) {
+  while (start !== -1 && heads.length <= maxParts) {
     const [head = ""] = body
       .toString("latin1", start + separator.length, start + beginningBytes)
       .split(/\r?\n\r?\n/);
@@ -168,7 +171,7 @@ function typeAgrees(type: string, encoding: string, body: Buffer): boolean {
   }
   const heads = partHeaders(boundary, body);
   // A line such as "-----Original Message-----" looks like a separator, but no part follows it.
-  if (!/^[ \t]*\r?\ncontent-/i.test(heads[0] ?? "")) {
+  if (heads.length > maxParts || !/^[ \t]*\r?\ncontent-/i.test(heads[0] ?? "")) {
     return false;
   }
   // The same text in two forms: read one after the other, the second one would show what it quotes

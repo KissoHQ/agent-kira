@@ -1,12 +1,12 @@
 import {
   type Database,
   hasWrittenIn,
+  isRefusedData,
   storeInboundMessage,
   storeOutboundMessage,
 } from "@request-agent/core";
 
 import { createInbox, type InboxOptions, type RetryDelays } from "../inbox.ts";
-import { createFailureCheck } from "../lasting-failure.ts";
 import { connectRetryDelaysMs, retryUntilDone } from "../retry.ts";
 import { isPermanentSlackError } from "./errors.ts";
 import { parseSlackEvent, type SlackMessage } from "./events.ts";
@@ -44,8 +44,19 @@ export interface SlackAdapterOptions extends RetryDelays {
   logger: SlackAdapterLogger;
 }
 
-// Events kept in memory at most while the database is down.
-const maxKeptEvents = 1000;
+// Events kept in memory at most while the database is down. The messages of the channels that do not
+// name the agent, most of which are not for it, leave half of the places to the others.
+const maxWaitingEvents = 1000;
+const maxOtherWaitingEvents = maxWaitingEvents / 2;
+
+// Whether the event holds a value that this program itself cannot use, such as an impossible date.
+function isInvalidValue(error: unknown): boolean {
+  let cause = error;
+  while (cause instanceof Error && !(cause instanceof RangeError)) {
+    cause = cause.cause;
+  }
+  return cause instanceof RangeError;
+}
 
 // The reaction that tells the sender the message was received and is being handled.
 const receivedReaction = "eyes";
@@ -141,60 +152,100 @@ export async function startSlackAdapter(
     }
   }
 
-  let keptEvents = 0;
+  // The events that wait for the database, in their order: a reply in a thread is only recognized once
+  // the message that started it is stored.
+  const waiting: { key: string; event: unknown; name: string }[] = [];
+  let storing: Promise<void> | undefined;
+
+  async function storeWaiting(): Promise<void> {
+    const delayMs = options.unrecordedRetryDelayMs;
+    for (let next = waiting[0]; next !== undefined; next = waiting[0]) {
+      const { event, name } = next;
+      // In their order, each one after the one before it.
+      // oxlint-disable-next-line no-await-in-loop
+      const kept = await retryUntilDone(
+        async () => {
+          try {
+            return await keep(event);
+          } catch (error) {
+            // Any other failure is one of the database, such as a full disk: it can be repaired.
+            if (isRefusedData(error) || isInvalidValue(error)) {
+              logger.error(`${name} was given up: it cannot be stored`, error);
+              return undefined;
+            }
+            throw error;
+          }
+        },
+        {
+          delaysMs: delayMs === undefined ? connectRetryDelaysMs : [delayMs],
+          // Reported when it was received.
+          onFailure: () => {},
+        },
+      );
+      waiting.shift();
+      void showReceived(kept);
+    }
+    storing = undefined;
+  }
 
   // Slack delivers an event that is not acknowledged only a few times, over some minutes: this server
-  // keeps it too, until the database takes it. Stored twice, a message is handled once.
-  async function keepLater(event: unknown): Promise<void> {
-    if (keptEvents >= maxKeptEvents) {
-      logger.error(
-        "A Slack event was not kept",
-        new Error("Too many events wait for the database"),
-      );
+  // keeps it too, until the database takes it.
+  function wait(type: string, event: unknown, message: SlackMessage): void {
+    // Neither the place nor the time of a message says anything of its text.
+    const name = `The Slack message ${messageId(message.channel, message.ts)}`;
+    const key = `${type}:${name}`;
+    if (waiting.some((other) => other.key === key)) {
       return;
     }
-    keptEvents += 1;
-    const isLasting = createFailureCheck(db);
-    const delayMs = options.unrecordedRetryDelayMs;
-    const kept = await retryUntilDone(
-      async () => {
-        try {
-          return await keep(event);
-        } catch (error) {
-          if (await isLasting(error)) {
-            logger.error("A Slack event was given up: the database refuses it", error);
-            return undefined;
-          }
-          throw error;
-        }
-      },
-      {
-        delaysMs: delayMs === undefined ? connectRetryDelaysMs : [delayMs],
-        // Reported when it was received.
-        onFailure: () => {},
-      },
-    );
-    keptEvents -= 1;
-    await showReceived(kept);
+    const room = message.addressedToAgent ? maxWaitingEvents : maxOtherWaitingEvents;
+    if (waiting.length >= room) {
+      logger.error(`${name} was not kept`, new Error("Too many messages wait for the database"));
+      return;
+    }
+    waiting.push({ key, event, name });
+    storing ??= storeWaiting();
   }
+
+  // Whether the event was stored, or is not for the agent. Otherwise it waits.
+  async function receive(type: string, event: unknown) {
+    const message = parseSlackEvent(event, context);
+    if (message !== undefined && waiting.length > 0) {
+      wait(type, event, message);
+      return { isDone: false };
+    }
+    try {
+      return { isDone: true, kept: await keep(event) };
+    } catch (error) {
+      logger.error(`A Slack ${type} event waits: it could not be stored`, error);
+      if (message !== undefined) {
+        wait(type, event, message);
+      }
+      return { isDone: false };
+    }
+  }
+
+  // One at a time: a reply that comes while the message before it is being stored is its follow-up.
+  let lastReceived: Promise<unknown> = Promise.resolve();
 
   for (const type of ["app_mention", "message"] as const) {
     options.events.on(type, async ({ event, ack }) => {
-      let kept: Awaited<ReturnType<typeof keep>>;
-      try {
-        kept = await keep(event);
-      } catch (error) {
-        logger.error(`A Slack ${type} event waits: it could not be stored`, error);
-        await keepLater(event);
-        return;
+      const receiving = lastReceived.then(() => receive(type, event));
+      lastReceived = receiving;
+      const { isDone, kept } = await receiving;
+      if (isDone) {
+        await ack().catch((error: unknown) => {
+          logger.error(`A stored Slack ${type} event could not be acknowledged`, error);
+        });
+        await showReceived(kept);
       }
-      await ack().catch((error: unknown) => {
-        logger.error(`A stored Slack ${type} event could not be acknowledged`, error);
-      });
-      await showReceived(kept);
     });
   }
 
   logger.info("Slack adapter listening");
-  return { idle: () => inbox.idle() };
+  return {
+    idle: async () => {
+      await storing;
+      await inbox.idle();
+    },
+  };
 }

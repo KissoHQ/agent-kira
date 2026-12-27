@@ -261,20 +261,32 @@ describe("startSlackAdapter", () => {
     expect(slack.handled).toHaveLength(2);
   });
 
-  it("keeps a message received while the database is down, and handles it once it answers", async () => {
-    let refusals = 0;
-    const db = failingWhen(getAppDatabase(), "transaction", () => (refusals += 1) <= 2);
+  it("keeps the messages received while the database refuses writes, in their order", async () => {
+    let isFull = true;
+    // The disk is full: the database still answers, for longer than a few attempts.
+    const db = failingWhen(getAppDatabase(), "transaction", () => isFull);
     const slack = await fakeSlack(answered("ok"), db);
 
-    // Slack delivers it again meanwhile, as an event that was not acknowledged.
     const mention = { text: "<@UBOT> le panier se vide" };
-    expect(await slack.deliver("app_mention", mention)).toBe(false);
-    expect(await slack.deliver("app_mention", mention)).toBe(true);
-    await slack.idle();
+    const first = slack.deliver("app_mention", mention);
+    // Slack delivers it again, then the person goes on in the thread, without naming the agent.
+    const again = slack.deliver("app_mention", mention);
+    const next = slack.deliver("message", {
+      text: "c'est sur SHOP",
+      ts: "1793000000.000300",
+      thread_ts: "1793000000.000100",
+    });
+    await new Promise((resolve) => {
+      setTimeout(resolve, 100);
+    });
+    expect(await getDatabase().select().from(messages)).toEqual([]);
+    isFull = false;
 
-    expect(slack.handled).toHaveLength(1);
-    expect(slack.reactions).toEqual(["eyes"]);
-    expect(slack.posted).toHaveLength(1);
+    // None was acknowledged.
+    expect(await Promise.all([first, again, next])).toEqual([false, false, false]);
+    expect(slack.handled).toHaveLength(2);
+    expect(slack.posted).toHaveLength(2);
+    expect(slack.reactions).toEqual(["eyes", "eyes"]);
   });
 
   it("never makes a colleague wait for the messages of other organizations", async () => {

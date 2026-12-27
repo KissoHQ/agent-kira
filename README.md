@@ -521,6 +521,7 @@ agent-kira/
 │               ├── client.ts       Calls the agent on its route, with its password
 │               ├── handle-message.ts  Classifies a message, has the agent handle it, files what it left
 │               ├── answer-check.ts    Checks the answer of the agent before it is sent
+│               ├── links.ts        Links, addresses and phone numbers of an answer, and who gave them
 │               └── reply.ts        Answer written by code when no answer passes
 ├── packages/
 │   └── core/                       Business core, independent of any channel
@@ -561,6 +562,7 @@ agent-kira/
 │       │   │   ├── duplicate-judge.ts  Asks the model which request repeats a message
 │       │   │   ├── model.ts        Sends the call to Ollama or to the OpenAI API
 │       │   │   ├── ollama.ts       Structured call to Ollama and token probabilities
+│       │   │   ├── patient-fetch.ts  Waits for Ollama as long as the time limit set
 │       │   │   └── openai.ts       Structured call to the OpenAI API and token probabilities
 │       │   ├── staff/
 │       │   │   ├── password.ts     Argon2id password hashes

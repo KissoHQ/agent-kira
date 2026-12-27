@@ -200,9 +200,9 @@ const answerOf = z.object({
   }),
 });
 
-// Posts the answers with one client, and finds them again with the one that reads.
+// Posts the answers with one client, and finds them again with another.
 export function slackWebApi(
-  { client, reader }: { client: WebClient; reader: WebClient },
+  { client, finder }: { client: WebClient; finder: WebClient },
   botUserId: string,
 ): SlackWebApi {
   return {
@@ -227,7 +227,7 @@ export function slackWebApi(
     findInThread: async ({ channel, threadTs, messageId, since }) => {
       const pages = everyPage(
         (page) =>
-          reader.conversations.replies({
+          finder.conversations.replies({
             channel,
             ts: threadTs,
             oldest: since,
@@ -277,6 +277,12 @@ export async function connectSlack(
   // A client of its own: when Slack asks for a pause, a client holds all its calls, and reading must not
   // hold the answers. It then goes on by itself.
   const reader = new WebClient(tokens.botToken, { ...clientOptions, retryConfig: { retries: 3 } });
+  // Looking for an answer in its thread does not wait for the end of a pause either: the answer is tried
+  // again later, and the others go out.
+  const finder = new WebClient(tokens.botToken, {
+    ...clientOptions,
+    rejectRateLimitedCalls: true,
+  });
   return {
     history: slackHistory(reader),
     botUserId: identity.user_id,
@@ -286,7 +292,7 @@ export async function connectSlack(
         socket.on(type, listener);
       },
     },
-    web: slackWebApi({ client, reader }, identity.user_id),
+    web: slackWebApi({ client, finder }, identity.user_id),
     ...keepConnected(socket, events),
   };
 }

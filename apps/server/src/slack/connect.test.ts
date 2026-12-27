@@ -56,7 +56,7 @@ function slackThatAnswers(answers: Record<string, unknown>[]) {
   return {
     client,
     history: slackHistory(client),
-    web: slackWebApi({ client, reader: client }, "UBOT"),
+    web: slackWebApi({ client, finder: client }, "UBOT"),
     calls,
   };
 }

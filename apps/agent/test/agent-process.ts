@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 // Builds an agent of eve and starts it in its own process, as in production, for the tests and
 // the measure of the agent.
 
-// The agent of KIRA, with Ollama.
+// The agent of KIRA.
 export const productionAgentRoot = fileURLToPath(new URL("../", import.meta.url));
 
 // Longest wait for the build, then for the agent to answer.
@@ -33,10 +33,21 @@ function collect(child: ChildProcess): () => string {
   return () => output;
 }
 
+// The image of the agent is built without its settings, which it only gets when it starts: neither
+// does this build, so a setting that eve would freeze in the build shows in the tests.
+const settingsUnknownToTheBuild = {
+  MODEL_PROVIDER: "",
+  OLLAMA_BASE_URL: "",
+  OLLAMA_MODEL: "",
+  OPENAI_BASE_URL: "",
+  OPENAI_API_KEY: "",
+  OPENAI_MODEL: "",
+};
+
 export async function buildAgent(root: string): Promise<void> {
   const child = spawn(eveOf(root), ["build"], {
     cwd: root,
-    env: agentEnvironment({}),
+    env: agentEnvironment(settingsUnknownToTheBuild),
     stdio: ["ignore", "pipe", "pipe"],
   });
   const output = collect(child);

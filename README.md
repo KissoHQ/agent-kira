@@ -1,6 +1,6 @@
 # agent-kira
 
-Multi-channel AI agent that centralizes requests about the company's projects. It receives messages from Slack and from a dedicated mailbox, understands them, classifies them and stores them as structured requests that can be found, followed and updated. The agent is built with [eve](https://github.com/vercel/eve) and runs on a local language model through [Ollama](https://ollama.com).
+Multi-channel AI agent that centralizes requests about the company's projects. It receives messages from Slack and from a dedicated mailbox, understands them, classifies them and stores them as structured requests that can be found, followed and updated. The agent is built with [eve](https://github.com/vercel/eve) and runs on a local language model through [Ollama](https://ollama.com), or on a model of the OpenAI API.
 
 ## Status
 
@@ -520,6 +520,8 @@ agent-kira/
 │       └── src/
 │           ├── main.ts             Starts the server: logs, /health, /ready and the channels
 │           ├── config.ts           Environment variables validation
+│           ├── channel.ts          What each channel gets from the server when it starts
+│           ├── shutdown.ts         Ends the work in progress when the server is told to stop
 │           ├── logger.ts           One line per event on the standard output
 │           ├── channel-handler.ts  Database and agent shared by the channel adapters
 │           ├── inbox.ts            Waiting messages of a channel, taken up again after a restart
@@ -595,7 +597,10 @@ agent-kira/
 │       │   ├── privacy/
 │       │   │   └── erase.ts        Erasure of a person, and purge of old data
 │       │   ├── limits/
-│       │   │   └── rate-limiter.ts Requests per key in windows of time
+│       │   │   ├── rate-limiter.ts Requests per key in windows of time
+│       │   │   ├── address-key.ts  The key of a network address: a whole network in IPv6
+│       │   │   ├── cached-check.ts Runs a check at most once in a while
+│       │   │   └── http-server.ts  Open connections: kept behind a proxy, closed when the server stops
 │       │   ├── knowledge/
 │       │   │   ├── embedder.ts     Vectors of articles, questions and requests
 │       │   │   ├── articles.ts     Saves articles and finds those closest to a question
@@ -643,7 +648,7 @@ agent-kira/
 │   ├── data-model.md               Tables and their columns
 │   └── decisions/                  Technical choices and their reasons
 ├── .github/
-│   ├── workflows/ci.yml            Checks of every pull request
+│   ├── workflows/ci.yml            Checks of every pull request, up to the start of the whole deployment
 │   ├── dependabot.yml              Weekly updates of dependencies, actions and images
 │   └── pull_request_template.md
 ├── .env.example                    Configuration template

@@ -23,7 +23,7 @@ export function namesIn(value: unknown): string[] {
 const repliedSubject = /^\s*(?:re|r\u00E9p?|aw|sv|antw|odp|ref)\s*(?:\[\d+\])?\s*:/iu;
 // Everything in an email passed on may come from someone else: the marks of their text depend on the
 // mail program.
-const forwardedSubject = /^\s*(?:tr|fwd?|wg|rv|enc|doorst|i)\s*:/iu;
+const forwardedSubject = /^\s*(?:tr|fwd?|wg|rv|enc|doorst|i|v[bs]|pd)\s*:/iu;
 
 // What the sender wrote themselves in the message.
 function writtenBySender(messageText: string): string[] {
@@ -32,9 +32,10 @@ function writtenBySender(messageText: string): string[] {
   if (forwardedSubject.test(subject)) {
     return [];
   }
-  return (repliedSubject.test(subject) ? lines.slice(1) : lines).filter(
-    (line) => !line.startsWith(">"),
-  );
+  const own = repliedSubject.test(subject) ? lines.slice(1) : lines;
+  // On Slack, ">>>" quotes everything that follows it.
+  const quoted = own.findIndex((line) => line.startsWith(">>>"));
+  return own.slice(0, quoted === -1 ? undefined : quoted).filter((line) => !line.startsWith(">"));
 }
 
 // The help articles, the names it repeats, and what the sender wrote. Not what the message quotes from

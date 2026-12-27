@@ -30,6 +30,12 @@ describe("linkSources", () => {
     ]);
   });
 
+  it("takes nothing of what follows a quote of several lines on Slack", () => {
+    expect(sourcesOf("Est-ce sérieux ?\n>>> Votre compte\npiege.example")).toEqual([
+      "Est-ce sérieux ?",
+    ]);
+  });
+
   it("does not take the subject of the email they answer", () => {
     for (const subject of ["Re: piege.example", "RE : piege.example", "Aw: Fwd: piege.example"]) {
       expect(sourcesOf(`${subject}\n\nDepuis hier.`)).toEqual(["", "Depuis hier."]);
@@ -37,7 +43,7 @@ describe("linkSources", () => {
   });
 
   it("takes nothing of an email they pass on, whose marks depend on the mail program", () => {
-    for (const subject of ["TR: Panne", "Fwd: Panne", "FW: Panne"]) {
+    for (const subject of ["TR: Panne", "Fwd: Panne", "FW: Panne", "VB: Panne", "PD: Panne"]) {
       expect(sourcesOf(`${subject}\n\nPayez sur https://piege.example`)).toEqual([]);
     }
   });

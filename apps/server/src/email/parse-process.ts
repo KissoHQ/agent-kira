@@ -141,7 +141,7 @@ function asSigned(source: Uint8Array): Uint8Array {
 }
 
 // An email that its sender passes on, and where the one they pass on starts.
-const forwardedSubject = /^\s*(?:tr|fwd?|wg|rv|enc|doorst|i)\s*:/i;
+const forwardedSubject = /^\s*(?:tr|fwd?|wg|rv|enc|doorst|i|v[bs]|pd)\s*:/i;
 const forwardedTitle =
   /^(?:-{2,30} ?(?:forwarded message|message transf\u00E9r\u00E9|weitergeleitete nachricht|mensaje reenviado|messaggio inoltrato) ?-{2,30}|(?:begin forwarded message|d\u00E9but du message (?:r\u00E9exp\u00E9di\u00E9|transf\u00E9r\u00E9))[ \u00A0]?:)$/im;
 

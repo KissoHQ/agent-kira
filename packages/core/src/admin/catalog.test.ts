@@ -2,9 +2,10 @@ import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
+import { staffAccount } from "../../test/staff-account.ts";
 import { contacts, projects } from "../db/schema.ts";
 import { seedDatabase } from "../db/seed.ts";
-import { saveStaffAccount, staffAccountInput } from "../staff/accounts.ts";
+import { staffAccountInput } from "../staff/accounts.ts";
 import {
   addChannelLink,
   channelLinkInput,
@@ -77,7 +78,7 @@ describe("organizations", () => {
 
   it("never disables an account of the team when its client is archived", async () => {
     const acme = await organizationId("Acme");
-    const memberId = await saveStaffAccount(
+    const memberId = await staffAccount(
       getDatabase(),
       staffAccountInput.parse({
         email: "alice.martin@acme.example",

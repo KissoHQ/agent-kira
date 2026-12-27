@@ -92,8 +92,13 @@ if (!input.success) {
 const { APP_DATABASE_URL } = loadAppDatabaseEnv();
 const { db, close } = connectDatabase(APP_DATABASE_URL);
 try {
-  await saveStaffAccount(db, input.data);
-  console.info(`Account of ${input.data.email} saved.`);
+  const saved = await saveStaffAccount(db, input.data);
+  if (saved.ok) {
+    console.info(`Account of ${input.data.email} saved.`);
+  } else {
+    console.error("This is the only administrator: name another one first. Nothing was changed.");
+    process.exitCode = 1;
+  }
 } finally {
   await close();
 }

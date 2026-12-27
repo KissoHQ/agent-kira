@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
+import { staffAccount } from "../../test/staff-account.ts";
 import { staffAccounts, staffSessions } from "../db/schema.ts";
 import { saveStaffAccount, setStaffDisabled, setStaffPassword } from "./accounts.ts";
 import {
@@ -20,7 +21,7 @@ const getAppDatabase = useAppTestDatabase();
 let contactId: string;
 
 beforeEach(async () => {
-  contactId = await saveStaffAccount(getAppDatabase(), {
+  contactId = await staffAccount(getAppDatabase(), {
     email: "dana.support@team.example",
     name: "Dana Support",
     password: "a long staff password",

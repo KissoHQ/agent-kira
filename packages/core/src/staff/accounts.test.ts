@@ -2,6 +2,7 @@ import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
+import { staffAccount } from "../../test/staff-account.ts";
 import { alice } from "../../test/fixtures.ts";
 import { contacts, staffAccounts } from "../db/schema.ts";
 import { seedDatabase } from "../db/seed.ts";
@@ -28,7 +29,7 @@ const account = { email: "Dana.Support@Team.Example", name: "Dana Support", pass
 let contactId: string;
 
 beforeEach(async () => {
-  contactId = await saveStaffAccount(getAppDatabase(), staffAccountInput.parse(account));
+  contactId = await staffAccount(getAppDatabase(), staffAccountInput.parse(account));
 });
 
 describe("staffAccountInput", () => {
@@ -38,6 +39,9 @@ describe("staffAccountInput", () => {
     );
   });
 });
+
+const asked = (role: string, email = account.email) =>
+  saveStaffAccount(getAppDatabase(), staffAccountInput.parse({ ...account, email, role }));
 
 describe("saveStaffAccount", () => {
   it("creates the contact with a lowercase email and stores only a hash", async () => {
@@ -53,7 +57,7 @@ describe("saveStaffAccount", () => {
   it("sets a new password on the same contact, and ends its open sessions", async () => {
     const { token } = await openSession(getAppDatabase(), contactId);
 
-    const again = await saveStaffAccount(
+    const again = await staffAccount(
       getAppDatabase(),
       staffAccountInput.parse({ ...account, password: "another long password" }),
     );
@@ -66,6 +70,14 @@ describe("saveStaffAccount", () => {
       undefined,
     );
     await expect(findSession(getAppDatabase(), token)).resolves.toBeUndefined();
+  });
+
+  it("keeps the last administrator, so someone can always manage the accounts", async () => {
+    await asked("ADMIN");
+
+    expect(await asked("MEMBER")).toEqual({ ok: false, error: "LAST_ADMIN" });
+    await asked("ADMIN", "second@team.example");
+    expect(await asked("MEMBER")).toMatchObject({ ok: true });
   });
 
   it("keeps a disabled account disabled, and keeps the role when none is given", async () => {
@@ -124,7 +136,7 @@ describe("authenticateStaff", () => {
 });
 
 async function admin(email: string): Promise<string> {
-  return saveStaffAccount(
+  return staffAccount(
     getAppDatabase(),
     staffAccountInput.parse({ email, name: "Admin", password, role: "ADMIN" }),
   );

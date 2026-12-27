@@ -2,6 +2,7 @@ import { eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
+import { staffAccount } from "../../test/staff-account.ts";
 import { alice, bruno, classified, storeMessage, testEmbedder } from "../../test/fixtures.ts";
 import {
   attachments,
@@ -17,7 +18,6 @@ import { storeOutboundMessage, unreadableSender } from "../messages/inbox.ts";
 import { createRequest, requestClarification } from "../requests/commands.ts";
 import { embedRequests } from "../requests/request-embeddings.ts";
 import { prepareTurn } from "../requests/turn.ts";
-import { saveStaffAccount } from "../staff/accounts.ts";
 import { openSession } from "../staff/sessions.ts";
 import { erasedText, erasePerson, personInput, purgeOldData } from "./erase.ts";
 
@@ -263,7 +263,7 @@ describe("erasePerson", () => {
   });
 
   it("refuses to erase the contact of an account of the team", async () => {
-    await saveStaffAccount(getAppDatabase(), {
+    await staffAccount(getAppDatabase(), {
       email: "dana.support@team.example",
       name: "Dana",
       password: "a long staff password",
@@ -297,7 +297,7 @@ describe("erasePerson", () => {
 
 describe("purgeOldData", () => {
   it("deletes old sessions and old sources, and keeps the recent ones and the texts", async () => {
-    const contactId = await saveStaffAccount(getAppDatabase(), {
+    const contactId = await staffAccount(getAppDatabase(), {
       email: "dana.support@team.example",
       name: "Dana",
       password: "a long staff password",

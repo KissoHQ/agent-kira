@@ -1,8 +1,10 @@
+import { eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { alice, bruno, chloeSlackId, classified, storeMessage } from "../../test/fixtures.ts";
 import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
 import { explainForModel } from "../agent/explain.ts";
+import { events, requests } from "../db/schema.ts";
 import { seedDatabase } from "../db/seed.ts";
 import {
   addMessageToRequest,
@@ -289,6 +291,45 @@ describe("a request that repeats the one of someone else", () => {
     expect(told).toContain(own);
     expect(told).not.toContain(original);
     expect(told).not.toMatch(/duplicate/i);
+  });
+});
+
+describe("a request the server found to repeat the one of someone else", () => {
+  it("does not look different to its sender, until it waits for another reason", async () => {
+    await file(alice, { type: "BUG", title: "Panier vidé", projectKey: "SHOP" });
+    const own = await file(chloeEmail, { type: "BUG", title: "Panier", projectKey: "SHOP" });
+    await getDatabase()
+      .update(requests)
+      .set({
+        needsReview: true,
+        duplicateOfRequestId: sql`(select id from requests where number = 1)`,
+      })
+      .where(eq(requests.number, 2));
+    await getDatabase()
+      .insert(events)
+      .values({
+        requestId: sql`(select id from requests where number = 2)`,
+        type: "REVIEW_REQUESTED",
+        actorType: "AGENT",
+        data: { reason: "POSSIBLE_DUPLICATE", duplicateOf: "REQ-0001", confidence: 0.9 },
+      });
+    const turn = await turnFor(chloeEmail);
+
+    const found = await findRequest(getAppDatabase(), turn, { reference: own });
+    const status = await getRequestStatus(getAppDatabase(), turn, { reference: own });
+    const listed = await listContactRequests(getAppDatabase(), turn, { limit: 10 });
+
+    expect(found).toMatchObject({ value: { request: { needsReview: false } } });
+    expect(JSON.stringify(found)).not.toContain("REVIEW_REQUESTED");
+    expect(status).toMatchObject({
+      value: { needsReview: false, lastEvent: { type: "CLASSIFIED" } },
+    });
+    expect(listed).toMatchObject({ value: [{ reference: own, needsReview: false }] });
+
+    const changes = { priority: "LOW" } as const;
+    expect(await updateRequest(getAppDatabase(), turn, { reference: own, changes })).toMatchObject({
+      value: { needsReview: true },
+    });
   });
 });
 

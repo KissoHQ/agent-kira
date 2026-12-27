@@ -607,6 +607,8 @@ describe("requestClarification", () => {
       .from(events)
       .where(eq(events.type, "CLARIFICATION_REQUESTED"));
     expect(asked).toHaveLength(maxClarifications);
+    const [item] = (await listReviewQueue(getAppDatabase())).items;
+    expect(item?.reasons).toContain("CLARIFICATION_LIMIT");
   });
 });
 
@@ -813,6 +815,18 @@ describe("a message about a request that is over", () => {
       expect.objectContaining({ reason: "REPLY_AFTER_CLOSING" }),
       expect.objectContaining({ question }),
     ]);
+  });
+
+  it("stays over when the agent asks its sender a question", async () => {
+    const reference = await closedRequest("RESOLVED");
+    const turn = await turnFor(bruno, { text: "C'est encore en panne." });
+    await addMessageToRequest(getAppDatabase(), turn, { reference });
+
+    const asked = await requestClarification(getAppDatabase(), turn, { question: "Où ?" });
+
+    expect(asked).toMatchObject({ ok: true, value: { status: "RESOLVED", needsReview: true } });
+    const [item] = (await listReviewQueue(getAppDatabase())).items;
+    expect(item?.reasons).toEqual(["REPLY_AFTER_CLOSING", "QUESTION_TO_SENDER"]);
   });
 
   it("asks nothing for a message about an open request", async () => {

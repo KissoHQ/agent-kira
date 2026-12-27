@@ -69,6 +69,9 @@ const reviewReasonLabels: Record<string, string> = {
   TOO_MANY_MESSAGES: "Trop de messages reçus : celui-ci n'est pas passé par l'agent",
   UNREADABLE: "Message illisible, à ouvrir là où il est arrivé",
   QUESTION_FOR_TEAM: "Question transmise à l'équipe",
+  QUESTION_TO_SENDER: "Précision demandée à l'auteur",
+  CLARIFICATION_LIMIT: "Toujours pas assez précise après les questions de l'agent",
+  CHANGED_BY_AGENT: "Modifiée par l'agent, à la demande de l'auteur",
   REPLY_AFTER_CLOSING: "Nouveau message alors que la demande était terminée",
   MOVED_MESSAGE: "Créée à partir d'un message déplacé",
 };

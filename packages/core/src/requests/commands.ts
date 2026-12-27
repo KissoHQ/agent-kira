@@ -20,6 +20,7 @@ import type {
 } from "./inputs.ts";
 import { findConversationRequestId } from "./queries.ts";
 import { parseReference } from "./reference.ts";
+import { toSenderViews } from "./review-reasons.ts";
 import {
   changeOwnStatus,
   followedStatus,
@@ -29,14 +30,7 @@ import {
   type RequestStatus,
 } from "./status.ts";
 import { assignableProjectIds, type Trust, type Turn } from "./turn.ts";
-import {
-  fail,
-  type RequestView,
-  type Result,
-  selectRequestViews,
-  succeed,
-  toRequestView,
-} from "./views.ts";
+import { fail, type RequestView, type Result, selectRequestViews, succeed } from "./views.ts";
 
 // Locks the message being handled, so two attempts to handle it cannot both file a request. A
 // message closed meanwhile, such as one erased at the request of its sender while the agent read
@@ -72,11 +66,12 @@ async function findProjectId(tx: Transaction, key: string): Promise<string | und
 }
 
 async function loadView(tx: Transaction, requestId: string): Promise<RequestView> {
-  const [row] = await selectRequestViews(tx, eq(requests.id, requestId));
-  if (row === undefined) {
+  const rows = await selectRequestViews(tx, eq(requests.id, requestId));
+  const [view] = await toSenderViews(tx, rows);
+  if (view === undefined) {
     throw new Error(`Request ${requestId} disappeared during the transaction`);
   }
-  return toRequestView(row);
+  return view;
 }
 
 // Finds a request the actor may reach, by reference, and locks it for the update that follows.
@@ -163,7 +158,11 @@ async function insertRequest(
   message: TurnMessage,
   projectId: string | null,
   status: RequestStatus,
-  extra: { reasons?: ReviewReason[]; duplicateOf?: string | undefined; trust?: Trust } = {},
+  extra: {
+    reasons?: ReviewReason[];
+    duplicateOf?: string | undefined;
+    trust?: Trust;
+  } = {},
 ): Promise<string> {
   const { classification } = turn;
   const { reasons: extraReasons = [], duplicateOf, trust } = extra;
@@ -473,7 +472,8 @@ async function stopWaiting(
 }
 
 // Records that the agent asks the sender for details: on the request of the message, or on a new
-// request filed for it. The request waits for the answer, and for a person if no answer comes.
+// request filed for it. The request waits for the answer, and for a person if no answer comes. One
+// that is over stays so: a person decides whether it starts again, not a question of the model.
 export function requestClarification(
   db: Database,
   turn: ClassifiedTurn,
@@ -498,9 +498,17 @@ export function requestClarification(
         .where(and(eq(events.requestId, requestId), eq(events.type, "CLARIFICATION_REQUESTED")));
       if ((asked?.value ?? 0) >= maxClarifications) {
         await tx.update(requests).set({ needsReview: true }).where(eq(requests.id, requestId));
+        await tx.insert(events).values({
+          requestId,
+          type: "REVIEW_REQUESTED",
+          actorType: "SYSTEM",
+          channel: message.channel,
+          messageId: message.id,
+          data: { reason: "CLARIFICATION_LIMIT" },
+        });
         return fail("CLARIFICATION_LIMIT");
       }
-      if (request !== undefined && request.status !== "WAITING_FOR_INFO") {
+      if (request !== undefined && isOpen(request.status)) {
         await setStatus(tx, { id: requestId, status: request.status }, "WAITING_FOR_INFO", message);
       }
       await tx.update(requests).set({ needsReview: true }).where(eq(requests.id, requestId));

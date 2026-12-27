@@ -1,4 +1,4 @@
-import { and, count, desc, eq, inArray, isNotNull, notInArray, or, sql } from "drizzle-orm";
+import { and, count, desc, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
 
 import type { Database, Transaction } from "../db/client.ts";
 import { contacts, events, messages, organizations, projects, requests } from "../db/schema.ts";
@@ -11,15 +11,9 @@ import type {
   SearchRequestsInput,
 } from "./inputs.ts";
 import { parseReference } from "./reference.ts";
+import { toSenderViews } from "./review-reasons.ts";
 import type { Turn } from "./turn.ts";
-import {
-  fail,
-  type RequestView,
-  type Result,
-  selectRequestViews,
-  succeed,
-  toRequestView,
-} from "./views.ts";
+import { fail, type RequestView, type Result, selectRequestViews, succeed } from "./views.ts";
 
 // How many history entries a request lookup returns: enough to answer "where is it?".
 const recentEventCount = 5;
@@ -166,13 +160,15 @@ async function findVisibleRequestId(
   return row?.id;
 }
 
-// What the team does with the links between requests. The sender of one is not told that someone
-// else reported the same problem.
-const teamEvents: HistoryEntry["type"][] = [
-  "MARKED_DUPLICATE",
-  "DUPLICATE_REJECTED",
-  "MESSAGE_MOVED",
-];
+// What the team does with the links between requests, and those the server found. The sender of one
+// is not told that someone else reported the same problem.
+const isForTeam = or(
+  inArray(events.type, ["MARKED_DUPLICATE", "DUPLICATE_REJECTED", "MESSAGE_MOVED"]),
+  and(
+    eq(events.type, "REVIEW_REQUESTED"),
+    sql`${events.data} @> '{"reason": "POSSIBLE_DUPLICATE"}'`,
+  ),
+);
 
 async function recentEvents(
   db: Database,
@@ -182,7 +178,7 @@ async function recentEvents(
   const rows = await db
     .select({ type: events.type, at: events.createdAt, by: events.actorType })
     .from(events)
-    .where(and(eq(events.requestId, requestId), notInArray(events.type, teamEvents)))
+    .where(and(eq(events.requestId, requestId), sql`not (${isForTeam})`))
     .orderBy(desc(events.createdAt), desc(events.id))
     .limit(limit);
   return rows.map((row) => ({ type: row.type, at: row.at.toISOString(), by: row.by }));
@@ -200,8 +196,9 @@ export async function findRequest(
   if (requestId === undefined) {
     return fail("NOT_FOUND");
   }
-  const [row] = await selectRequestViews(db, eq(requests.id, requestId));
-  if (row === undefined) {
+  const rows = await selectRequestViews(db, eq(requests.id, requestId));
+  const [request] = await toSenderViews(db, rows);
+  if (request === undefined) {
     return fail("NOT_FOUND");
   }
   const [messageCount] = await db
@@ -209,7 +206,7 @@ export async function findRequest(
     .from(messages)
     .where(eq(messages.requestId, requestId));
   return succeed({
-    request: toRequestView(row),
+    request,
     messageCount: messageCount?.value ?? 0,
     recentEvents: await recentEvents(db, requestId, recentEventCount),
   });
@@ -224,11 +221,11 @@ export async function getRequestStatus(
   if (requestId === undefined) {
     return fail("NOT_FOUND");
   }
-  const [row] = await selectRequestViews(db, eq(requests.id, requestId));
-  if (row === undefined) {
+  const rows = await selectRequestViews(db, eq(requests.id, requestId));
+  const [view] = await toSenderViews(db, rows);
+  if (view === undefined) {
     return fail("NOT_FOUND");
   }
-  const view = toRequestView(row);
   const [lastEvent] = await recentEvents(db, requestId, 1);
   return succeed({
     reference: view.reference,
@@ -272,7 +269,7 @@ export async function listProjectRequests(
   )
     .orderBy(desc(requests.updatedAt), desc(requests.number))
     .limit(input.limit);
-  return succeed(rows.map(toRequestView));
+  return succeed(await toSenderViews(db, rows));
 }
 
 // Requests the sender made or wrote in, most recent activity first, among those they may reach.
@@ -302,7 +299,7 @@ export async function listContactRequests(
   )
     .orderBy(desc(requests.updatedAt), desc(requests.number))
     .limit(input.limit);
-  return succeed(rows.map(toRequestView));
+  return succeed(await toSenderViews(db, rows));
 }
 
 // Full-text search in French over the title, summary and description, best matches first.
@@ -330,5 +327,5 @@ export async function searchRequests(
   )
     .orderBy(desc(sql`ts_rank(${requests.search}, ${query})`), desc(requests.updatedAt))
     .limit(input.limit);
-  return succeed(rows.map(toRequestView));
+  return succeed(await toSenderViews(db, rows));
 }

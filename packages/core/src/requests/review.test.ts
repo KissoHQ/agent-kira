@@ -13,6 +13,8 @@ import {
   fileMessageBeyondLimit,
   fileUnhandledMessage,
   forwardToTeam,
+  requestClarification,
+  updateRequest,
 } from "./commands.ts";
 import {
   closeGathered,
@@ -26,7 +28,8 @@ import {
   reviewRequest,
 } from "./review.ts";
 import { changeRequestStatus } from "./console.ts";
-import { prepareTurn } from "./turn.ts";
+import { parseReference } from "./reference.ts";
+import { prepareTurn, type Trust } from "./turn.ts";
 
 const getDatabase = useTestDatabase();
 const getAppDatabase = useAppTestDatabase();
@@ -42,9 +45,9 @@ beforeEach(async () => {
   reviewer = { contactId: chloe?.id ?? null };
 });
 
-async function turnFor(sender: string, text: string) {
+async function turnFor(sender: string, text: string, trust: Trust = "VERIFIED") {
   const messageId = await storeMessage(getDatabase(), { sender, bodyText: text });
-  return prepareTurn(getAppDatabase(), { messageId, trust: "VERIFIED", channelAddress: null });
+  return prepareTurn(getAppDatabase(), { messageId, trust, channelAddress: null });
 }
 
 // A request waiting for review: Alice works on two projects and did not say which one.
@@ -213,6 +216,9 @@ describe("reviewRequest", () => {
   });
 });
 
+const mark = (reference: string, duplicateOf: string) =>
+  markDuplicate(getAppDatabase(), reviewer, { reference, duplicateOf });
+
 describe("markDuplicate", () => {
   it("keeps the request open, with the status of the original it points to", async () => {
     const original = await reviewedLater();
@@ -286,6 +292,23 @@ describe("markDuplicate", () => {
     ]);
   });
 
+  it("takes the original out of the queue when it only waited to be called a duplicate", async () => {
+    await createRequest(
+      getAppDatabase(),
+      classified(await turnFor(bruno, "Le portail plante.")),
+      {},
+    );
+    const repeated = await reviewedLater();
+    await linkAsPossible(1, 2);
+
+    await markDuplicate(getAppDatabase(), reviewer, {
+      reference: repeated,
+      duplicateOf: "REQ-0001",
+    });
+
+    expect((await listReviewQueue(getAppDatabase())).total).toBe(0);
+  });
+
   it("keeps a possible duplicate to be confirmed when its original becomes a duplicate", async () => {
     const original = await reviewedLater();
     const middle = await reviewedLater();
@@ -314,6 +337,38 @@ describe("markDuplicate", () => {
         duplicateOf: "REQ-0001",
       }),
     ).toMatchObject({ ok: true, value: { projectKey: null } });
+  });
+
+  it.each(["IN_PROGRESS", "RESOLVED"] as const)(
+    "takes at once the status of an original that is %s, with a line in its history",
+    async (status) => {
+      const original = await reviewedLater();
+      const repeated = await reviewedLater();
+      await changeRequestStatus(getAppDatabase(), reviewer, { reference: original, status });
+
+      await markDuplicate(getAppDatabase(), reviewer, {
+        reference: repeated,
+        duplicateOf: original,
+      });
+
+      expect(await statuses()).toEqual([status, status]);
+      const change = { from: "NEW", to: status };
+      expect(await dataOf("STATUS_CHANGED")).toEqual([change, change]);
+    },
+  );
+
+  it("leaves no chain when two people confirm two links at the same time", async () => {
+    await reviewedLater();
+    await reviewedLater();
+    await reviewedLater();
+
+    // The third repeats the second, which someone else finds to repeat the first.
+    await Promise.all([mark("REQ-0003", "REQ-0002"), mark("REQ-0002", "REQ-0001")]);
+
+    const [, second, third] = await linksOf();
+    expect(second).toEqual({ duplicateOf: 1, confirmed: true });
+    // Refused, or linked to the first one: never to the second.
+    expect(third?.duplicateOf).not.toBe(2);
   });
 
   it("refuses to mark a request that changed since the person opened it", async () => {
@@ -496,6 +551,26 @@ describe("rejectDuplicate", () => {
     ).toMatchObject({ ok: true, value: { needsReview: false } });
   });
 
+  it("keeps in the queue a request the agent changed or asked a question about", async () => {
+    await reviewedLater();
+    const turn = classified(await turnFor(bruno, "Le portail plante."));
+    await createRequest(getAppDatabase(), turn, {});
+    await linkAsPossible(2, 1);
+    const reference = "REQ-0002";
+    await updateRequest(getAppDatabase(), turn, { reference, changes: { priority: "LOW" } });
+    await requestClarification(getAppDatabase(), turn, { question: "Quel navigateur ?" });
+
+    expect(await rejectDuplicate(getAppDatabase(), reviewer, { reference })).toMatchObject({
+      ok: true,
+      value: { needsReview: true },
+    });
+    const { items } = await listReviewQueue(getAppDatabase());
+    expect(items.find((item) => item.request.reference === reference)?.reasons).toEqual([
+      "CHANGED_BY_AGENT",
+      "QUESTION_TO_SENDER",
+    ]);
+  });
+
   it("starts again a request that was over only because its original was", async () => {
     const original = await reviewedLater();
     const repeated = await reviewedLater();
@@ -526,15 +601,21 @@ describe("rejectDuplicate", () => {
   });
 });
 
-async function requestWithTwo(sender = bruno) {
+// A request of a person, with a second message about something else.
+async function requestWithTwo(sender = bruno, trust: Trust = "VERIFIED") {
   const first = await createRequest(
     getAppDatabase(),
-    classified(await turnFor(sender, "Le portail plante.")),
+    classified(await turnFor(sender, "Le portail plante.", trust)),
     {},
   );
   const reference = first.ok ? first.value.request.reference : "";
-  const misplaced = classified(await turnFor(sender, "Et la facture de mai est fausse."));
-  await addMessageToRequest(getAppDatabase(), misplaced, { reference });
+  const misplaced = classified(await turnFor(sender, "Et la facture de mai est fausse.", trust));
+  await getDatabase()
+    .update(messages)
+    .set({
+      requestId: sql`(select id from requests where number = ${parseReference(reference)})`,
+    })
+    .where(eq(messages.id, misplaced.messageId));
   return { reference, messageId: misplaced.messageId };
 }
 
@@ -551,8 +632,6 @@ const move = (input: { reference: string; messageId: string; to: string | null }
   moveMessage(getAppDatabase(), reviewer, input);
 
 describe("moveMessage", () => {
-  // A request of a person, with a second message about something else.
-
   it("makes a new request of a message, for a person to complete", async () => {
     const { reference, messageId } = await requestWithTwo();
 
@@ -591,6 +670,46 @@ describe("moveMessage", () => {
     ).toMatchObject({ ok: true, value: { reference: other.reference } });
     expect(await requestOf(messageId)).toBe(2);
     expect(await dataOf("MESSAGE_ADDED")).toContainEqual({ from: reference });
+  });
+
+  it("moves the message of a stranger to another request of the same address only", async () => {
+    const eve = "eve@evil.example";
+    const { reference, messageId } = await requestWithTwo(eve, "UNVERIFIED");
+    const ofEve = await requestWithTwo(eve, "UNVERIFIED");
+    const ofPaul = await requestWithTwo("paul@shop.example", "UNVERIFIED");
+
+    expect(await move({ reference, messageId, to: ofPaul.reference })).toEqual({
+      ok: false,
+      error: "OTHER_PERSON",
+    });
+    expect(await move({ reference, messageId, to: ofEve.reference })).toMatchObject({ ok: true });
+  });
+
+  it("moves a message to the request of a colleague in which its author already writes", async () => {
+    const { reference, messageId } = await requestWithTwo();
+    const ofAlice = await reviewedLater();
+    expect(await move({ reference, messageId, to: ofAlice })).toMatchObject({ ok: false });
+    const joined = await turnFor(bruno, "Moi aussi.");
+    await getDatabase()
+      .update(messages)
+      .set({ requestId: sql`(select id from requests where number = 2)` })
+      .where(eq(messages.id, joined.messageId));
+
+    expect(await move({ reference, messageId, to: ofAlice })).toMatchObject({ ok: true });
+  });
+
+  it("puts back in front of the team a request that was over and gets a message", async () => {
+    const { reference, messageId } = await requestWithTwo();
+    const other = await requestWithTwo();
+    const closing = { reference: other.reference, status: "CLOSED" } as const;
+    await changeRequestStatus(getAppDatabase(), reviewer, closing);
+
+    expect(await move({ reference, messageId, to: other.reference })).toMatchObject({
+      ok: true,
+      value: { status: "CLOSED", needsReview: true },
+    });
+    const [item] = (await listReviewQueue(getAppDatabase())).items;
+    expect(item?.reasons).toEqual(["REPLY_AFTER_CLOSING"]);
   });
 
   it("never mixes two people, and never empties a request", async () => {

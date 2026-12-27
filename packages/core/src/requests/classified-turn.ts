@@ -194,6 +194,12 @@ export type ReviewReason =
   | "UNREADABLE"
   // Its sender, or strangers together, wrote more than the model is given.
   | "TOO_MANY_MESSAGES"
+  // The agent asked the sender for details: a person takes over if no answer comes.
+  | "QUESTION_TO_SENDER"
+  // The agent asked as many questions as it may, and still misses something.
+  | "CLARIFICATION_LIMIT"
+  // The agent changed the request, as its sender asked.
+  | "CHANGED_BY_AGENT"
   // The agent passed a question or a wish of the sender that it cannot answer to the team.
   | "QUESTION_FOR_TEAM";
 

@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, inArray, isNotNull, isNull, lte, not, sql } from "drizzle-orm";
+import { and, asc, count, eq, inArray, isNull, lte, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database, Transaction } from "../db/client.ts";
@@ -6,6 +6,7 @@ import { events, messages, projects, requests } from "../db/schema.ts";
 import { cutText } from "../messages/inbox.ts";
 import { descriptionLength, isBeyondLimit } from "./commands.ts";
 import { formatReference, parseReference } from "./reference.ts";
+import { reviewReasonsFor, waitsForMoreThanDuplicate } from "./review-reasons.ts";
 import {
   type Author,
   changeStatus,
@@ -123,76 +124,6 @@ export async function listReviewQueue(db: Database, page = 1): Promise<ReviewQue
   };
 }
 
-const classifiedData = z
-  .object({ reviewReasons: z.array(z.string()).default([]) })
-  .catch({ reviewReasons: [] });
-
-// Events that asked for a review before their reason was recorded all passed a question to the team.
-const reviewRequestedData = z.object({ reason: z.string() }).catch({ reason: "QUESTION_FOR_TEAM" });
-
-// Why each request was sent to a person, since the last time someone checked it: the reasons recorded
-// by its classification, and those of the reviews asked for. Three queries for all the requests.
-async function reviewReasonsFor(
-  db: Database | Transaction,
-  requestIds: string[],
-): Promise<Map<string, string[]>> {
-  if (requestIds.length === 0) {
-    return new Map();
-  }
-  const [classified, reviews, possibleDuplicates] = await Promise.all([
-    db
-      .selectDistinctOn([events.requestId], { requestId: events.requestId, data: events.data })
-      .from(events)
-      .where(and(inArray(events.requestId, requestIds), eq(events.type, "CLASSIFIED")))
-      .orderBy(events.requestId, desc(events.createdAt), desc(events.id)),
-    db
-      .select({ requestId: events.requestId, type: events.type, data: events.data })
-      .from(events)
-      .where(
-        and(
-          inArray(events.requestId, requestIds),
-          inArray(events.type, ["REVIEW_REQUESTED", "REVIEWED", "MARKED_DUPLICATE"]),
-        ),
-      )
-      .orderBy(asc(events.createdAt), asc(events.id)),
-    db
-      .select({ id: requests.id })
-      .from(requests)
-      .where(
-        and(
-          inArray(requests.id, requestIds),
-          isNotNull(requests.duplicateOfRequestId),
-          not(requests.duplicateConfirmed),
-        ),
-      ),
-  ]);
-  return new Map(
-    requestIds.map((id) => {
-      const ofRequest = reviews.filter((row) => row.requestId === id);
-      const lastReview = ofRequest.findLastIndex((row) => row.type !== "REVIEW_REQUESTED");
-      const reasons =
-        lastReview === -1
-          ? classifiedData.parse(classified.find((row) => row.requestId === id)?.data ?? {})
-              .reviewReasons
-          : [];
-      const asked = ofRequest
-        .slice(lastReview + 1)
-        .map((row) => reviewRequestedData.parse(row.data).reason);
-      const isPossibleDuplicate = possibleDuplicates.some((row) => row.id === id);
-      return [
-        id,
-        [...new Set([...reasons, ...asked])].filter(
-          (reason) => reason !== "POSSIBLE_DUPLICATE" || isPossibleDuplicate,
-        ),
-      ];
-    }),
-  );
-}
-
-export async function reviewReasonsOf(db: Database, requestId: string): Promise<string[]> {
-  return (await reviewReasonsFor(db, [requestId])).get(requestId) ?? [];
-}
-
 // A person checked the request: it leaves the queue, with the corrections they made, recorded in
 // its history.
 export function reviewRequest(
@@ -308,9 +239,11 @@ export function markDuplicate(
     }
     const author = byPerson(reviewer);
     if (original.duplicateOfRequestId === request.id) {
+      const needsReview =
+        original.needsReview && (await waitsForMoreThanDuplicate(tx, original.id));
       await tx
         .update(requests)
-        .set({ duplicateOfRequestId: null })
+        .set({ duplicateOfRequestId: null, needsReview })
         .where(eq(requests.id, original.id));
     }
     const followers = locked.filter(
@@ -374,15 +307,14 @@ export function rejectDuplicate(
     if (request.duplicateOfRequestId === null) {
       return fail("NOT_A_DUPLICATE");
     }
-    const reasons = (await reviewReasonsFor(tx, [request.id])).get(request.id) ?? [];
-    const hasOtherReasons = reasons.some((reason) => reason !== "POSSIBLE_DUPLICATE");
+    const needsReview = request.needsReview && (await waitsForMoreThanDuplicate(tx, request.id));
     const { reference: duplicateOf } = await view(tx, request.duplicateOfRequestId);
     await tx
       .update(requests)
       .set({
         duplicateOfRequestId: null,
         duplicateConfirmed: false,
-        needsReview: request.needsReview && hasOtherReasons,
+        needsReview,
       })
       .where(eq(requests.id, request.id));
     const author = byPerson(reviewer);
@@ -454,7 +386,8 @@ async function requestFromMessage(
 }
 
 // A person takes a message out of a request it is not about, to another request of the same sender
-// or to a new one. The messages of two people are never mixed. Returns the request it is now in.
+// or to a new one. The messages of two people are never mixed. Someone must look again at a request
+// that was over and gets a message. Returns the request it is now in.
 export function moveMessage(
   db: Database,
   reviewer: Reviewer,
@@ -524,6 +457,16 @@ export function moveMessage(
         type: "MESSAGE_ADDED",
         data: { from: formatReference(source.number) },
       });
+      if (!isOpen(target.status)) {
+        await tx.update(requests).set({ needsReview: true }).where(eq(requests.id, target.id));
+        await tx.insert(events).values({
+          ...author,
+          requestId: target.id,
+          messageId: message.id,
+          type: "REVIEW_REQUESTED",
+          data: { reason: "REPLY_AFTER_CLOSING" },
+        });
+      }
     }
     return succeed(await view(tx, into.id));
   });

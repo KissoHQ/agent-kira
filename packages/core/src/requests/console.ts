@@ -16,7 +16,8 @@ import {
   requests,
 } from "../db/schema.ts";
 import { formatReference, parseReference } from "./reference.ts";
-import { reviewReasonsOf, type Reviewer } from "./review.ts";
+import { reviewReasonsOf } from "./review-reasons.ts";
+import type { Reviewer } from "./review.ts";
 import { changeStatus, lockRequests } from "./status.ts";
 import { fail, type Result, succeed } from "./views.ts";
 

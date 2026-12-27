@@ -209,17 +209,21 @@ services:
     restart: unless-stopped
 
   # Deletes what the retention periods no longer allow to keep, when it starts then every day. After a
-  # failure, it tries again an hour later. Apart from the web interface, which has no right to delete.
+  # failure, it tries again an hour later, and it is unhealthy after two days without a success. Apart
+  # from the web interface, which has no right to delete.
   purge:
     <<: [*confined, *web-image]
     command:
       - sh
       - -c
-      - while true; do if node packages/core/scripts/purge.ts; then sleep 86400; else sleep 3600; fi; done
+      - while true; do if node packages/core/scripts/purge.ts; then touch /tmp/purged; sleep 86400; else sleep 3600; fi; done
     # Passes the stop signal on, which sh ignores as the first process of a container.
     init: true
     healthcheck:
-      disable: true
+      test: ["CMD", "node", "-e", "process.exit(Date.now() - fs.statSync('/tmp/purged').mtimeMs < 2 * 86400000 ? 0 : 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 2m
     environment:
       DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set in .env}
       ATTACHMENT_RETENTION_DAYS: ${ATTACHMENT_RETENTION_DAYS:-}

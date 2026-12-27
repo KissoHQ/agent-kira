@@ -262,14 +262,19 @@ docker compose -f compose.production.yaml exec web node -e "fetch('http://127.0.
 
 ### Updating
 
-An update stops the server first, which ends the messages in progress, then the agent. The emails received meanwhile wait in the mailbox. The widget and the web interface do not answer for a minute or so, and KIRA does not look for the messages sent on Slack during that time: choose a quiet moment.
+An update stops the server first, then the agent. A message in progress has 25 seconds to end; a longer one, such as with a model on a CPU, is cut, and handled from its start once the server is back. The emails received meanwhile wait in the mailbox. The widget and the web interface do not answer for a minute or so, and KIRA does not look for the messages sent on Slack during that time: choose a quiet moment.
 
 1. [Copy the database](#maintenance), and wait for the end of the copy: the migrations cannot run during one. They wait for it for about 10 minutes, then give up.
-2. When the password of the database is still the one of `.env.example`, KIRA refuses it. Set another one in the database, then write it in `POSTGRES_PASSWORD` and in `DATABASE_URL`:
+2. Check the settings: KIRA refuses to start with these, which earlier versions accepted.
+   - A password of `.env.example` in `APP_DATABASE_URL`, `SERVER_DATABASE_URL` or `AGENT_PASSWORD`: write another one, the update applies it.
+   - The one of `.env.example` in `DATABASE_URL`: set another one in the database first, then write it in `POSTGRES_PASSWORD` and in `DATABASE_URL`:
 
-   ```bash
-   docker compose -f compose.production.yaml exec postgres psql -U request_agent -d request_agent -c '\password'
-   ```
+     ```bash
+     docker compose -f compose.production.yaml exec postgres psql -U request_agent -d request_agent -c '\password'
+     ```
+
+   - `EMAIL_` settings without `EMAIL_IMAP_HOST`, which used to turn email off: remove them all.
+   - `WIDGET_IDENTITY_SECRETS` without `WIDGET_ALLOWED_ORIGINS`: remove it, or set both.
 
 3. With Dokploy, press Deploy. On another server, get the new version, then:
 
@@ -280,7 +285,7 @@ An update stops the server first, which ends the messages in progress, then the 
      docker compose -f compose.production.yaml -f compose.host-proxy.yaml up -d
    ```
 
-When `migrate` fails, the database is as it was before: it checks the settings first, then applies the migrations all together or not at all. The other services stay stopped, so no one writes to a schema they do not know. `docker compose -f compose.production.yaml logs migrate` tells why with Dokploy, and the command itself on another server: a copy still running, a wrong password, or a setting that is missing. Correct it, then deploy again. To have the previous version back meanwhile, deploy its commit with Dokploy, or run `docker compose -f compose.production.yaml start server agent web purge` on another server.
+When `migrate` fails, the database is as it was before: it checks the settings first, then applies the migrations all together or not at all. The other services stay stopped, so no one writes to a schema they do not know. `docker compose -f compose.production.yaml logs migrate` tells why with Dokploy, and the command itself on another server: a copy still running, a wrong password, or a setting that is missing. Correct it, then deploy again. When it is the server that does not start, `docker compose -f compose.production.yaml logs server` names every setting to correct. To have the previous version back meanwhile, deploy its commit with Dokploy, or run `docker compose -f compose.production.yaml start server agent web purge` on another server.
 
 Once the migrations are applied, the previous version does not know what they changed: to go back to it, [restore the copy](#restoring-a-backup).
 

@@ -14,12 +14,12 @@ import {
   deviceLifetimeMs,
   deviceOf,
   type Database,
-  type EndingModel,
+  type ModelAlert,
   findSession,
   getRequestRecord,
   getStoredAttachment,
   isKnownDevice,
-  listEndingModels,
+  listModelAlerts,
   listProjects,
   listRequests,
   listRequestsInput,
@@ -87,7 +87,7 @@ export interface WebAppOptions {
 
 export type WebEnv = {
   Bindings: Partial<HttpBindings>;
-  Variables: { staff: StaffMember; sessionToken: string; endingModels: EndingModel[] };
+  Variables: { staff: StaffMember; sessionToken: string; modelAlerts: ModelAlert[] };
 };
 type Env = WebEnv;
 
@@ -231,8 +231,17 @@ export function createWebApp(options: WebAppOptions) {
   const view = (c: Context<Env>): ViewContext => ({
     staff: c.get("staff"),
     formatDate,
-    endingModels: c.get("endingModels"),
+    modelAlerts: c.get("modelAlerts"),
   });
+  // The pages stay usable when this notice cannot be read.
+  const modelAlerts = async (): Promise<ModelAlert[]> => {
+    try {
+      return await listModelAlerts(db, options.timeZone);
+    } catch (error) {
+      options.onError?.(error instanceof Error ? error : new Error(String(error)));
+      return [];
+    }
+  };
   const render = (
     c: Context<Env>,
     fragment: Fragment,
@@ -383,10 +392,7 @@ export function createWebApp(options: WebAppOptions) {
     }
     c.set("staff", staff);
     c.set("sessionToken", token);
-    c.set(
-      "endingModels",
-      staff.role === "ADMIN" ? await listEndingModels(db, options.timeZone) : [],
-    );
+    c.set("modelAlerts", staff.role === "ADMIN" ? await modelAlerts() : []);
     return next();
   });
 

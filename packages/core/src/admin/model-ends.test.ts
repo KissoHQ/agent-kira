@@ -1,64 +1,82 @@
-import { sql } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 
 import { useAppTestDatabase, useServerTestDatabase, useTestDatabase } from "../../test/database.ts";
 import { modelEnds } from "../db/schema.ts";
-import { listEndingModels, saveModelEnd } from "./model-ends.ts";
+import { listModelAlerts, type ModelEnd, saveModelEnd } from "./model-ends.ts";
 
 const getDatabase = useTestDatabase();
 const getAppDatabase = useAppTestDatabase();
 const getServerDatabase = useServerTestDatabase();
 
 const zone = "Europe/Paris";
+const noon = new Date("2027-01-12T12:00:00Z");
+const hoursAfterNoon = (hours: number) => new Date(noon.getTime() + hours * 60 * 60 * 1000);
 
-// The calendar day of the team, this many days from now.
-async function dayIn(days: number): Promise<string> {
-  const { rows } = await getDatabase().execute<{ day: string }>(
-    sql`select ((now() at time zone ${zone})::date + ${days}::int)::text as day`,
-  );
-  return rows[0]?.day ?? "";
-}
+const save = (model: string, found: ModelEnd | undefined, hours = 0) =>
+  saveModelEnd(getServerDatabase(), "CHAT", model, found, hoursAfterNoon(hours));
+const alertsAt = (hours: number) => listModelAlerts(getAppDatabase(), zone, hoursAfterNoon(hours));
+const known = async () =>
+  (await getDatabase().select().from(modelEnds)).map(({ model, endsOn }) => [model, endsOn]);
 
-describe("listEndingModels", () => {
+describe("listModelAlerts", () => {
   it("tells the end of a model three days, two days and one day before, and at no other time", async () => {
-    const told: (number | undefined)[] = [];
-    for (const days of [30, 4, 3, 2, 1, 0, -1]) {
-      // oxlint-disable-next-line no-await-in-loop -- one row, read after each change
-      await saveModelEnd(getServerDatabase(), "CHAT", "gpt-old", await dayIn(days));
+    const told: unknown[] = [];
+    // From the 9th to the 14th, with a check made each day.
+    for (const hours of [-72, -48, -24, 0, 24, 48]) {
+      // oxlint-disable-next-line no-await-in-loop -- one row, read after each check
+      await save("gpt-old", { endsOn: "2027-01-14" }, hours);
       // oxlint-disable-next-line no-await-in-loop
-      const [ending] = await listEndingModels(getAppDatabase(), zone);
-      told.push(ending?.daysLeft);
+      const [alert] = await alertsAt(hours);
+      told.push(alert?.kind === "ENDS" ? alert.daysLeft : alert);
     }
 
-    expect(told).toEqual([undefined, undefined, 3, 2, 1, undefined, undefined]);
+    expect(told).toEqual([undefined, undefined, 3, 2, 1, undefined]);
   });
 
-  it("tells nothing when the service announced no end", async () => {
-    await saveModelEnd(getServerDatabase(), "CHAT", "gpt-new", null);
+  it("counts the days on the calendar of the team, in any time zone Node.js knows", async () => {
+    await save("gpt-old", { endsOn: "2027-01-14" });
+    // Already the 13th in Paris, still the 12th in New York.
+    const evening = new Date("2027-01-12T23:30:00Z");
+    const daysLeft = async (timeZone: string) => {
+      const [alert] = await listModelAlerts(getAppDatabase(), timeZone, evening);
+      return alert?.kind === "ENDS" ? alert.daysLeft : undefined;
+    };
 
-    expect(await listEndingModels(getAppDatabase(), zone)).toEqual([]);
+    expect(await daysLeft(zone)).toBe(1);
+    expect(await daysLeft("America/New_York")).toBe(2);
+    expect(await daysLeft("+02:00")).toBe(1);
+  });
+
+  it("tells that a model could not be checked for two days, and since when", async () => {
+    await save("gpt-new", { endsOn: null }, 0);
+    await save("gpt-new", undefined, 24);
+    expect(await alertsAt(47)).toEqual([]);
+    await save("gpt-new", undefined, 48);
+    expect(await alertsAt(49)).toEqual([
+      { use: "CHAT", model: "gpt-new", kind: "UNCHECKED", since: noon.toISOString() },
+    ]);
+
+    await save("gpt-new", { endsOn: null }, 50);
+    expect(await alertsAt(51)).toEqual([]);
   });
 });
 
 describe("saveModelEnd", () => {
-  it("keeps the known day while the service cannot tell, and forgets it with another model", async () => {
-    const endsOn = await dayIn(2);
-    await saveModelEnd(getServerDatabase(), "CHAT", "gpt-old", endsOn);
-    await saveModelEnd(getServerDatabase(), "EMBEDDING", "embedding-new", null);
+  it("keeps the known day while the service cannot tell it, and forgets it with another model", async () => {
+    await save("gpt-old", { endsOn: "2027-01-14" });
+    // The check fails, then the service answers without saying anything about the end.
+    await save("gpt-old", undefined);
+    await save("gpt-old", { endsOn: undefined });
+    expect(await known()).toEqual([["gpt-old", "2027-01-14"]]);
 
-    await saveModelEnd(getServerDatabase(), "CHAT", "gpt-old", undefined);
-    expect(await listEndingModels(getAppDatabase(), zone)).toEqual([
-      { use: "CHAT", model: "gpt-old", endsOn, daysLeft: 2 },
-    ]);
-
-    await saveModelEnd(getServerDatabase(), "CHAT", "gpt-new", undefined);
-    expect(await listEndingModels(getAppDatabase(), zone)).toEqual([]);
+    await save("gpt-new", undefined);
+    expect(await known()).toEqual([["gpt-new", null]]);
   });
 
   it("is only written by the server", async () => {
-    await expect(saveModelEnd(getAppDatabase(), "CHAT", "gpt-old", null)).rejects.toMatchObject({
-      cause: { code: "42501" },
-    });
+    await expect(
+      saveModelEnd(getAppDatabase(), "CHAT", "gpt-old", { endsOn: null }),
+    ).rejects.toMatchObject({ cause: { code: "42501" } });
     expect(await getDatabase().select().from(modelEnds)).toEqual([]);
   });
 });

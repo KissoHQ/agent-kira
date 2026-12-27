@@ -1,4 +1,4 @@
-import type { EndingModel, ModelUse, StaffMember } from "@request-agent/core";
+import type { ModelAlert, ModelUse, StaffMember } from "@request-agent/core";
 import { html } from "hono/html";
 
 // Every value placed in a template with ${} is escaped by Hono, including the text of messages
@@ -8,8 +8,8 @@ export type Fragment = ReturnType<typeof html>;
 export interface ViewContext {
   staff: StaffMember;
   formatDate: (iso: string) => string;
-  // The models that stop in the next days, given to the administrators only.
-  endingModels: EndingModel[];
+  // What must be known about the models in use, given to the administrators only.
+  modelAlerts: ModelAlert[];
 }
 
 // Page of the navigation that is open, marked for the screen readers and the stylesheet.
@@ -37,7 +37,19 @@ const endingModelTexts: Record<ModelUse, { effect: string; setting: string; afte
 // The day alone, with no time: the same in every time zone.
 const longDate = new Intl.DateTimeFormat("fr-FR", { dateStyle: "long", timeZone: "UTC" });
 
-function endingModelNotice({ use, model, endsOn, daysLeft }: EndingModel): Fragment {
+function modelNotice(alert: ModelAlert, formatDate: ViewContext["formatDate"]): Fragment {
+  const { use, model } = alert;
+  if (alert.kind === "UNCHECKED") {
+    return html`<div class="warning" role="status">
+      <strong
+        >KIRA ne peut plus vérifier si le modèle d'IA ${model} va s'arrêter, depuis le
+        ${formatDate(alert.since)}.</strong
+      ><br />
+      À faire : demander à la personne qui gère le serveur de regarder la date d'arrêt de ce modèle
+      sur le site du service, et les journaux de KIRA.
+    </div>`;
+  }
+  const { endsOn, daysLeft } = alert;
   const { effect, setting, after } = endingModelTexts[use];
   const left = daysLeft === 1 ? "demain" : `dans ${daysLeft} jours`;
   return html`<div class="warning" role="status">
@@ -90,7 +102,9 @@ export function page(
                 </form>
               </header>`
         }
-        <main>${view?.endingModels.map(endingModelNotice) ?? ""}${body}</main>
+        <main>
+          ${view?.modelAlerts.map((alert) => modelNotice(alert, view.formatDate)) ?? ""}${body}
+        </main>
       </body>
     </html>`;
 }

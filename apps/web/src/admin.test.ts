@@ -79,32 +79,45 @@ function dayIn(days: number): string {
   return today.toISOString().slice(0, 10);
 }
 
-describe("the end of a model", () => {
-  it("is told to the administrators on every page, never to a member", async () => {
+describe("the notices about the models", () => {
+  it("are told to the administrators on every page, never to a member", async () => {
+    const threeDaysAgo = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
     await getDatabase()
       .insert(modelEnds)
       .values([
-        {
-          use: "CHAT",
-          model: "gpt-old",
-          endsOn: dayIn(3),
-        },
-        {
-          use: "EMBEDDING",
-          model: "embedding-old",
-          endsOn: dayIn(1),
-        },
+        // Two days: still one of the days told if midnight comes during the test.
+        { use: "CHAT", model: "gpt-old", endsOn: dayIn(2) },
+        { use: "EMBEDDING", model: "embedding-old", endsOn: null, updatedAt: threeDaysAgo },
       ]);
     const [eve, dana] = await Promise.all([signIn(admin), signIn(member)]);
 
     for (const path of ["/", "/review", "/admin/organizations", "/account"]) {
       // oxlint-disable-next-line no-await-in-loop
       const text = await (await get(path, eve)).text();
-      expect(text).toContain("Le modèle d'IA gpt-old s'arrête dans 3 jours");
+      expect(text).toMatch(/Le modèle d'IA gpt-old s'arrête (dans 2 jours|demain), le/);
       expect(text).toContain("OPENAI_MODEL");
-      expect(text).toContain("embedding-old s'arrête demain");
+      expect(text).toContain("KIRA ne peut plus vérifier si le modèle d'IA embedding-old");
       // oxlint-disable-next-line no-await-in-loop
-      expect(await (await get(path, dana)).text()).not.toContain("gpt-old");
+      expect(await (await get(path, dana)).text()).not.toMatch(/gpt-old|embedding-old/);
+    }
+  });
+
+  it("never stop a page that could not read them", async () => {
+    const errors: Error[] = [];
+    const withoutTable = createWebApp({
+      db: getAppDatabase(),
+      timeZone: "Europe/Paris",
+      onError: (error) => errors.push(error),
+    });
+    const cookie = await signIn(admin);
+    await getDatabase().execute("alter table model_ends rename to model_ends_away");
+    try {
+      const page = await withoutTable.request("/", { headers: { cookie } });
+
+      expect(page.status).toBe(200);
+      expect(errors).toHaveLength(1);
+    } finally {
+      await getDatabase().execute("alter table model_ends_away rename to model_ends");
     }
   });
 });

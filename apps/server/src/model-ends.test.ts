@@ -2,8 +2,9 @@ import { type ChatModel, modelEnds } from "@request-agent/core";
 import { useServerTestDatabase, useTestDatabase } from "@request-agent/core/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { failingWhen } from "../test/failing-database.ts";
 import type { Logger } from "./logger.ts";
-import { checkModelEnds, findModelEnd, watchModelEnds } from "./model-ends.ts";
+import { checkModelEnds, findModelEnd, startModelWatch, watchModelEnds } from "./model-ends.ts";
 
 const getDatabase = useTestDatabase();
 const getServerDatabase = useServerTestDatabase();
@@ -45,19 +46,20 @@ describe("findModelEnd", () => {
       return answers(listed)(url, init);
     };
 
-    expect(await findModelEnd(chat, send)).toBe("2027-01-14");
+    expect(await findModelEnd(chat, send)).toEqual({ endsOn: "2027-01-14" });
     expect(asked).toEqual(["https://api.openai.com/v1/models", "Bearer sk-test"]);
   });
 
-  it("reads no day when the service announced none, or never tells it", async () => {
-    expect(await findModelEnd(embedding, answers(listed))).toBeNull();
-    expect(await findModelEnd({ ...chat, model: "gpt-other" }, answers(listed))).toBeNull();
+  it("reads no day when the service announced none, or does not tell it", async () => {
+    const other = { ...chat, model: "gpt-other" };
+    expect(await findModelEnd(embedding, answers(listed))).toEqual({ endsOn: null });
+    expect(await findModelEnd(other, answers(listed))).toEqual({ endsOn: undefined });
   });
 
   it("asks nothing for a model of Ollama, which runs on a machine of the team", async () => {
     const send = vi.fn<typeof fetch>();
 
-    expect(await findModelEnd(local, send)).toBeNull();
+    expect(await findModelEnd(local, send)).toEqual({ endsOn: null });
     expect(send).not.toHaveBeenCalled();
   });
 
@@ -90,6 +92,60 @@ describe("checkModelEnds", () => {
     expect(await checkModelEnds({ ...options, fetch: answers({}, 503) })).toBe(false);
     expect(await saved()).toEqual(known);
     expect(logger.warn).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("checkModelEnds without the database", () => {
+  it("tells it, so the check is made again soon, and gives each call a time limit", async () => {
+    const logger = { warn: vi.fn<Logger["warn"]>() };
+    const signals: unknown[] = [];
+
+    const known = await checkModelEnds({
+      db: failingWhen(getServerDatabase(), "insert", () => true),
+      models: { CHAT: chat, EMBEDDING: embedding },
+      logger,
+      fetch: (url, init) => {
+        signals.push(init?.signal);
+        return answers(listed)(url, init);
+      },
+    });
+
+    expect(known).toBe(false);
+    expect(logger.warn).toHaveBeenCalledWith(
+      "The end date of a model could not be kept",
+      expect.objectContaining({ model: "gpt-old" }),
+    );
+    expect(signals).toEqual([expect.any(AbortSignal), expect.any(AbortSignal)]);
+  });
+});
+
+describe("startModelWatch", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("checks the models of the settings, and only tells a setting that is missing", async () => {
+    const logger = { warn: vi.fn<Logger["warn"]>() };
+    const start = () =>
+      startModelWatch({
+        chatModel: chat,
+        db: getServerDatabase,
+        logger,
+        fetch: answers(listed),
+      });
+    vi.stubEnv("EMBEDDING_PROVIDER", "openai");
+    vi.stubEnv("EMBEDDING_MODEL", "embedding-new");
+
+    await start();
+    expect(await saved()).toHaveLength(2);
+    expect(logger.warn).not.toHaveBeenCalled();
+
+    vi.stubEnv("EMBEDDING_MODEL", "");
+    await start();
+    expect(logger.warn).toHaveBeenCalledWith(
+      "The end dates of the models are not watched",
+      expect.anything(),
+    );
   });
 });
 

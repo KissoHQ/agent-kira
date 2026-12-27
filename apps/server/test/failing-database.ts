@@ -3,7 +3,7 @@ import type { Database } from "@request-agent/core";
 // The database, whose given method fails while `down` says so, as when the connection is lost.
 export function failingWhen(
   db: Database,
-  method: "select" | "transaction" | "update" | "execute",
+  method: "select" | "insert" | "transaction" | "update" | "execute",
   down: () => boolean,
 ): Database {
   return new Proxy(db, {

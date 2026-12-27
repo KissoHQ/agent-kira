@@ -2,7 +2,6 @@ import { serve } from "@hono/node-server";
 import {
   cachedCheck,
   describeError,
-  loadEmbeddingModel,
   ollamaHeaders,
   pingDatabase,
   readinessCheckPeriodMs,
@@ -13,7 +12,7 @@ import { type ChannelHandler, createChannelHandler } from "./channel-handler.ts"
 import { loadAgentEnv, loadEnv } from "./config.ts";
 import { startEmailIfConfigured } from "./email/start.ts";
 import { createLogger } from "./logger.ts";
-import { watchModelEnds } from "./model-ends.ts";
+import { startModelWatch } from "./model-ends.ts";
 import { createHealthApp, createReadiness, ollamaHasModel, openAIHasModel } from "./readiness.ts";
 import { startSlackIfConfigured } from "./slack/start.ts";
 import { startWidgetIfConfigured } from "./widget/start.ts";
@@ -83,15 +82,7 @@ health.once("error", (error) => {
 });
 
 // The web interface tells the administrators when the service is about to stop a model.
-async function startModelWatch(): Promise<void> {
-  try {
-    const models = { CHAT: env.chatModel, EMBEDDING: loadEmbeddingModel() };
-    await watchModelEnds({ db: handler().db, models, logger });
-  } catch (error) {
-    logger.warn("The end dates of the models are not watched", { error: describeError(error) });
-  }
-}
-void startModelWatch();
+void startModelWatch({ chatModel: env.chatModel, db: () => handler().db, logger });
 
 // Starts one channel and records its state for /ready: on, off when it is not configured, or in
 // error.

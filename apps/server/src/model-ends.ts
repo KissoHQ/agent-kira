@@ -2,7 +2,10 @@ import {
   type ChatModel,
   type Database,
   describeError,
+  loadEmbeddingModel,
+  type ModelEnd,
   type ModelUse,
+  patientFetch,
   saveModelEnd,
 } from "@request-agent/core";
 import { z } from "zod";
@@ -17,15 +20,15 @@ const checkTimeoutMs = 10_000;
 const modelList = z.object({ data: z.array(z.looseObject({ id: z.string() })) });
 const announcedEnd = z.object({ shutdown_date: z.iso.date().nullish() });
 
-// The day the service will stop this model, or null when it announced none. Services of the OpenAI
-// kind give it in `shutdown_date`, in the list of their models (GET /models). A model of Ollama runs on
-// a machine of the team: nobody stops it.
+// What the service tells about the end of this model. Services of the OpenAI kind give the day in
+// `shutdown_date`, in the list of their models (GET /models). A model of Ollama runs on a machine of the
+// team: nobody stops it.
 export async function findModelEnd(
   { provider, baseUrl, model, apiKey }: ChatModel,
-  send: typeof fetch = fetch,
-): Promise<string | null> {
+  send: typeof fetch = patientFetch,
+): Promise<ModelEnd> {
   if (provider === "ollama") {
-    return null;
+    return { endsOn: null };
   }
   const response = await send(`${baseUrl.replace(/\/$/, "")}/models`, {
     headers: apiKey === undefined ? {} : { authorization: `Bearer ${apiKey}` },
@@ -38,7 +41,7 @@ export async function findModelEnd(
   if (listed === undefined) {
     throw new Error(`The service does not list the model ${model}`);
   }
-  return announcedEnd.parse(listed).shutdown_date ?? null;
+  return { endsOn: announcedEnd.parse(listed).shutdown_date };
 }
 
 export interface ModelEndsOptions {
@@ -55,15 +58,15 @@ export async function checkModelEnds(options: ModelEndsOptions): Promise<boolean
   const check = async (use: ModelUse) => {
     const { model } = models[use];
     try {
-      const endsOn = await findModelEnd(models[use], options.fetch).catch((error: unknown) => {
+      const found = await findModelEnd(models[use], options.fetch).catch((error: unknown) => {
         logger.warn("The end date of a model could not be read", {
           model,
           error: describeError(error),
         });
         return undefined;
       });
-      await saveModelEnd(db, use, model, endsOn);
-      return endsOn !== undefined;
+      await saveModelEnd(db, use, model, found);
+      return found !== undefined;
     } catch (error) {
       logger.warn("The end date of a model could not be kept", {
         model,
@@ -80,4 +83,20 @@ export async function checkModelEnds(options: ModelEndsOptions): Promise<boolean
 export async function watchModelEnds(options: ModelEndsOptions): Promise<void> {
   const known = await checkModelEnds(options);
   setTimeout(() => void watchModelEnds(options), known ? dayMs : retryMs).unref();
+}
+
+// Starts the checks for the models of the settings. The server works without them: a setting that is
+// missing is only told.
+export async function startModelWatch(
+  options: Omit<ModelEndsOptions, "db" | "models"> & { chatModel: ChatModel; db: () => Database },
+): Promise<void> {
+  const { chatModel, db, ...rest } = options;
+  try {
+    const models = { CHAT: chatModel, EMBEDDING: loadEmbeddingModel() };
+    await watchModelEnds({ ...rest, db: db(), models });
+  } catch (error) {
+    rest.logger.warn("The end dates of the models are not watched", {
+      error: describeError(error),
+    });
+  }
 }

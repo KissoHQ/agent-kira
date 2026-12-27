@@ -269,9 +269,10 @@ export {
   type StoredFiles,
 } from "./admin/files.ts";
 export {
-  listEndingModels,
+  listModelAlerts,
   saveModelEnd,
-  type EndingModel,
+  type ModelAlert,
+  type ModelEnd,
   type ModelUse,
 } from "./admin/model-ends.ts";
 export { modelContextTokens, ollamaHeaders } from "./classification/ollama.ts";

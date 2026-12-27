@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readdir, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -520,6 +520,38 @@ describe("files", () => {
     expect(await readdir(folder)).toEqual([]);
     expect((await listStoredFiles(getAppDatabase(), 1)).total).toBe(0);
     expect((await get(`/attachments/${file?.id}`, cookie)).status).toBe(404);
+  });
+
+  it("tells the logs which deleted file stays in the folder, and why", async () => {
+    const folder = await mkdtemp(join(tmpdir(), "admin-files-"));
+    const storageRef = randomUUID();
+    // A folder in its place cannot be deleted as a file.
+    await mkdir(join(folder, storageRef));
+    const messageId = await storeMessage(getDatabase(), { sender: bruno, bodyText: "Capture" });
+    const [file] = await getDatabase()
+      .insert(attachments)
+      .values({
+        messageId,
+        filename: "capture.png",
+        contentType: "image/png",
+        sizeBytes: 5,
+        storageRef,
+      })
+      .returning({ id: attachments.id });
+    const audited: string[] = [];
+    app = createWebApp({
+      db: getAppDatabase(),
+      timeZone: "Europe/Paris",
+      attachmentsDir: folder,
+      onAudit: (event) => audited.push(event),
+    });
+
+    const deleted = await post(`/admin/files/${file?.id}/delete`, {}, await signIn(admin));
+
+    expect(deleted.headers.get("location")).toBe("/admin/files?done=deleted");
+    expect(audited).toContainEqual(
+      expect.stringMatching(new RegExp(`stays in the folder until the next purge.*${storageRef}`)),
+    );
   });
 
   it("is refused to a member", async () => {

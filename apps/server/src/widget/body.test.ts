@@ -23,6 +23,25 @@ describe("receiveBody", () => {
     expect(await receiveBody(empty, 5)).toEqual(new Uint8Array());
   });
 
+  it("waits for a client that goes on sending, whatever the time it takes", async () => {
+    let sent = 0;
+    const steady = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        sent += 1;
+        controller.enqueue(chunk(10_000));
+        if (sent === 60) {
+          controller.close();
+        }
+      },
+    });
+
+    // 600 ms in all, with at most 400 ms of silence.
+    const body = await receiveBody(streamedRequest(steady), 600_000, 400);
+
+    expect(body).toEqual(chunk(600_000));
+  });
+
   it("stops at the limit, without reading the rest", async () => {
     let sent = 0;
     const endless = new ReadableStream<Uint8Array>({
@@ -46,7 +65,17 @@ describe("receiveBody", () => {
       pull: () => Promise.reject(new Error("The connection is closed")),
     });
 
+    // It announced a large body, and sent a large part of it at once.
+    const fast = new ReadableStream<Uint8Array>({
+      start: (controller) => {
+        controller.enqueue(chunk(1_000_000));
+      },
+    });
+
     expect(await receiveBody(streamedRequest(silent), 5, 20)).toBe("TOO_SLOW");
+    const startedAt = performance.now();
+    expect(await receiveBody(streamedRequest(fast), 15_000_000, 20)).toBe("TOO_SLOW");
+    expect(performance.now() - startedAt).toBeLessThan(2000);
     expect(await receiveBody(streamedRequest(broken), 5)).toBe("CUT");
   });
 });

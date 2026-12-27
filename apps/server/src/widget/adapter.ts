@@ -454,7 +454,11 @@ export async function createWidgetApp(options: WidgetOptions) {
       return fail(c, 413, tooLarge);
     }
     if (body === "TOO_SLOW" || body === "CUT") {
-      return fail(c, 408, "L'envoi a été interrompu. Merci de réessayer.");
+      return fail(
+        c,
+        408,
+        "L'envoi est trop lent ou a été interrompu. Réessayez, sans fichier ou avec un fichier plus petit.",
+      );
     }
     c.req.raw = new Request(c.req.url, { method: "POST", headers: c.req.raw.headers, body });
     // Not a form at all.

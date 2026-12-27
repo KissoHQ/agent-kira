@@ -20,8 +20,9 @@ const earlierRequestCount = 10;
 
 // A turn whose message has been classified. Only code computes it: the language model receives the
 // result and cannot change the type, the confidence or the review it leads to.
-// An open request of the same sender that the message may be about, with the confidence of the model
-// in it. The model that writes the answer reads it, so it is never the request of someone else.
+// A request of the same sender that the message may be about, with the confidence of the model in it: the
+// open one that a new request repeats, or the one that a follow-up continues, even closed. The model that
+// writes the answer reads it, so it is never the request of someone else.
 export interface PossibleDuplicate {
   reference: string;
   confidence: number;
@@ -35,6 +36,23 @@ export interface ClassifiedTurn extends Turn {
   // Set only when the model named an existing request: null otherwise.
   duplicate: PossibleDuplicate | null;
 }
+
+// Types of a message about a request already made, which belongs with that request.
+const followUpTypes = new Set<Classification["type"]>(["FOLLOW_UP", "STATUS_REQUEST"]);
+
+export const isFollowUpType = (type: Classification["type"]): boolean => followUpTypes.has(type);
+
+// The request that a follow-up continues, when the model is sure of it.
+export const followedReference = ({
+  classification,
+  duplicate,
+  reviewThreshold,
+}: ClassifiedTurn): string | undefined =>
+  isFollowUpType(classification.type) &&
+  duplicate !== null &&
+  duplicate.confidence >= reviewThreshold
+    ? duplicate.reference
+    : undefined;
 
 // The messages of a conversation that its sender knows for sure: what they wrote, and what was answered
 // to them. Someone who joins the email thread of a colleague did not get the rest of it. On Slack, a
@@ -114,8 +132,8 @@ export async function conversationContext(db: Database, turn: Turn): Promise<str
 }
 
 // The requests that the sender of the message made themselves, latest first, but for the one this
-// message is already filed under. Nobody else's: the title and the summary written from them reach the
-// sender.
+// message is already filed under, and about its project when it is known: others may read the channel of
+// a project. Nobody else's: the title and the summary written from them reach the sender.
 async function earlierRequests(db: Database, turn: Turn): Promise<EarlierRequest[]> {
   if (turn.actor.kind !== "contact") {
     return [];
@@ -127,6 +145,9 @@ async function earlierRequests(db: Database, turn: Turn): Promise<EarlierRequest
       and(
         eq(requests.requesterContactId, turn.actor.contactId),
         visibleRequests(turn.actor),
+        turn.project.status === "identified"
+          ? or(eq(requests.projectId, turn.project.projectId), isNull(requests.projectId))
+          : undefined,
         sql`not exists (
           select from ${messages} where ${messages.id} = ${turn.messageId}
             and ${messages.requestId} = ${requests.id}
@@ -156,7 +177,7 @@ export async function classifyTurn(
   }
   const text =
     message.subject === null ? message.bodyText : `${message.subject}\n\n${message.bodyText}`;
-  const classification = await options.classify({
+  const { about, ...classification } = await options.classify({
     text,
     context: await conversationContext(db, turn),
     requests: await earlierRequests(db, turn),
@@ -166,7 +187,8 @@ export async function classifyTurn(
     messageText: text,
     classification,
     reviewThreshold: options.reviewThreshold,
-    duplicate: null,
+    // For another type, the requests of the sender are compared with the whole message afterwards.
+    duplicate: about !== undefined && isFollowUpType(classification.type) ? about : null,
   };
 }
 

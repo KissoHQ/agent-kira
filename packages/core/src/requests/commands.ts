@@ -7,6 +7,7 @@ import { cutText } from "../messages/inbox.ts";
 import { visibleRequests, worksOnProject } from "./access.ts";
 import {
   type ClassifiedTurn,
+  followedReference,
   isNotARequest,
   type ReviewReason,
   reviewReasons,
@@ -245,9 +246,13 @@ export function createRequest(
         ? undefined
         : await lockVisibleRequest(tx, turn, turn.duplicate.reference);
     // The candidate was open when the model compared it. If a person closed it since, the message
-    // is about a problem that came back: it gets a request of its own.
+    // is about a problem that came back: it gets a request of its own. A follow-up stays with the
+    // request it names, even closed: a person then looks at it again.
+    const continues = followedReference(turn) !== undefined;
     const duplicateOf =
-      candidate !== undefined && isOpen(candidate.status) && isRequester(turn, candidate)
+      candidate !== undefined &&
+      (isOpen(candidate.status) || continues) &&
+      isRequester(turn, candidate)
         ? candidate
         : undefined;
     // Someone who writes again about the same problem gets their message in their own request.
@@ -257,7 +262,7 @@ export function createRequest(
       turn.duplicate.confidence >= turn.reviewThreshold
     ) {
       await joinRequest(tx, message, duplicateOf, {
-        reason: "DUPLICATE",
+        reason: continues ? "FOLLOW_UP" : "DUPLICATE",
         confidence: turn.duplicate.confidence,
       });
       return succeed({
@@ -534,8 +539,8 @@ const followUpTypes = new Set<ClassifiedTurn["classification"]["type"]>([
 ]);
 
 // The request a message without one belongs to, for the question it passes to the team: the
-// request it names, the request of its conversation when it follows up on it, or else a new
-// request filed for it. Undefined when it names a request the sender cannot reach.
+// request it names, the request of its conversation or the one the classifier found when it follows up
+// on it, or else a new request filed for it. Undefined when it names a request the sender cannot reach.
 async function requestForQuestion(
   tx: Transaction,
   turn: ClassifiedTurn,
@@ -554,6 +559,10 @@ async function requestForQuestion(
       id === undefined
         ? []
         : await tx.select().from(requests).where(eq(requests.id, id)).for("update");
+    const followed = followedReference(turn);
+    if (existing === undefined && followed !== undefined) {
+      existing = await lockVisibleRequest(tx, turn, followed);
+    }
   }
   if (existing === undefined) {
     const project = turn.project.status === "identified" ? turn.project.projectId : null;

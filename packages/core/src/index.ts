@@ -13,6 +13,7 @@ export {
   type Classification,
   type ClassificationInput,
   type Classifier,
+  type ClassifierAnswer,
 } from "./classification/classifier.ts";
 export {
   createDuplicateJudge,
@@ -65,6 +66,8 @@ export {
 export {
   classifyTurn,
   conversationContext,
+  followedReference,
+  isFollowUpType,
   isNotARequest,
   reviewReasons,
   textlessTurn,

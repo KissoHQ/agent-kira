@@ -139,14 +139,30 @@ describe("assessDuplicate", () => {
     expect(calls).toHaveLength(1);
   });
 
-  it("does not ask the model for a follow-up, or without candidates", async () => {
-    await file(alice, "Panier vidé", "Le panier se vide.");
+  it("finds the open request of a follow-up when the classifier named none", async () => {
+    const cart = await file(alice, "Panier vidé", "Le panier se vide.");
     const followUp = await turnFor(alice, "Sur le SHOP, toujours vide.", { type: "FOLLOW_UP" });
+    const { judge } = judgeNaming(cart, 0.9);
+
+    const assessed = await assessDuplicate(getAppDatabase(), followUp, judge);
+
+    expect(assessed.duplicate).toEqual({ reference: cart, confidence: 0.9 });
+  });
+
+  it("does not ask the model when the classifier named the request, for a question about the status, or without candidates", async () => {
+    await file(alice, "Panier vidé", "Le panier se vide.");
+    const text = "Sur le SHOP, toujours vide.";
+    const named = {
+      ...(await turnFor(alice, text, { type: "FOLLOW_UP" })),
+      duplicate: { reference: "REQ-0001", confidence: 0.7 },
+    };
+    const status = await turnFor(alice, "Où en est le SHOP ?", { type: "STATUS_REQUEST" });
     const elsewhere = await turnFor(bruno, "Le portail plante.");
     const { judge, calls } = judgeNaming("REQ-0001", 0.9);
 
-    expect((await assessDuplicate(getAppDatabase(), followUp, judge)).duplicate).toBeNull();
-    expect((await assessDuplicate(getAppDatabase(), elsewhere, judge)).duplicate).toBeNull();
+    expect(await assessDuplicate(getAppDatabase(), named, judge)).toEqual(named);
+    expect(await assessDuplicate(getAppDatabase(), status, judge)).toEqual(status);
+    expect(await assessDuplicate(getAppDatabase(), elsewhere, judge)).toEqual(elsewhere);
     expect(calls).toHaveLength(0);
   });
 });
@@ -288,6 +304,14 @@ describe("linkSimilarRequest", () => {
 
     expect(await link()).toBeUndefined();
     expect(seen).toEqual(["REQ-0001"]);
+  });
+
+  it("links the request filed for a follow-up whose request was not found", async () => {
+    await reportedBy(alice, "Panier vide sur SHOP");
+    const turn = await turnFor(chloe, "Sur SHOP, panier toujours vide", { type: "FOLLOW_UP" });
+    expect(await createRequest(getServerDatabase(), turn, {})).toMatchObject({ ok: true });
+
+    expect(await compare(turn, firstCandidate)).toBe("REQ-0001");
   });
 
   it("does nothing for a message added to an existing request", async () => {
@@ -457,6 +481,28 @@ describe("createRequest with a possible duplicate", () => {
     expect(result).toMatchObject({ ok: true, value: { created: true, duplicate: false } });
     const [, second] = await getDatabase().select().from(requests).orderBy(requests.number);
     expect(second).toMatchObject({ status: "NEW", duplicateOfRequestId: null });
+  });
+
+  it("adds a follow-up to its request even once it is closed, for a person to look at it again", async () => {
+    const cart = await file(alice, "Panier vidé", "Le panier se vide.");
+    await getDatabase().update(requests).set({ status: "CLOSED" });
+    const turn = await turnFor(alice, "Sur le SHOP, ça recommence.", { type: "FOLLOW_UP" });
+
+    const result = await createRequest(
+      getAppDatabase(),
+      { ...turn, duplicate: { reference: cart, confidence: 0.9 } },
+      {},
+    );
+
+    expect(result).toMatchObject({
+      ok: true,
+      value: { created: false, duplicate: true, request: { reference: cart, needsReview: true } },
+    });
+    const history = await getDatabase().select().from(events).orderBy(events.id);
+    expect(history.slice(-2).map(({ type, data }) => ({ type, data }))).toEqual([
+      { type: "MESSAGE_ADDED", data: { reason: "FOLLOW_UP", confidence: 0.9 } },
+      { type: "REVIEW_REQUESTED", data: { reason: "REPLY_AFTER_CLOSING" } },
+    ]);
   });
 
   it("files a new request linked to the candidate, for review, when the model is not confident", async () => {

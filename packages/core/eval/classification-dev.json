@@ -20,14 +20,14 @@
     "text": "Le total du panier est faux quand on applique un code promo : il retire la remise deux fois.",
     "requests": [
       {
-        "reference": "REQ-0103",
-        "title": "Frais de port non affichés dans le panier",
-        "status": "IN_PROGRESS"
-      },
-      {
         "reference": "REQ-0104",
         "title": "Nouveau code promo de Noël",
         "status": "CLOSED"
+      },
+      {
+        "reference": "REQ-0103",
+        "title": "Frais de port non affichés dans le panier",
+        "status": "IN_PROGRESS"
       }
     ]
   },
@@ -52,14 +52,14 @@
     "text": "Depuis la dernière mise à jour, le bouton de validation ne fonctionne plus.",
     "requests": [
       {
-        "reference": "REQ-0107",
-        "title": "Bouton Retour mal placé sur mobile",
-        "status": "RESOLVED"
-      },
-      {
         "reference": "REQ-0108",
         "title": "Changer la couleur du menu",
         "status": "NEW"
+      },
+      {
+        "reference": "REQ-0107",
+        "title": "Bouton Retour mal placé sur mobile",
+        "status": "RESOLVED"
       }
     ]
   },
@@ -84,14 +84,14 @@
     "text": "Serait-il possible d'ajouter le paiement en plusieurs fois sur la boutique ? Nos clients le demandent beaucoup.",
     "requests": [
       {
-        "reference": "REQ-0111",
-        "title": "Paiement par carte refusé avec 3-D Secure",
-        "status": "IN_PROGRESS"
-      },
-      {
         "reference": "REQ-0112",
         "title": "Ajouter Apple Pay sur la boutique",
         "status": "NEW"
+      },
+      {
+        "reference": "REQ-0111",
+        "title": "Paiement par carte refusé avec 3-D Secure",
+        "status": "IN_PROGRESS"
       }
     ]
   },
@@ -116,14 +116,14 @@
     "text": "Il nous faudrait une application mobile pour que les commerciaux consultent le CRM en déplacement.",
     "requests": [
       {
-        "reference": "REQ-0115",
-        "title": "Le CRM est lent sur tablette",
-        "status": "IN_PROGRESS"
-      },
-      {
         "reference": "REQ-0116",
         "title": "Synchroniser l'agenda avec le CRM",
         "status": "NEW"
+      },
+      {
+        "reference": "REQ-0115",
+        "title": "Le CRM est lent sur tablette",
+        "status": "IN_PROGRESS"
       }
     ]
   },
@@ -148,14 +148,14 @@
     "text": "Bonjour, nous voudrions que les clients puissent laisser des avis sur les produits. Est-ce que vous pouvez ajouter cette fonctionnalité ?",
     "requests": [
       {
-        "reference": "REQ-0119",
-        "title": "Trier les produits par popularité",
-        "status": "NEW"
-      },
-      {
         "reference": "REQ-0120",
         "title": "Photo du produit déformée",
         "status": "IN_PROGRESS"
+      },
+      {
+        "reference": "REQ-0119",
+        "title": "Trier les produits par popularité",
+        "status": "NEW"
       }
     ]
   },
@@ -180,14 +180,14 @@
     "text": "Le filtre des contacts serait plus pratique s'il permettait de combiner plusieurs villes à la fois.",
     "requests": [
       {
-        "reference": "REQ-0123",
-        "title": "Filtre des contacts par secteur",
-        "status": "IN_PROGRESS"
-      },
-      {
         "reference": "REQ-0124",
         "title": "Contacts sans adresse invisibles",
         "status": "CLOSED"
+      },
+      {
+        "reference": "REQ-0123",
+        "title": "Filtre des contacts par secteur",
+        "status": "IN_PROGRESS"
       }
     ]
   },
@@ -212,14 +212,14 @@
     "text": "Pour l'export PDF des factures, ce serait bien d'avoir aussi le logo du client en en-tête, en plus des infos actuelles.",
     "requests": [
       {
-        "reference": "REQ-0127",
-        "title": "Montant arrondi sur la facture PDF",
-        "status": "IN_PROGRESS"
-      },
-      {
         "reference": "REQ-0128",
         "title": "Envoyer les factures par e-mail",
         "status": "NEW"
+      },
+      {
+        "reference": "REQ-0127",
+        "title": "Montant arrondi sur la facture PDF",
+        "status": "IN_PROGRESS"
       }
     ]
   },
@@ -244,14 +244,14 @@
     "text": "Suite à la nouvelle loi, il faut passer le taux de TVA des livres de 5,5 % à 7 % sur la boutique.",
     "requests": [
       {
-        "reference": "REQ-0131",
-        "title": "TVA des livres numériques",
-        "status": "CLOSED"
-      },
-      {
         "reference": "REQ-0132",
         "title": "Prix hors taxes manquant sur la fiche produit",
         "status": "IN_PROGRESS"
+      },
+      {
+        "reference": "REQ-0131",
+        "title": "TVA des livres numériques",
+        "status": "CLOSED"
       }
     ]
   },
@@ -276,14 +276,14 @@
     "text": "Finalement nous ne voulons plus la livraison gratuite dès 50 €, mais dès 80 €. Pouvez-vous modifier la règle ?",
     "requests": [
       {
-        "reference": "REQ-0135",
-        "title": "Livraison gratuite non appliquée à la Corse",
-        "status": "IN_PROGRESS"
-      },
-      {
         "reference": "REQ-0136",
         "title": "Ajouter la livraison en point relais",
         "status": "NEW"
+      },
+      {
+        "reference": "REQ-0135",
+        "title": "Livraison gratuite non appliquée à la Corse",
+        "status": "IN_PROGRESS"
       }
     ]
   },
@@ -308,14 +308,14 @@
     "text": "Dans le formulaire d'inscription, le champ téléphone doit devenir obligatoire et non plus facultatif comme validé au départ.",
     "requests": [
       {
-        "reference": "REQ-0139",
-        "title": "Le formulaire d'inscription refuse les numéros étrangers",
-        "status": "RESOLVED"
-      },
-      {
         "reference": "REQ-0140",
         "title": "Ajouter un champ société à l'inscription",
         "status": "NEW"
+      },
+      {
+        "reference": "REQ-0139",
+        "title": "Le formulaire d'inscription refuse les numéros étrangers",
+        "status": "RESOLVED"
       }
     ]
   },
@@ -340,14 +340,14 @@
     "text": "J'ai oublié mon mot de passe du portail et le lien de réinitialisation ne m'est pas encore arrivé, que dois-je faire ?",
     "requests": [
       {
-        "reference": "REQ-0143",
-        "title": "Ajouter la double authentification au portail",
-        "status": "NEW"
-      },
-      {
         "reference": "REQ-0144",
         "title": "Portail inaccessible lundi matin",
         "status": "RESOLVED"
+      },
+      {
+        "reference": "REQ-0143",
+        "title": "Ajouter la double authentification au portail",
+        "status": "NEW"
       }
     ]
   },
@@ -372,14 +372,14 @@
     "text": "quelle est la différence entre un compte admin et un compte gestionnaire dans le portail ?",
     "requests": [
       {
-        "reference": "REQ-0147",
-        "title": "Créer un compte gestionnaire pour Lucie",
-        "status": "NEW"
-      },
-      {
         "reference": "REQ-0148",
         "title": "Un gestionnaire ne voit pas les factures",
         "status": "RESOLVED"
+      },
+      {
+        "reference": "REQ-0147",
+        "title": "Créer un compte gestionnaire pour Lucie",
+        "status": "NEW"
       }
     ]
   },
@@ -401,22 +401,24 @@
   },
   {
     "type": "FOLLOW_UP",
+    "about": "REQ-0151",
     "text": "Nous avons toujours le problème signalé lundi. Où en êtes-vous ?",
     "requests": [
-      {
-        "reference": "REQ-0151",
-        "title": "Les commandes ne remontent plus dans le CRM",
-        "status": "IN_PROGRESS"
-      },
       {
         "reference": "REQ-0152",
         "title": "Changer l'adresse de l'entrepôt",
         "status": "CLOSED"
+      },
+      {
+        "reference": "REQ-0151",
+        "title": "Les commandes ne remontent plus dans le CRM",
+        "status": "IN_PROGRESS"
       }
     ]
   },
   {
     "type": "FOLLOW_UP",
+    "about": "REQ-0012",
     "text": "Pour compléter ma demande REQ-0012 : le bug arrive aussi sur Firefox, pas seulement sur Chrome. Je vous joins une capture.",
     "requests": [
       {
@@ -433,22 +435,24 @@
   },
   {
     "type": "FOLLOW_UP",
+    "about": "REQ-0154",
     "text": "Je reviens vers vous concernant l'export CSV : ça plante encore ce matin, c'est bloquant pour notre clôture mensuelle.",
     "requests": [
-      {
-        "reference": "REQ-0154",
-        "title": "L'export CSV des contacts plante au-delà de 1000 lignes",
-        "status": "IN_PROGRESS"
-      },
       {
         "reference": "REQ-0155",
         "title": "Rapport des ventes par commercial",
         "status": "NEW"
+      },
+      {
+        "reference": "REQ-0154",
+        "title": "L'export CSV des contacts plante au-delà de 1000 lignes",
+        "status": "IN_PROGRESS"
       }
     ]
   },
   {
     "type": "FOLLOW_UP",
+    "about": "REQ-0156",
     "text": "Petite précision sur ma demande d'hier pour le paiement en plusieurs fois : il faudrait au moins 3 et 4 fois.",
     "requests": [
       {
@@ -465,22 +469,24 @@
   },
   {
     "type": "FOLLOW_UP",
+    "about": "REQ-0158",
     "text": "Relance : toujours aucune nouvelle pour le problème d'accents dans les emails, des clients se plaignent.",
     "requests": [
-      {
-        "reference": "REQ-0158",
-        "title": "Accents illisibles dans les e-mails de confirmation",
-        "status": "NEW"
-      },
       {
         "reference": "REQ-0159",
         "title": "Logo flou sur la page de connexion",
         "status": "RESOLVED"
+      },
+      {
+        "reference": "REQ-0158",
+        "title": "Accents illisibles dans les e-mails de confirmation",
+        "status": "NEW"
       }
     ]
   },
   {
     "type": "STATUS_REQUEST",
+    "about": "REQ-0042",
     "text": "Bonjour, où en est la demande REQ-0042 ?",
     "requests": [
       {
@@ -497,22 +503,24 @@
   },
   {
     "type": "STATUS_REQUEST",
+    "about": "REQ-0161",
     "text": "Est-ce que vous avez une date pour la correction du bouton de validation ?",
     "requests": [
-      {
-        "reference": "REQ-0161",
-        "title": "Le bouton de validation ne fonctionne plus",
-        "status": "IN_PROGRESS"
-      },
       {
         "reference": "REQ-0162",
         "title": "Changer la couleur du menu",
         "status": "CLOSED"
+      },
+      {
+        "reference": "REQ-0161",
+        "title": "Le bouton de validation ne fonctionne plus",
+        "status": "IN_PROGRESS"
       }
     ]
   },
   {
     "type": "STATUS_REQUEST",
+    "about": "REQ-0163",
     "text": "quel est le statut de ma demande sur le SSO ?",
     "requests": [
       {
@@ -529,22 +537,24 @@
   },
   {
     "type": "STATUS_REQUEST",
+    "about": "REQ-0165",
     "text": "Bonjour, pouvez-vous me dire si le changement de TVA a été pris en compte et quand il sera en ligne ?",
     "requests": [
-      {
-        "reference": "REQ-0165",
-        "title": "Passer la TVA des livres à 7 %",
-        "status": "IN_PROGRESS"
-      },
       {
         "reference": "REQ-0166",
         "title": "Prix hors taxes manquant sur la fiche produit",
         "status": "NEW"
+      },
+      {
+        "reference": "REQ-0165",
+        "title": "Passer la TVA des livres à 7 %",
+        "status": "IN_PROGRESS"
       }
     ]
   },
   {
     "type": "STATUS_REQUEST",
+    "about": "REQ-0007",
     "text": "Des nouvelles de REQ-0007 ?",
     "requests": [
       {
@@ -564,14 +574,14 @@
     "text": "Merci beaucoup pour votre réactivité, tout fonctionne parfaitement maintenant !",
     "requests": [
       {
-        "reference": "REQ-0168",
-        "title": "Le CRM ne s'ouvre plus sur Safari",
-        "status": "RESOLVED"
-      },
-      {
         "reference": "REQ-0169",
         "title": "Synchroniser l'agenda avec le CRM",
         "status": "NEW"
+      },
+      {
+        "reference": "REQ-0168",
+        "title": "Le CRM ne s'ouvre plus sur Safari",
+        "status": "RESOLVED"
       }
     ]
   },
@@ -596,14 +606,14 @@
     "text": "Pouvons-nous décaler notre point hebdomadaire de jeudi à vendredi 10h ?",
     "requests": [
       {
-        "reference": "REQ-0172",
-        "title": "Prévoir une formation avant la mise en production",
-        "status": "NEW"
-      },
-      {
         "reference": "REQ-0173",
         "title": "Le CRM est lent sur tablette",
         "status": "IN_PROGRESS"
+      },
+      {
+        "reference": "REQ-0172",
+        "title": "Prévoir une formation avant la mise en production",
+        "status": "NEW"
       }
     ]
   },
@@ -628,14 +638,14 @@
     "text": "Bonne année à toute l'équipe et merci pour cette collaboration !",
     "requests": [
       {
-        "reference": "REQ-0176",
-        "title": "Portail inaccessible lundi matin",
-        "status": "RESOLVED"
-      },
-      {
         "reference": "REQ-0177",
         "title": "Nouveau code promo de Noël",
         "status": "CLOSED"
+      },
+      {
+        "reference": "REQ-0176",
+        "title": "Portail inaccessible lundi matin",
+        "status": "RESOLVED"
       }
     ]
   }

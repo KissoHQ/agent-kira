@@ -267,6 +267,7 @@
   },
   {
     "type": "FOLLOW_UP",
+    "about": "REQ-0302",
     "text": "Au fait, pour le virement, il faudrait aussi que l'IBAN apparaisse sur la confirmation.",
     "requests": [
       {
@@ -288,6 +289,7 @@
   },
   {
     "type": "FOLLOW_UP",
+    "about": "REQ-0301",
     "text": "Ça recommence avec les factures, exactement le même message d'erreur que la dernière fois.",
     "requests": [
       {
@@ -309,6 +311,7 @@
   },
   {
     "type": "FOLLOW_UP",
+    "about": "REQ-0301",
     "text": "Je me permets d'insister : la comptabilité est bloquée tant que les factures ne sortent pas, et la clôture est vendredi.",
     "requests": [
       {
@@ -330,6 +333,7 @@
   },
   {
     "type": "STATUS_REQUEST",
+    "about": "REQ-0302",
     "text": "Bonjour, des nouvelles pour les virements ?",
     "requests": [
       {
@@ -351,6 +355,7 @@
   },
   {
     "type": "STATUS_REQUEST",
+    "about": "REQ-0301",
     "text": "REQ-0301 : c'est prévu pour quand ?",
     "requests": [
       {

@@ -1,5 +1,6 @@
 // Measures the classifier on the labeled evaluation messages, with the real model. It is slow on a
-// CPU, so it is not part of the tests. Usage: pnpm eval:classification [dev|holdout|hard] [--alone]
+// CPU, so it is not part of the tests.
+// Usage: pnpm eval:classification [dev|holdout|hard|vague|vague-holdout] [--alone]
 // With --alone, the model does not get the requests that the sender already made.
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
@@ -9,10 +10,16 @@ import { z } from "zod";
 import { createClassifier } from "../src/classification/classifier.ts";
 import { requestStatus, requestType } from "../src/db/schema.ts";
 import { loadClassifierEnv } from "../src/env.ts";
+import { isFollowUpType } from "../src/requests/classified-turn.ts";
 
 const sampleSchema = z.array(
   z.object({
-    type: z.enum(requestType.enumValues),
+    // Left out in the sets of short messages, where only the certainty is measured.
+    type: z.enum(requestType.enumValues).optional(),
+    // False for a message that nobody could act on without asking what it means.
+    clear: z.boolean().default(true),
+    // The request already made that a follow-up is about.
+    about: z.string().optional(),
     text: z.string(),
     context: z.string().optional(),
     requests: z.array(
@@ -29,6 +36,9 @@ interface Outcome {
   text: string;
   expected: string;
   predicted: string;
+  isClear: boolean;
+  about: string | undefined;
+  namedRequest: string | undefined;
   confidence: number;
   seconds: number;
 }
@@ -78,6 +88,29 @@ function reportThreshold(outcomes: Outcome[], threshold: number, note: string): 
   );
 }
 
+// The follow-ups for which the model names the right request, and the messages it wrongly gives one to.
+function reportRequests(outcomes: Outcome[]): void {
+  const followUps = outcomes.filter((o) => o.about !== undefined);
+  const right = followUps.filter((o) => o.namedRequest === o.about);
+  const wrong = outcomes.filter((o) => o.namedRequest !== undefined && o.namedRequest !== o.about);
+  console.info(
+    `  request of a follow-up: right for ${right.length} of ${followUps.length}; ` +
+      `${wrong.length} messages given a wrong one`,
+  );
+}
+
+// Whether the messages that nobody could act on wait for a person, and the others do not.
+function reportClarity(set: string, outcomes: Outcome[], threshold: number): void {
+  const reviewed = (isClear: boolean) => {
+    const those = outcomes.filter((o) => o.isClear === isClear);
+    return `${those.filter((o) => o.confidence < threshold).length} of ${those.length}`;
+  };
+  console.info(
+    `\n${set}: sent to review below ${threshold}: ${reviewed(false)} vague messages, ` +
+      `${reviewed(true)} clear ones`,
+  );
+}
+
 function report(set: string, outcomes: Outcome[], threshold: number): void {
   const right = outcomes.filter((o) => o.predicted === o.expected);
   const seconds = outcomes.map((o) => o.seconds).toSorted((a, b) => a - b);
@@ -89,6 +122,7 @@ function report(set: string, outcomes: Outcome[], threshold: number): void {
   console.info(
     `  confidence separates right from wrong: AUROC ${separation === undefined ? "n/a" : separation.toFixed(2)}`,
   );
+  reportRequests(outcomes);
   reportThreshold(outcomes, threshold, " (set)");
   for (const compared of comparedThresholds) {
     reportThreshold(outcomes, compared, "");
@@ -130,11 +164,18 @@ for (const set of sets) {
     });
     outcomes.push({
       text: sample.text,
-      expected: sample.type,
+      expected: sample.type ?? result.type,
       predicted: result.type,
+      isClear: sample.clear,
+      about: sample.about,
+      namedRequest: isFollowUpType(result.type) ? result.about?.reference : undefined,
       confidence: result.confidence,
       seconds: (performance.now() - started) / 1000,
     });
   }
-  report(set, outcomes, env.CLASSIFICATION_REVIEW_THRESHOLD);
+  if (samples.some((sample) => sample.type === undefined)) {
+    reportClarity(set, outcomes, env.CLASSIFICATION_REVIEW_THRESHOLD);
+  } else {
+    report(set, outcomes, env.CLASSIFICATION_REVIEW_THRESHOLD);
+  }
 }

@@ -4,10 +4,15 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { alice, bruno, classified, storeMessage } from "../../test/fixtures.ts";
 import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
 import type { ClassificationInput } from "../classification/classifier.ts";
-import { events, messages, requests } from "../db/schema.ts";
+import { events, messages, projects, requests } from "../db/schema.ts";
 import { seedDatabase } from "../db/seed.ts";
 import { storeOutboundMessage } from "../messages/inbox.ts";
-import { classifyTurn, conversationContext, unclassifiedTurn } from "./classified-turn.ts";
+import {
+  classifyTurn,
+  conversationContext,
+  followedReference,
+  unclassifiedTurn,
+} from "./classified-turn.ts";
 import { createRequest, fileUnhandledMessage } from "./commands.ts";
 import { prepareTurn, type Trust, type Turn } from "./turn.ts";
 
@@ -173,5 +178,43 @@ describe("classifyTurn", () => {
     ]);
     const forged = await storeMessage(getDatabase(), { sender: bruno, bodyText: "Et moi ?" });
     expect(await asked(await turnOf(forged, "UNVERIFIED"))).toEqual([]);
+  });
+
+  it("leaves out the requests about another project than the one of the message", async () => {
+    const file = async (text: string, project: string | null) => {
+      const turn = await turnFor(alice, text, text);
+      await createRequest(getAppDatabase(), { ...classified(turn, { title: text }) }, {});
+      const [row] = await getDatabase().select().from(projects).where(eq(projects.key, "CRM"));
+      await getDatabase()
+        .update(requests)
+        .set({ projectId: project === "CRM" ? (row?.id ?? null) : null })
+        .where(eq(requests.title, text));
+    };
+    await file("Contacts lents sur CRM", "CRM");
+    await file("Page blanche sur SHOP", null);
+
+    const turn = await turnFor(alice, "Toujours rien sur le SHOP.", "new");
+
+    expect((await asked(turn))?.map(({ title }) => title)).toEqual(["Page blanche sur SHOP"]);
+  });
+
+  it("keeps the request that a follow-up continues, and not the one a new request looks like", async () => {
+    const about = { reference: "REQ-0001", confidence: 0.9 };
+    const duplicateOf = async (type: "FOLLOW_UP" | "BUG") => {
+      const turn = await turnFor(bruno, "Toujours lent.", `thread-${type}`);
+      const classification = classified(turn, { type }).classification;
+      const classifiedTurn = await classifyTurn(getAppDatabase(), turn, {
+        reviewThreshold: 0.8,
+        classify: () => Promise.resolve({ ...classification, about }),
+      });
+      expect(classifiedTurn.classification).toEqual(classification);
+      return classifiedTurn;
+    };
+
+    const followUp = await duplicateOf("FOLLOW_UP");
+    expect(followUp.duplicate).toEqual(about);
+    expect(followedReference(followUp)).toBe("REQ-0001");
+    expect(followedReference({ ...followUp, reviewThreshold: 0.95 })).toBeUndefined();
+    expect((await duplicateOf("BUG")).duplicate).toBeNull();
   });
 });

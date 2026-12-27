@@ -10,12 +10,26 @@ function tokens(parts: [string, number][]) {
   return parts.map(([token, probability]) => ({ token, logprob: Math.log(probability) }));
 }
 
+// The tokens of an answer, with the probability of the values given.
+function tokensOf(value: object, probabilities: Record<string, number> = {}) {
+  const parts = JSON.stringify(value).split(/(?<="(?:type|about|clear)":")([^"]+)/);
+  return tokens(
+    parts.map((part, index) => {
+      const key = /"(\w+)":"$/.exec(parts[index - 1] ?? "")?.[1] ?? "";
+      return [part, probabilities[key] ?? 1];
+    }),
+  );
+}
+
 const answer = {
   type: "BUG",
   priority: "HIGH",
   title: "Erreur 500 à la connexion",
   summary: "Le portail ne permet plus de se connecter.",
+  clear: "yes",
 };
+// What is stored of it.
+const { clear: _, ...stored } = answer;
 
 function fakeOllama(body: unknown, status = 200) {
   const requests: { url: string; body: Record<string, unknown> }[] = [];
@@ -77,16 +91,21 @@ describe("valueProbability", () => {
   });
 });
 
+// The confidence in a type given with 0.9, when the model says whether the message is clear.
+async function confidenceWhen(clear: "yes" | "no", probability: number): Promise<number> {
+  const value = { ...answer, clear };
+  const ollama = fakeOllama({
+    message: { content: JSON.stringify(value) },
+    logprobs: tokensOf(value, { type: 0.9, clear: probability }),
+  });
+  return (await classifierFor(ollama.send)({ text: "Le portail.", context: "" })).confidence;
+}
+
 describe("createClassifier", () => {
   it("asks for a structured answer without thinking, in the shared context window, and reads the confidence from probabilities", async () => {
-    const content = JSON.stringify(answer);
     const ollama = fakeOllama({
-      message: { content },
-      logprobs: tokens([
-        ['{"type":"', 1],
-        ["BUG", 0.75],
-        [content.slice('{"type":"BUG'.length), 1],
-      ]),
+      message: { content: JSON.stringify(answer) },
+      logprobs: tokensOf(answer, { type: 0.75 }),
     });
 
     const classification = await classifierFor(ollama.send)({
@@ -95,7 +114,7 @@ describe("createClassifier", () => {
     });
 
     expect(classification).toEqual({
-      ...answer,
+      ...stored,
       confidence: expect.closeTo(0.75),
       model: "test-model",
       promptVersion: classificationPromptVersion,
@@ -111,23 +130,18 @@ describe("createClassifier", () => {
     });
     expect(request?.body.format).toMatchObject({
       type: "object",
-      required: expect.arrayContaining(["type"]),
+      required: expect.arrayContaining(["type", "clear"]),
     });
+    // No request to name: the question is not asked.
+    expect(request?.body.format).not.toHaveProperty("properties.about");
   });
 
   it("asks the OpenAI API for a JSON answer with the probabilities of its tokens", async () => {
-    const content = JSON.stringify(answer);
     const openai = fakeOllama({
       choices: [
         {
-          message: { content },
-          logprobs: {
-            content: tokens([
-              ['{"type":"', 1],
-              ["BUG", 0.6],
-              [content.slice('{"type":"BUG'.length), 1],
-            ]),
-          },
+          message: { content: JSON.stringify(answer) },
+          logprobs: { content: tokensOf(answer, { type: 0.6 }) },
         },
       ],
     });
@@ -235,11 +249,7 @@ describe("createClassifier", () => {
   it("wraps the message and its context so their text cannot pass for instructions", async () => {
     const ollama = fakeOllama({
       message: { content: JSON.stringify(answer) },
-      logprobs: tokens([
-        ['{"type":"', 1],
-        ["BUG", 1],
-        ['"', 1],
-      ]),
+      logprobs: tokensOf(answer),
     });
 
     await classifierFor(ollama.send)({
@@ -262,15 +272,42 @@ describe("createClassifier", () => {
     );
   });
 
+  it("is not sure of a message that nobody could act on, however sure of its type", async () => {
+    expect(await confidenceWhen("yes", 0.8)).toBeCloseTo(0.72);
+    expect(await confidenceWhen("no", 0.8)).toBeCloseTo(0.18);
+  });
+
+  it("tells which request already made the message is about, among those given only", async () => {
+    const requests = [
+      { reference: "REQ-0012", title: "Export en erreur", status: "IN_PROGRESS" as const },
+    ];
+    const aboutOf = async (about: string) => {
+      const value = { ...answer, about };
+      const ollama = fakeOllama({
+        message: { content: JSON.stringify(value) },
+        logprobs: tokensOf(value, { about: 0.7 }),
+      });
+      const input = { text: "Toujours en erreur", context: "", requests };
+      const classification = await classifierFor(ollama.send)(input);
+      expect(ollama.requests[0]?.body.format).toMatchObject({
+        properties: { about: { enum: ["REQ-0012", "none"] } },
+      });
+      return classification.about;
+    };
+
+    expect(await aboutOf("REQ-0012")).toEqual({
+      reference: "REQ-0012",
+      confidence: expect.closeTo(0.7),
+    });
+    expect(await aboutOf("none")).toBeUndefined();
+    expect(await aboutOf("REQ-0099")).toBeUndefined();
+  });
+
   it("cuts texts longer than what a request can store", async () => {
     const long = { ...answer, title: "x".repeat(500) };
     const ollama = fakeOllama({
       message: { content: JSON.stringify(long) },
-      logprobs: tokens([
-        ['{"type":"', 1],
-        ["BUG", 1],
-        ['"', 1],
-      ]),
+      logprobs: tokensOf(answer),
     });
 
     const classification = await classifierFor(ollama.send)({ text: "…", context: "" });

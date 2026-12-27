@@ -6,7 +6,7 @@ import { events, projects, requestEmbeddings, requests } from "../db/schema.ts";
 import type { Embedder } from "../knowledge/embedder.ts";
 import { cutText } from "../messages/inbox.ts";
 import { visibleRequests } from "./access.ts";
-import { type ClassifiedTurn, isNotARequest } from "./classified-turn.ts";
+import type { ClassifiedTurn } from "./classified-turn.ts";
 import { formatReference, parseReference } from "./reference.ts";
 import { embedRequests } from "./request-embeddings.ts";
 import { isBeyondLimit } from "./review-reasons.ts";
@@ -106,27 +106,26 @@ export async function findOwnCandidates(
   );
 }
 
-// Types of new requests, which may repeat an existing one. A follow-up or a status request already
-// refers to a request, and is attached to it by the agent.
-const newRequestTypes = new Set([
+// Types of messages that may be about an open request which the classifier did not name. It only reads
+// the titles of the latest ones, so it may miss the one that a follow-up continues. A question about the
+// status of requests is often about all of them.
+const comparedTypes = new Set([
   "BUG",
   "FEATURE_REQUEST",
   "CHANGE_REQUEST",
   "EVOLUTION",
   "SUPPORT",
+  "FOLLOW_UP",
 ]);
 
-const asksForSomethingNew = (turn: ClassifiedTurn) =>
-  newRequestTypes.has(turn.classification.type) && !isNotARequest(turn);
-
-// Asks the model whether the message repeats an open request of its sender. Without candidates, the
-// model is not called.
+// Asks the model whether the message is about an open request of its sender, unless the classifier named
+// one. Without candidates, the model is not called.
 export async function assessDuplicate(
   db: Database,
   turn: ClassifiedTurn,
   judge: DuplicateJudge,
 ): Promise<ClassifiedTurn> {
-  if (!asksForSomethingNew(turn)) {
+  if (turn.duplicate !== null || !comparedTypes.has(turn.classification.type)) {
     return turn;
   }
   const candidates = await findOwnCandidates(db, turn);
@@ -189,9 +188,9 @@ export async function linkSimilarRequest(
   turn: ClassifiedTurn,
   { judge, embedder, onEmbedderError }: SimilarRequestSearch,
 ): Promise<string | undefined> {
-  const created = asksForSomethingNew(turn)
-    ? await createdByMessage(db, turn.messageId)
-    : undefined;
+  // Thanks or an advertisement kept for a person is about no problem.
+  const created =
+    turn.classification.type === "OTHER" ? undefined : await createdByMessage(db, turn.messageId);
   if (created === undefined) {
     return undefined;
   }

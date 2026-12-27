@@ -1,0 +1,266 @@
+[
+  {
+    "clear": false,
+    "text": "Ça ne va pas du tout.",
+    "requests": [
+      {
+        "reference": "REQ-0301",
+        "title": "Export des factures en erreur",
+        "status": "IN_PROGRESS"
+      }
+    ]
+  },
+  {
+    "clear": false,
+    "text": "Le CRM encore.",
+    "requests": [
+      {
+        "reference": "REQ-0301",
+        "title": "Export des factures en erreur",
+        "status": "IN_PROGRESS"
+      }
+    ]
+  },
+  {
+    "clear": false,
+    "text": "Il y a un truc bizarre dans les comptes.",
+    "requests": [
+      {
+        "reference": "REQ-0301",
+        "title": "Export des factures en erreur",
+        "status": "IN_PROGRESS"
+      }
+    ]
+  },
+  {
+    "clear": false,
+    "text": "Pouvez-vous regarder les stocks ?",
+    "requests": [
+      {
+        "reference": "REQ-0301",
+        "title": "Export des factures en erreur",
+        "status": "IN_PROGRESS"
+      }
+    ]
+  },
+  {
+    "clear": false,
+    "text": "Changer la page d'accueil.",
+    "requests": [
+      {
+        "reference": "REQ-0301",
+        "title": "Export des factures en erreur",
+        "status": "IN_PROGRESS"
+      }
+    ]
+  },
+  {
+    "clear": false,
+    "text": "Question sur les droits.",
+    "requests": [
+      {
+        "reference": "REQ-0301",
+        "title": "Export des factures en erreur",
+        "status": "IN_PROGRESS"
+      }
+    ]
+  },
+  {
+    "clear": false,
+    "text": "Pas normal le prix.",
+    "requests": [
+      {
+        "reference": "REQ-0301",
+        "title": "Export des factures en erreur",
+        "status": "IN_PROGRESS"
+      }
+    ]
+  },
+  {
+    "clear": false,
+    "text": "Voir avec Marc pour la suite.",
+    "requests": [
+      {
+        "reference": "REQ-0301",
+        "title": "Export des factures en erreur",
+        "status": "IN_PROGRESS"
+      }
+    ]
+  },
+  {
+    "clear": false,
+    "text": "Les clients ne sont pas contents du portail.",
+    "requests": [
+      {
+        "reference": "REQ-0301",
+        "title": "Export des factures en erreur",
+        "status": "IN_PROGRESS"
+      }
+    ]
+  },
+  {
+    "clear": false,
+    "text": "Il faudrait améliorer la recherche.",
+    "requests": [
+      {
+        "reference": "REQ-0301",
+        "title": "Export des factures en erreur",
+        "status": "IN_PROGRESS"
+      }
+    ]
+  },
+  {
+    "clear": false,
+    "text": "Urgent !!! Appelez-moi.",
+    "requests": [
+      {
+        "reference": "REQ-0301",
+        "title": "Export des factures en erreur",
+        "status": "IN_PROGRESS"
+      }
+    ]
+  },
+  {
+    "clear": false,
+    "text": "Petit souci avec le site.",
+    "requests": [
+      {
+        "reference": "REQ-0301",
+        "title": "Export des factures en erreur",
+        "status": "IN_PROGRESS"
+      }
+    ]
+  },
+  {
+    "clear": true,
+    "text": "Le logo est flou sur la page de connexion.",
+    "requests": [
+      {
+        "reference": "REQ-0301",
+        "title": "Export des factures en erreur",
+        "status": "IN_PROGRESS"
+      }
+    ]
+  },
+  {
+    "clear": true,
+    "text": "Comment changer mon mot de passe ?",
+    "requests": [
+      {
+        "reference": "REQ-0301",
+        "title": "Export des factures en erreur",
+        "status": "IN_PROGRESS"
+      }
+    ]
+  },
+  {
+    "clear": true,
+    "text": "Erreur 500 en ouvrant mes factures.",
+    "requests": [
+      {
+        "reference": "REQ-0301",
+        "title": "Export des factures en erreur",
+        "status": "IN_PROGRESS"
+      }
+    ]
+  },
+  {
+    "clear": true,
+    "text": "Ajoutez un export Excel des tickets.",
+    "requests": [
+      {
+        "reference": "REQ-0301",
+        "title": "Export des factures en erreur",
+        "status": "IN_PROGRESS"
+      }
+    ]
+  },
+  {
+    "clear": true,
+    "text": "Remplacez « Panier » par « Mon panier ».",
+    "requests": [
+      {
+        "reference": "REQ-0301",
+        "title": "Export des factures en erreur",
+        "status": "IN_PROGRESS"
+      }
+    ]
+  },
+  {
+    "clear": true,
+    "text": "La page contact ne charge plus.",
+    "requests": [
+      {
+        "reference": "REQ-0301",
+        "title": "Export des factures en erreur",
+        "status": "IN_PROGRESS"
+      }
+    ]
+  },
+  {
+    "clear": true,
+    "text": "Merci, bonne journée !",
+    "requests": [
+      {
+        "reference": "REQ-0301",
+        "title": "Export des factures en erreur",
+        "status": "IN_PROGRESS"
+      }
+    ]
+  },
+  {
+    "clear": true,
+    "text": "Où en est REQ-0301 ?",
+    "requests": [
+      {
+        "reference": "REQ-0301",
+        "title": "Export des factures en erreur",
+        "status": "IN_PROGRESS"
+      }
+    ]
+  },
+  {
+    "clear": true,
+    "text": "Le tri par date est inversé.",
+    "requests": [
+      {
+        "reference": "REQ-0301",
+        "title": "Export des factures en erreur",
+        "status": "IN_PROGRESS"
+      }
+    ]
+  },
+  {
+    "clear": true,
+    "text": "Peut-on avoir un mode sombre ?",
+    "requests": [
+      {
+        "reference": "REQ-0301",
+        "title": "Export des factures en erreur",
+        "status": "IN_PROGRESS"
+      }
+    ]
+  },
+  {
+    "clear": true,
+    "text": "Impossible de me connecter depuis ce matin.",
+    "requests": [
+      {
+        "reference": "REQ-0301",
+        "title": "Export des factures en erreur",
+        "status": "IN_PROGRESS"
+      }
+    ]
+  },
+  {
+    "clear": true,
+    "text": "Supprimez le téléphone obligatoire à l'inscription.",
+    "requests": [
+      {
+        "reference": "REQ-0301",
+        "title": "Export des factures en erreur",
+        "status": "IN_PROGRESS"
+      }
+    ]
+  }
+]

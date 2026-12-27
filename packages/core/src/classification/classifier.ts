@@ -6,7 +6,7 @@ import { requestPriority, type requestStatus, requestType } from "../db/schema.t
 import { cutText } from "../messages/inbox.ts";
 import { wrapUntrusted } from "../untrusted.ts";
 import { askModel, type ChatModelOptions } from "./model.ts";
-import { valueProbability } from "./ollama.ts";
+import { type Logprobs, valueProbability } from "./ollama.ts";
 import { requestPriorityDefinitions, requestTypeDefinitions } from "./taxonomy.ts";
 
 export interface Classification {
@@ -14,8 +14,9 @@ export interface Classification {
   priority: (typeof requestPriority.enumValues)[number] | null;
   title: string;
   summary: string;
-  // Probability the model gives to the type it chose, read from its token probabilities. Measured
-  // to separate right from wrong answers, unlike a confidence the model writes itself.
+  // Probability the model gives to the type it chose and to the message being clear, read from its
+  // token probabilities. Measured to separate right from wrong answers, unlike a confidence the model
+  // writes itself. A model can be sure of the type of "The portal.", which nobody could act on.
   confidence: number;
   model: string;
   promptVersion: string;
@@ -38,7 +39,13 @@ export interface ClassificationInput {
   requests?: EarlierRequest[];
 }
 
-export type Classifier = (input: ClassificationInput) => Promise<Classification>;
+export interface ClassifierAnswer extends Classification {
+  // The request already made that the message is about, with the probability the model gives to it.
+  // Left out when there is none.
+  about?: { reference: string; confidence: number };
+}
+
+export type Classifier = (input: ClassificationInput) => Promise<ClassifierAnswer>;
 
 export type ClassifierOptions = ChatModelOptions;
 
@@ -46,10 +53,14 @@ export type ClassifierOptions = ChatModelOptions;
 const titleLength = 200;
 const summaryLength = 1000;
 
-// The type comes first, so the model decides it before writing the texts, as in the measurements.
+const noRequest = "none";
+// The type comes first, so the model decides it before writing the texts, as in the measurements. Asked
+// for the request before the type, it takes a new request about the same subject for a follow-up.
 const answerSchema = z.object({
   type: z.enum(requestType.enumValues),
   priority: z.enum(requestPriority.enumValues).nullable(),
+  about: z.string().default(noRequest),
+  clear: z.enum(["yes", "no"]),
   title: z.string(),
   summary: z.string(),
 });
@@ -73,6 +84,12 @@ export const classificationSystemPrompt = [
     ([name, definition]) => `- ${name}: ${definition}`,
   ),
   "",
+  "Then fill about with the reference of the request already made that the message continues, or none.",
+  "Fill clear with yes when someone who only reads the message, its context and its requests knows what",
+  "the sender reports or asks for. Fill it with no when the message could mean several things, or names",
+  "a subject without saying what is wrong or wanted. A detail that is missing to do the work, such as a",
+  "browser or a date, does not matter. Thanks, greetings and advertisements are clear.",
+  "",
   "Then write, in the language of the message, a short title and a one-sentence summary. Only use",
   "facts written in the message or its context. Answer with JSON only.",
 ].join("\n");
@@ -86,6 +103,29 @@ export const classificationPromptVersion = createHash("sha256")
 const requestLine = ({ reference, title, status }: EarlierRequest) =>
   `- ${reference} (${status.toLowerCase().replaceAll("_", " ")}): ${title}`;
 
+// What the model must answer with, given the requests it may name.
+function answerFormat(requests: EarlierRequest[]) {
+  const { type, priority, about: _, ...rest } = answerSchema.shape;
+  const about = z.enum([...requests.map(({ reference }) => reference), noRequest]);
+  return z.toJSONSchema(
+    z.object(
+      requests.length === 0 ? { type, priority, ...rest } : { type, priority, about, ...rest },
+    ),
+  );
+}
+
+// The request the answer names, unless it is none of those given.
+function requestNamed(
+  about: string,
+  requests: EarlierRequest[],
+  logprobs: Logprobs,
+): Pick<ClassifierAnswer, "about"> {
+  const confidence = valueProbability(logprobs, "about", about);
+  return confidence !== undefined && requests.some(({ reference }) => reference === about)
+    ? { about: { reference: about, confidence } }
+    : {};
+}
+
 export function createClassifier(options: ClassifierOptions): Classifier {
   return async ({ text, context, requests = [] }) => {
     const parts = [
@@ -98,13 +138,15 @@ export function createClassifier(options: ClassifierOptions): Classifier {
     const reply = await askModel(options, {
       system: classificationSystemPrompt,
       user: parts.filter((part) => part !== undefined).join("\n"),
-      format: z.toJSONSchema(answerSchema),
+      format: answerFormat(requests),
     });
     const answer = answerSchema.parse(JSON.parse(reply.content));
-    const confidence = valueProbability(reply.logprobs, "type", answer.type);
-    if (confidence === undefined) {
+    const ofType = valueProbability(reply.logprobs, "type", answer.type);
+    const ofClear = valueProbability(reply.logprobs, "clear", answer.clear);
+    if (ofType === undefined || ofClear === undefined) {
       throw new Error("The classification answer has no token probabilities for its type");
     }
+    const confidence = ofType * (answer.clear === "yes" ? ofClear : 1 - ofClear);
     return {
       type: answer.type,
       priority: answer.priority,
@@ -113,6 +155,7 @@ export function createClassifier(options: ClassifierOptions): Classifier {
       confidence,
       model: options.model,
       promptVersion: classificationPromptVersion,
+      ...requestNamed(answer.about, requests, reply.logprobs),
     };
   };
 }

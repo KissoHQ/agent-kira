@@ -239,7 +239,7 @@ The commands below run in a terminal on the server, in the folder where Dokploy 
 
    It must replace the `X-Forwarded-For` the person sends with their address, or add it last.
 
-To update, get the new version and run the same `up` command.
+To update, [copy the database](#maintenance) first, then get the new version and run the same `up` command. The previous version does not know what the migrations changed: to go back to it, restore this copy.
 
 ### First administrator
 
@@ -425,7 +425,7 @@ pnpm contact:erase --email bruno.leroy@globex.example --confirm
 
 The emails that could not be read and say they come from this address are included, and counted apart since nothing proves it. It replaces what the person wrote and the answers they got with "[effacé à la demande de la personne]", empties the original payloads of their conversations, including the emails of others that may quote them, removes the texts of their requests and the texts kept in their history, deletes their files from `ATTACHMENTS_DIR`, and replaces their name, email and Slack ID. A message of the person still waiting for the agent is closed: the agent neither files nor answers it. A file that cannot be deleted is listed with the reason, the command ends with an error, and the daily purge deletes the file later. Nothing is deleted from the history: the requests keep their type, status, project and dates. `--slack U012AB3CD` names a Slack person. An account of the team is disabled in the web interface instead.
 
-`pnpm db:purge` deletes the sessions of the web interface that ended more than 30 days ago, and empties the original payload of the messages handled, and of the answers sent, more than 365 days ago (`--source-retention-days` changes it). Their text stays. It also deletes the files attached through the widget 7 days after their request is resolved or closed (`ATTACHMENT_RETENTION_DAYS` changes it, for the purge and for what the interface tells), or after they were received when their message belongs to no request, and the files of the folder that no message refers to any more. The name, type and size of a deleted file stay with its message. It is meant to run once a day, such as from cron.
+`pnpm db:purge` deletes the sessions of the web interface that ended more than 30 days ago, and empties the original payload of the messages handled, and of the answers sent, more than 365 days ago (`--source-retention-days` changes it). Their text stays. It also deletes the files attached through the widget 7 days after their request is resolved or closed (`ATTACHMENT_RETENTION_DAYS` changes it, for the purge and for what the interface tells), once nothing is left to review in it, or after they were received when their message belongs to no request, and the files of the folder that no message refers to any more. The name, type and size of a deleted file stay with its message. It is meant to run once a day, such as from cron.
 
 The files of an open request are kept as long as it is open. They take space under the quota of the widget (`WIDGET_ATTACHMENTS_QUOTA_MB`, 2 GB by default): beyond, new files are refused. An administrator frees space at once under Administration → Fichiers, which lists the stored files with their size, and deletes any of them.
 
@@ -581,6 +581,7 @@ agent-kira/
 │       │       ├── request-embeddings.ts  Vectors of the requests, to compare their meaning
 │       │       ├── status.ts       Status changes, followed by the confirmed duplicates
 │       │       ├── review.ts       Review queue: list, review, duplicates, messages moved
+│       │       ├── review-reasons.ts  Why a request waits for a person, and what its sender sees
 │       │       ├── console.ts      What the web interface reads, and status changes
 │       │       └── queries.ts      Find, status, list, search, identify
 │       └── test/                   Test database setup and fixtures, shared with the apps
@@ -612,7 +613,7 @@ All dependency versions are declared once in the `catalog` of `pnpm-workspace.ya
 ## Known limitations
 
 - On each channel, the people the company knows and the others are handled apart, one message at a time each, and each sender has their turn. A message left unhandled by a restart is handled again at the next start.
-- On each channel, the agent handles at most 100 messages an hour from one person the company knows. From the others, it handles at most 20 a day from one sender, 100 from one company domain, or from one network address in the widget, and 500 in total; verified senders and those who are not are counted apart. Beyond, nothing is refused: the message is filed for a person without the model, with the reason `TOO_MANY_MESSAGES`. The messages of one sender in a day are gathered in one request, until a person reviews it, and these requests come last in the review queue. One button of the review queue closes them all. These counts are kept in memory: a restart clears them ([decision 007](docs/decisions/007-duplicates-and-reliability.md#messages-given-to-the-model)).
+- On each channel, the agent handles at most 100 messages an hour from one person the company knows. From the others, it handles at most 20 a day from one sender, 100 from one company domain, or from one network address in the widget, and 500 in total; verified senders and those who are not are counted apart. Beyond, nothing is refused: the message is filed for a person without the model, with the reason `TOO_MANY_MESSAGES`. The messages of one sender in a day are gathered in one request, until a person reviews it, and these requests come last in the review queue. In the review queue, one button closes those of the senders who wrote too much, and another those that came while a limit shared by several senders was reached, among whom may be real clients. These counts are kept in memory: a restart clears them ([decision 007](docs/decisions/007-duplicates-and-reliability.md#messages-given-to-the-model)).
 - The agent works at most 2000 seconds (about 33 minutes) on one message, its rewrite included. Beyond, the message is filed for a person, who gets its reference.
 - An answer is kept with its message until the channel takes it. When Slack or the mail server refuses it, it is sent again after 1, 5 and 15 minutes, then every 15 minutes, and again after a restart. It is given up a day after its message was handled, counted from the database so a restart does not start again, or at once when the refusal is final: a Slack channel deleted or archived, the bot removed from it, an address or a message the mail server refuses for good. The log says so, and the request stays in the web interface. A Slack call waits at most 30 seconds.
 - When Slack or the mail server is unreachable at startup, the server tries again after 10 seconds, then waits longer each time, up to every 5 minutes.

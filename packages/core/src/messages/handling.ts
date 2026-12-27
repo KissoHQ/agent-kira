@@ -3,6 +3,7 @@ import { and, asc, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import type { Database } from "../db/client.ts";
 import { conversations, messages, requests } from "../db/schema.ts";
 import { formatReference } from "../requests/reference.ts";
+import { storableText } from "./storable.ts";
 
 type Channel = (typeof messages.$inferSelect)["channel"];
 
@@ -28,7 +29,7 @@ export async function markHandled(
 ): Promise<boolean> {
   const marked = await db
     .update(messages)
-    .set({ handledAt: new Date(), pendingReply: reply })
+    .set({ handledAt: new Date(), pendingReply: reply && storableText(reply) })
     .where(and(eq(messages.id, messageId), isNull(messages.handledAt)))
     .returning({ id: messages.id });
   return marked.length > 0;

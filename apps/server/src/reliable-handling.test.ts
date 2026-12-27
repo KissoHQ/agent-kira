@@ -196,6 +196,34 @@ describe("createHandling, when something cannot be stored", () => {
       { title: "Message à lire dans sa conversation", needsReview: true },
     ]);
   });
+
+  it("stores an answer with a character that PostgreSQL refuses", async () => {
+    const messageId = await received();
+
+    await createHandling(getAppDatabase(), input(messageId), {
+      handle: () => Promise.resolve({ reply: "Bonjour\0", filedBySystem: false }),
+    })();
+
+    expect(await listPendingReplies(getAppDatabase(), "SLACK")).toHaveLength(1);
+    const [row] = await getDatabase().select({ reply: messages.pendingReply }).from(messages);
+    expect(row?.reply).toBe("Bonjour\u{FFFD}");
+  });
+
+  it("keeps the cause of the last failure when filing the message fails too", async () => {
+    const messageId = await received();
+    let refusals = 0;
+    const db = failingWhen(getAppDatabase(), "transaction", () => (refusals += 1) <= 1);
+    const handling = createHandling(db, input(messageId), {
+      handle: isModelDown,
+      retryDelaysMs: [0],
+    });
+
+    await handling();
+    await handling();
+    await expect(handling()).rejects.toThrow("Connection terminated");
+
+    expect(await handling()).toMatchObject({ failure: new Error("Model unavailable") });
+  });
 });
 
 describe("createReplyDelivery", () => {

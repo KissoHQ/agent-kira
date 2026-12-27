@@ -54,6 +54,8 @@ export function createHandling(
 ): () => Promise<HandlingOutcome> {
   const isLasting = createFailureCheck(db);
   let ended: { reply: string | null; failure?: unknown } | undefined;
+  // More attempts than allowed: the last ones never ended, since the process stopped with them.
+  let failure: unknown = new Error("The process stopped each time it handled this message");
 
   // Files the message with its texts, or without them when they are what cannot be stored.
   async function file<Filed>(save: (turn: ClassifiedTurn) => Promise<Filed>): Promise<Filed> {
@@ -74,8 +76,6 @@ export function createHandling(
       return { kind: "handled", reply: null };
     }
     const attempts = await countAttempt(db, input.messageId);
-    // More attempts than allowed: the last ones never ended, since the process stopped with them.
-    let failure: unknown = new Error("The process stopped each time it handled this message");
     if (attempts <= maxHandlingAttempts) {
       try {
         const { reply } = await handle(input);

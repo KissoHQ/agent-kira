@@ -274,6 +274,23 @@ describe("the route of the agent", () => {
     });
   });
 
+  it("answers at once, then shows it is alive while the model works", async () => {
+    const request = await turnFor(bruno);
+    // Longer than the 15 s between two signs of life.
+    agent.play([{ text: "Bonjour.", delayMs: 16_000 }]);
+
+    const started = performance.now();
+    const response = await post(request.turn.messageId, request);
+    expect(performance.now() - started).toBeLessThan(10_000);
+    const body = await response.text();
+
+    // One at once, and one after 15 s.
+    expect(body).toMatch(/^ {2}\{/);
+    expect(agentTurnReplySchema.parse(JSON.parse(body))).toMatchObject({
+      result: { answer: "Bonjour." },
+    });
+  }, 40_000);
+
   it("reports an answer that the full context window cut", async () => {
     const request = await turnFor(bruno);
 

@@ -132,7 +132,12 @@ function streamedReply(reply: Promise<AgentTurnReply>): Response {
   const encoder = new TextEncoder();
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
-      const heartbeat = setInterval(() => controller.enqueue(encoder.encode(" ")), heartbeatMs);
+      const beat = () => {
+        controller.enqueue(encoder.encode(" "));
+      };
+      // The headers leave with the first piece of the body.
+      beat();
+      const heartbeat = setInterval(beat, heartbeatMs);
       try {
         controller.enqueue(encoder.encode(JSON.stringify(await reply)));
       } catch (error) {

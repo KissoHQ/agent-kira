@@ -698,6 +698,22 @@ describe("fileMessageBeyondLimit", () => {
     expect(request).toMatchObject({ needsReview: true });
   });
 
+  it("tells once that nobody read the message, on a request that waits for another reason", async () => {
+    const turn = await turnFor(bruno, { thread: "t-1" });
+    await createRequest(getAppDatabase(), turn, {});
+    await forwardToTeam(getAppDatabase(), turn, { question: "C'est pour quand ?" });
+    await fileBeyondLimit(bruno, { thread: "t-1", text: "Toute la production est arrêtée." });
+    await fileBeyondLimit(bruno, { thread: "t-1", text: "Encore." });
+
+    const [item] = (await listReviewQueue(getAppDatabase())).items;
+    expect(item?.reasons).toEqual(["QUESTION_FOR_TEAM", "TOO_MANY_MESSAGES"]);
+    const asked = await getDatabase()
+      .select()
+      .from(events)
+      .where(eq(events.type, "REVIEW_REQUESTED"));
+    expect(asked).toHaveLength(2);
+  });
+
   it("never adds a forged message to the request of a verified stranger", async () => {
     await fileBeyondLimit(eve, { thread: "t-1" });
     await fileBeyondLimit(eve, { trust: "UNVERIFIED", thread: "t-1" });

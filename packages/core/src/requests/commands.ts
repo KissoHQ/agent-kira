@@ -20,7 +20,12 @@ import type {
 } from "./inputs.ts";
 import { findConversationRequestId } from "./queries.ts";
 import { parseReference } from "./reference.ts";
-import { isBeyondLimit, type MessageLimit, toSenderViews } from "./review-reasons.ts";
+import {
+  isBeyondLimit,
+  type MessageLimit,
+  reviewReasonsOf,
+  toSenderViews,
+} from "./review-reasons.ts";
 import {
   changeOwnStatus,
   followedStatus,
@@ -383,13 +388,16 @@ export function fileMessageBeyondLimit(
     }
     // Nothing else changes on a request that gathers a flood and waits for a person already: they
     // could never close one that changes at each message.
-    if (!joined.isBeyondLimit) {
-      await tx
-        .update(requests)
-        .set({ needsReview: true, updatedAt: new Date() })
-        .where(eq(requests.id, joined.id));
+    if (joined.isBeyondLimit && joined.needsReview) {
+      return;
     }
-    if (!joined.needsReview) {
+    // A request that waits for another reason tells this one too: nobody read the message.
+    const reasons = joined.needsReview ? await reviewReasonsOf(tx, joined.id) : [];
+    await tx
+      .update(requests)
+      .set({ needsReview: true, updatedAt: new Date() })
+      .where(eq(requests.id, joined.id));
+    if (!reasons.includes("TOO_MANY_MESSAGES")) {
       await tx.insert(events).values({ ...origin, type: "REVIEW_REQUESTED" });
     }
   });

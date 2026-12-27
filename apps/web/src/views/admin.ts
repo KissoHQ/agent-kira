@@ -667,9 +667,9 @@ export function filesPage(
       </p>
       <p class="muted">
         Les fichiers joints par le widget sont supprimés automatiquement ${retentionDays} jours
-        après que leur demande est résolue ou fermée. Ceux d'une demande en cours sont gardés.
-        Supprimer un fichier ici libère sa place tout de suite. Son nom, son type et sa taille
-        restent avec son message.
+        après que leur demande est résolue ou fermée. Ceux d'une demande en cours ou à revoir sont
+        gardés. Supprimer un fichier ici libère sa place tout de suite. Son nom, son type et sa
+        taille restent avec son message.
       </p>
       ${
         files.rows.length === 0

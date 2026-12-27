@@ -33,6 +33,7 @@ An account belongs to a contact (`staff_accounts`), so the history names the per
 - After 5 failures for an email, signing in with it is refused for 15 minutes, except from the browsers that already signed in to this account (see below).
 - A session is a 256-bit random token (OWASP asks for at least 64 bits of entropy) in a cookie that is `HttpOnly`, `Secure` and `SameSite=Lax`. Only its SHA-256 hash is stored, so a copy of the database does not give access. A session ends after 8 hours, the upper bound OWASP gives for a full-day office application, or when the person signs out. The application role cannot delete rows, so signing out marks the session as revoked.
 - A disabled account cannot sign in, and its open sessions stop working.
+- The last administrator cannot be disabled or become a member, from the pages or with `pnpm staff:add`: nobody could manage the accounts any more.
 
 ### A stranger who fails on purpose
 

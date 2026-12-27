@@ -3,12 +3,12 @@ import { mkdtemp, readdir, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
 import { bruno, storeMessage } from "../../test/fixtures.ts";
-import { attachments } from "../db/schema.ts";
+import { attachments, events, messages, requests } from "../db/schema.ts";
 import { seedDatabase } from "../db/seed.ts";
 import {
   attachmentRetentionDays,
@@ -30,7 +30,7 @@ beforeEach(async () => {
 });
 
 // A file the widget stored, on disk and in the database, received at the given time.
-async function storedFile(createdAt: Date): Promise<{ id: string; storageRef: string }> {
+async function storedFile(createdAt: Date) {
   const messageId = await storeMessage(getDatabase(), { sender: bruno, bodyText: "Capture" });
   const storageRef = randomUUID();
   await writeFile(join(folder, storageRef), "image");
@@ -48,7 +48,36 @@ async function storedFile(createdAt: Date): Promise<{ id: string; storageRef: st
   if (row === undefined) {
     throw new Error("The file was not stored");
   }
-  return { id: row.id, storageRef };
+  return { id: row.id, storageRef, messageId };
+}
+
+// A file received at some time, whose request got its status at another one.
+async function fileOfRequest(request: {
+  status: "NEW" | "RESOLVED" | "CLOSED";
+  since: Date;
+  received: Date;
+  needsReview?: boolean;
+}) {
+  const file = await storedFile(request.received);
+  const [row] = await getDatabase()
+    .insert(requests)
+    .values({
+      title: "Capture",
+      type: "BUG",
+      sourceChannel: "WIDGET",
+      status: request.status,
+      needsReview: request.needsReview ?? false,
+    })
+    .returning({ id: requests.id });
+  const requestId = row?.id ?? "";
+  await getDatabase().update(messages).set({ requestId }).where(eq(messages.id, file.messageId));
+  await getDatabase().insert(events).values({
+    requestId,
+    type: "STATUS_CHANGED",
+    actorType: "HUMAN",
+    createdAt: request.since,
+  });
+  return file;
 }
 
 describe("stored files", () => {
@@ -79,17 +108,45 @@ describe("stored files", () => {
     expect((await listStoredFiles(getAppDatabase(), 1)).total).toBe(0);
   });
 
-  it("forgets the files older than the retention, and only those", async () => {
+  describe("forgetOldFiles, 7 days after the request is over", () => {
     const now = new Date("2026-11-20T12:00:00Z");
-    const old = await storedFile(new Date("2026-10-01T12:00:00Z"));
-    const recent = await storedFile(new Date("2026-11-15T12:00:00Z"));
+    const daysAgo = (days: number) => new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
+    const forget = () => forgetOldFiles(getDatabase(), { retentionDays: 7, now });
 
-    const forgotten = await forgetOldFiles(getDatabase(), { retentionDays: 40, now });
+    it.each(["RESOLVED", "CLOSED"] as const)("forgets those of a %s request", async (status) => {
+      const received = daysAgo(60);
+      const over = await fileOfRequest({ status, since: daysAgo(8), received });
+      await fileOfRequest({ status, since: daysAgo(6), received });
 
-    expect(forgotten).toEqual([old.storageRef]);
-    expect((await listStoredFiles(getAppDatabase(), 1)).rows.map((row) => row.id)).toEqual([
-      recent.id,
-    ]);
+      expect(await forget()).toEqual([over.storageRef]);
+      expect((await listStoredFiles(getAppDatabase(), 1)).total).toBe(1);
+      expect(await forget()).toEqual([]);
+    });
+
+    it("keeps those the team may still need, however old", async () => {
+      const received = daysAgo(300);
+      await fileOfRequest({ status: "NEW", since: daysAgo(200), received });
+      const waiting = { status: "CLOSED", needsReview: true } as const;
+      await fileOfRequest({ ...waiting, since: daysAgo(200), received });
+      // Sent after the request was closed.
+      await fileOfRequest({ status: "CLOSED", since: daysAgo(200), received: daysAgo(2) });
+
+      expect(await forget()).toEqual([]);
+    });
+
+    it("counts from the reception for a message that has no request", async () => {
+      const handledAt = daysAgo(8);
+      const old = await storedFile(daysAgo(8));
+      const recent = await storedFile(daysAgo(6));
+      await getDatabase()
+        .update(messages)
+        .set({ handledAt })
+        .where(inArray(messages.id, [old.messageId, recent.messageId]));
+      // Not handled yet, such as after a long failure: it can still make a request.
+      await storedFile(daysAgo(8));
+
+      expect(await forget()).toEqual([old.storageRef]);
+    });
   });
 
   it("deletes the files from the folder, and never a name that is not one of its files", async () => {
@@ -117,9 +174,9 @@ describe("stored files", () => {
     expect(await findOrphanFiles(getAppDatabase(), join(folder, "missing"), now)).toEqual([]);
   });
 
-  it("reads the retention from the setting, 40 days unless set", () => {
-    expect(attachmentRetentionDays.parse(undefined)).toBe(40);
-    expect(attachmentRetentionDays.parse("")).toBe(40);
+  it("reads the retention from the setting, 7 days unless set", () => {
+    expect(attachmentRetentionDays.parse(undefined)).toBe(7);
+    expect(attachmentRetentionDays.parse("")).toBe(7);
     expect(attachmentRetentionDays.parse("90")).toBe(90);
     expect(attachmentRetentionDays.safeParse("0").success).toBe(false);
     expect(attachmentRetentionDays.safeParse("quarante").success).toBe(false);

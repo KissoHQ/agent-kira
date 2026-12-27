@@ -72,7 +72,8 @@ export interface WebAppOptions {
   publicOrigin?: string;
   // Folder where the widget writes the files people attach. Without it, no file is downloaded.
   attachmentsDir?: string;
-  // Days the daily purge keeps the attached files, as told to the team. 40 by default.
+  // Days the daily purge keeps the attached files once their request is over, as told to the team. 7
+  // by default.
   attachmentRetentionDays?: number;
 }
 

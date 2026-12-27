@@ -5,18 +5,19 @@ import { count, desc, eq, isNotNull, sql, sum } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "../db/client.ts";
-import { attachments, messages, requests } from "../db/schema.ts";
+import { attachments, events, messages, requests } from "../db/schema.ts";
 import { formatReference } from "../requests/reference.ts";
 import { fail, type Result, succeed } from "../requests/views.ts";
 
 // The files people attach through the widget take space on the server, under a quota: once it is
-// full, new files are refused. They are kept 40 days by default, then deleted by the daily purge,
-// and an administrator deletes any of them earlier from the web interface. A deleted file leaves
-// its name, type, size and date with its message: only its content is gone.
+// full, new files are refused. They are kept as long as the team works on their request, then 7 days
+// by default, and the daily purge deletes them. An administrator deletes any of them earlier from
+// the web interface. A deleted file leaves its name, type, size and date with its message: only its
+// content is gone.
 
-export const defaultAttachmentRetentionDays = 40;
+export const defaultAttachmentRetentionDays = 7;
 
-// Days a file is kept, read from ATTACHMENT_RETENTION_DAYS by the purge, which deletes the files,
+// Days a file is kept once its request is over, read from ATTACHMENT_RETENTION_DAYS by the purge, which deletes the files,
 // and by the web interface, which tells the team: both read the same setting. An empty value means
 // not set.
 export const attachmentRetentionDays = z.preprocess(
@@ -109,7 +110,9 @@ export async function forgetStoredFile(
   return row === undefined ? fail("NOT_FOUND") : succeed(row.storage_ref);
 }
 
-// Forgets the files kept longer than the retention, and returns where they were.
+// Forgets the files nobody needs any more, and returns where they were: those whose request has been
+// over for longer than the retention, and those of a message that belongs to no request, counted
+// from their reception. A request that waits for a person, or that was opened again, keeps its files.
 export async function forgetOldFiles(
   db: Database,
   options: { retentionDays: number; now?: Date },
@@ -120,8 +123,18 @@ export async function forgetOldFiles(
     with old as (
       select ${attachments.id} as id, ${attachments.storageRef} as storage_ref
       from ${attachments}
+      join ${messages} on ${messages.id} = ${attachments.messageId}
+      left join ${requests} on ${requests.id} = ${messages.requestId}
       where ${attachments.storageRef} is not null and ${attachments.createdAt} < ${limit}
-      for update
+        and case when ${requests.id} is null then ${messages.handledAt} is not null
+          else ${requests.status} in ('RESOLVED', 'CLOSED') and not ${requests.needsReview}
+            and not exists (
+              select from ${events}
+              where ${events.requestId} = ${requests.id} and ${events.type} = 'STATUS_CHANGED'
+                and ${events.createdAt} >= ${limit}
+            )
+          end
+      for update of ${sql.identifier("attachments")}
     )
     update ${attachments} set storage_ref = null from old
     where ${attachments.id} = old.id

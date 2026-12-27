@@ -1,9 +1,9 @@
 // Deletes the data the system no longer needs: sessions of the web interface that ended more than
 // a month ago, the original payload of messages handled more than a set number of days ago, 365 by
-// default, and the files attached through the widget more than ATTACHMENT_RETENTION_DAYS ago, 40
-// by default. The texts
-// of the messages, and the name, type and size of each file, stay. Files left in the folder that
-// no message refers to are deleted too. Meant to run once a day, such as from cron.
+// default, and the files attached through the widget whose request has been over for more than
+// ATTACHMENT_RETENTION_DAYS, 7 by default. The texts of the messages, and the name, type and size of
+// each file, stay. Files left in the folder that no message refers to are deleted too. Meant to run
+// once a day, such as from cron.
 // It connects as the owner of the database (DATABASE_URL), and deletes the files from
 // ATTACHMENTS_DIR.
 // Usage: pnpm db:purge [--source-retention-days 365]

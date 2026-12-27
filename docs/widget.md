@@ -103,7 +103,7 @@ The routes are public, so each sender gets a share of the server. A person signe
 | Messages with files received at the same time | 4 of people signed in, 4 of strangers, then 50 waiting for each. A message without files does not wait for them                   | `503`                                                           |
 | Time to send a message                        | 10 seconds, and 1 more for each 64 KB                                                                                             | `408`: "L'envoi a été interrompu…"                              |
 | Reads of conversations by one address         | 1,500 every 5 minutes (25 open conversations)                                                                                     | `429`, with `Retry-After`                                       |
-| Space taken by the files                      | `WIDGET_ATTACHMENTS_QUOTA_MB`, files deleted after `ATTACHMENT_RETENTION_DAYS` (40) or by an administrator                        | `503`: "Les fichiers ne peuvent pas être reçus pour le moment…" |
+| Space taken by the files                      | `WIDGET_ATTACHMENTS_QUOTA_MB`, files deleted `ATTACHMENT_RETENTION_DAYS` (7) after their request is over, or by an administrator  | `503`: "Les fichiers ne peuvent pas être reçus pour le moment…" |
 
 These counts are kept in memory: the server runs as one process.
 

@@ -16,11 +16,11 @@ describe("loadWebEnv", () => {
     });
   });
 
-  it("reads how long the attached files are kept, 40 days unless set", () => {
-    expect(loadWebEnv(required).ATTACHMENT_RETENTION_DAYS).toBe(40);
+  it("reads how long the attached files are kept, 7 days unless set", () => {
+    expect(loadWebEnv(required).ATTACHMENT_RETENTION_DAYS).toBe(7);
     expect(
       loadWebEnv({ ...required, ATTACHMENT_RETENTION_DAYS: "" }).ATTACHMENT_RETENTION_DAYS,
-    ).toBe(40);
+    ).toBe(7);
     expect(
       loadWebEnv({ ...required, ATTACHMENT_RETENTION_DAYS: "90" }).ATTACHMENT_RETENTION_DAYS,
     ).toBe(90);

@@ -461,7 +461,9 @@ describe("files", () => {
     expect(listed).toContain("capture.png");
     expect(listed).toContain("1 fichiers joints gardés sur le serveur");
     // The page says the retention the purge uses, as set in ATTACHMENT_RETENTION_DAYS.
-    expect(listed).toContain("supprimés automatiquement 30 jours");
+    expect(listed).toMatch(
+      /supprimés automatiquement 30 jours\s+après que leur demande est résolue/,
+    );
     expect(deleted.headers.get("location")).toBe("/admin/files?done=deleted");
     expect(again.status).toBe(404);
     expect(await readdir(folder)).toEqual([]);

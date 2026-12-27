@@ -9,6 +9,7 @@ import {
   loadServerDatabaseEnv,
   parseEnv,
   timeoutSeconds,
+  timeZone,
 } from "@request-agent/core";
 import { z } from "zod";
 
@@ -39,12 +40,15 @@ const handlingLimitsEnvSchema = z.object({
   AGENT_TIMEOUT_SECONDS: timeoutSeconds(2000),
   // One call that turns texts into vectors, to compare requests by meaning.
   EMBEDDING_TIMEOUT_SECONDS: timeoutSeconds(60),
+  // The setting of the web interface: the agent and the team have the same day.
+  WEB_TIME_ZONE: timeZone,
 });
 
 export interface HandlingLimits {
   classificationTimeoutMs: number;
   agentTimeoutMs: number;
   embeddingTimeoutMs: number;
+  timeZone: string;
 }
 
 const optionalToken = (prefix: string) =>
@@ -173,6 +177,7 @@ export function loadHandlingLimits(source: NodeJS.ProcessEnv = process.env): Han
   return {
     classificationTimeoutMs: env.CLASSIFICATION_TIMEOUT_SECONDS * 1000,
     agentTimeoutMs: env.AGENT_TIMEOUT_SECONDS * 1000,
+    timeZone: env.WEB_TIME_ZONE,
     embeddingTimeoutMs: env.EMBEDDING_TIMEOUT_SECONDS * 1000,
   };
 }

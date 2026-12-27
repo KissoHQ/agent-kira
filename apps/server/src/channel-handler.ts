@@ -57,6 +57,7 @@ export function createChannelHandler(
       embedder,
       reviewThreshold: classifierEnv.CLASSIFICATION_REVIEW_THRESHOLD,
       agentTimeoutMs: limits.agentTimeoutMs,
+      timeZone: limits.timeZone,
       onAgentRun: (run) => {
         if (run.cutBy !== undefined) {
           events.onLimitCut(run);

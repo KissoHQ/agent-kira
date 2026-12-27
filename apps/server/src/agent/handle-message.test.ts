@@ -26,7 +26,7 @@ import type { ScriptedStep } from "@request-agent/agent/testing";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { useAgent } from "../../test/agent.ts";
-import { type AgentRun, handleMessage } from "./handle-message.ts";
+import { type AgentRun, dayIn, handleMessage } from "./handle-message.ts";
 
 const getDatabase = useTestDatabase();
 const getAppDatabase = useServerTestDatabase();
@@ -112,6 +112,15 @@ async function askedQuestion(question: string, sender: string): Promise<string |
   const { result } = await run([{ toolCalls: [step] }, { text: "ok" }], sender);
   return result.reply;
 }
+
+describe("dayIn", () => {
+  it("gives the day where the team is, a while after midnight too", () => {
+    const afterMidnightInParis = new Date("2026-12-27T23:30:00Z");
+
+    expect(dayIn("Europe/Paris", afterMidnightInParis)).toBe("2026-12-28");
+    expect(dayIn("America/Martinique", afterMidnightInParis)).toBe("2026-12-27");
+  });
+});
 
 describe("handleMessage", () => {
   it("stops the agent when the model takes longer than the limit, and files the message for a person", async () => {

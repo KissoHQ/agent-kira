@@ -53,6 +53,21 @@ const testDatabaseEnvSchema = z.object({ TEST_DATABASE_URL: postgresUrl });
 // docs/agent.md.
 const defaultReviewThresholds: Record<ModelProvider, number> = { ollama: 0.8, openai: 0.99 };
 
+// Time zone of the dates shown to the team and told to the agent, as an IANA name.
+export const defaultTimeZone = "Europe/Paris";
+function isTimeZone(zone: string): boolean {
+  try {
+    new Intl.DateTimeFormat("fr-FR", { timeZone: zone }).format();
+    return true;
+  } catch {
+    return false;
+  }
+}
+export const timeZone = z
+  .string()
+  .default(defaultTimeZone)
+  .refine(isTimeZone, { message: "Must be an IANA time zone, such as Europe/Paris" });
+
 // The documented API of Ollama is under /api: a base URL without it answers 404 to every call.
 // Written with a "/" at the end, it is the same address: the calls add theirs.
 export const ollamaBaseUrl = z

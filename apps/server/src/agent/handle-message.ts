@@ -6,6 +6,7 @@ import {
   type AgentTurnResult,
   assessDuplicate,
   type ClassifiedTurn,
+  defaultTimeZone,
   type Classifier,
   classifyTurn,
   type Database,
@@ -50,6 +51,8 @@ export interface HandlingSettings {
   // at the step limit: what the tools did stays, and code writes the answer and files the message
   // for a person.
   agentTimeoutMs: number;
+  // Where the day is told. Europe/Paris by default.
+  timeZone?: string;
   // Told how each run of the agent ended, to report the runs a limit cut.
   onAgentRun?: (run: AgentRun) => void;
   // Told when a new request could not be compared with the others, by meaning or at all: it is filed
@@ -86,15 +89,19 @@ function asksAQuestion(text: string): boolean {
   return /\?(\s|$)/.test(text);
 }
 
+// The day as YYYY-MM-DD, the usual form in Sweden.
+export const dayIn = (timeZone: string, now = new Date()) =>
+  new Intl.DateTimeFormat("sv-SE", { dateStyle: "short", timeZone }).format(now);
+
 // Information computed by code before the model runs, given to it so it does not spend a step on
 // each. The codes of the database are given in plain words, like the results of the tools.
-async function describeTurn(db: Database, turn: ClassifiedTurn) {
+async function describeTurn(db: Database, turn: ClassifiedTurn, timeZone: string) {
   const linked = await findRequest(db, turn, {});
   const reference = followedReference(turn);
   const followed = reference === undefined ? undefined : await findRequest(db, turn, { reference });
   const { classification } = turn;
   return {
-    today: new Date().toISOString().slice(0, 10),
+    today: dayIn(timeZone),
     sender: await describeContact(db, turn),
     project: await describeProject(db, turn),
     classification: {
@@ -303,7 +310,7 @@ export async function handleMessage(
   if (isNotARequest(turn) && !asksAQuestion(turn.messageText)) {
     return { reply: null, filedBySystem: false };
   }
-  const information = await describeTurn(db, turn);
+  const information = await describeTurn(db, turn, settings.timeZone ?? defaultTimeZone);
   const names = namesIn(information);
   const request: AgentTurnRequest = {
     turn,

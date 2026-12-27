@@ -109,6 +109,7 @@ describe("loadHandlingLimits", () => {
       classificationTimeoutMs: 300_000,
       agentTimeoutMs: 2_000_000,
       embeddingTimeoutMs: 60_000,
+      timeZone: "Europe/Paris",
     };
     expect(loadHandlingLimits({})).toEqual(defaults);
     expect(
@@ -126,11 +127,13 @@ describe("loadHandlingLimits", () => {
         CLASSIFICATION_TIMEOUT_SECONDS: "30",
         AGENT_TIMEOUT_SECONDS: "240",
         EMBEDDING_TIMEOUT_SECONDS: "20",
+        WEB_TIME_ZONE: "America/Martinique",
       }),
     ).toEqual({
       classificationTimeoutMs: 30_000,
       agentTimeoutMs: 240_000,
       embeddingTimeoutMs: 20_000,
+      timeZone: "America/Martinique",
     });
   });
 

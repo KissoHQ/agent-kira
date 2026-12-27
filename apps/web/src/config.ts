@@ -1,16 +1,12 @@
 import { isAbsolute } from "node:path";
 
-import { attachmentRetentionDays, loadAppDatabaseEnv, parseEnv } from "@request-agent/core";
+import {
+  attachmentRetentionDays,
+  loadAppDatabaseEnv,
+  parseEnv,
+  timeZone,
+} from "@request-agent/core";
 import { z } from "zod";
-
-function isTimeZone(zone: string): boolean {
-  try {
-    new Intl.DateTimeFormat("fr-FR", { timeZone: zone }).format();
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 const webEnvSchema = z.object({
   // Only this machine by default: set 0.0.0.0 to open the interface to the network, behind HTTPS.
@@ -34,10 +30,7 @@ const webEnvSchema = z.object({
     .refine((value) => new URL(value).origin === value, { message: "Must be an origin only" })
     .optional(),
   // Time zone of the dates shown to the team, as an IANA name.
-  WEB_TIME_ZONE: z
-    .string()
-    .default("Europe/Paris")
-    .refine(isTimeZone, { message: "Must be an IANA time zone, such as Europe/Paris" }),
+  WEB_TIME_ZONE: timeZone,
 });
 
 export type WebEnv = z.infer<typeof webEnvSchema> & { APP_DATABASE_URL: string };

@@ -15,6 +15,8 @@ import {
   forwardToTeam,
 } from "./commands.ts";
 import {
+  closeGathered,
+  countGathered,
   listReviewQueue,
   markDuplicate,
   moveMessage,
@@ -617,6 +619,38 @@ describe("moveMessage", () => {
       error: "TARGET_NOT_FOUND",
     });
     expect(await requestOf(messageId)).toBe(1);
+  });
+});
+
+const flood = async (sender: string) =>
+  fileMessageBeyondLimit(
+    getAppDatabase(),
+    classified(await turnFor(sender, "Encore un message.")),
+    "VERIFIED",
+  );
+
+describe("closeGathered", () => {
+  it("closes at once what a flood left, and nothing else", async () => {
+    await flood("eve@evil.example");
+    await flood("mallory@evil.example");
+    await reviewedLater();
+    expect(await countGathered(getAppDatabase(), new Date())).toBe(2);
+
+    expect(await closeGathered(getAppDatabase(), reviewer, new Date())).toBe(2);
+
+    expect(await statuses()).toEqual(["CLOSED", "CLOSED", "NEW"]);
+    expect((await listReviewQueue(getAppDatabase())).total).toBe(1);
+    expect(await dataOf("STATUS_CHANGED")).toHaveLength(2);
+    expect(await countGathered(getAppDatabase(), new Date())).toBe(0);
+  });
+
+  it("keeps a request that got a message the person did not see", async () => {
+    await flood("eve@evil.example");
+    const seenAt = new Date();
+    await flood("eve@evil.example");
+
+    expect(await closeGathered(getAppDatabase(), reviewer, seenAt)).toBe(0);
+    expect(await statuses()).toEqual(["NEW"]);
   });
 });
 

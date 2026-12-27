@@ -172,12 +172,50 @@ export function requestListPage(
   );
 }
 
-export function reviewQueuePage(view: ViewContext, queuePage: ReviewQueuePage): Fragment {
+// What messages sent in too large a number left in the queue, and when the person saw it.
+export interface Gathered {
+  count: number;
+  seenAt: string;
+}
+
+const plural = (value: number, one: string, many: string) => `${value} ${value > 1 ? many : one}`;
+
+function gatheredCard({ count, seenAt }: Gathered): Fragment | string {
+  if (count === 0) {
+    return "";
+  }
+  return html`<section class="card">
+    <h2>Messages envoyés en trop grand nombre</h2>
+    <p>
+      ${plural(count, "demande regroupe", "demandes regroupent")} seulement des messages reçus
+      au-delà de la limite de leur auteur. L'agent ne les a pas lus. Si c'est une attaque, fermez
+      tout d'un coup ; sinon, ouvrez-les une par une.
+    </p>
+    <form method="post" action="/review/close-gathered">
+      <input type="hidden" name="seenAt" value="${seenAt}" />
+      <button type="submit">Fermer ${plural(count, "demande", "demandes")}</button>
+    </form>
+  </section>`;
+}
+
+export function reviewQueuePage(
+  view: ViewContext,
+  queuePage: ReviewQueuePage,
+  gathered: Gathered,
+  closed: number | undefined,
+): Fragment {
   const queue = queuePage.items;
   const pages = Math.max(Math.ceil(queuePage.total / reviewPageSize), 1);
   return page(
     "À revoir",
     html`<h1>À revoir</h1>
+      ${
+        closed === undefined
+          ? ""
+          : html`<p class="notice" role="status">
+              ${plural(closed, "demande fermée", "demandes fermées")}.
+            </p>`
+      }
       <p class="muted">
         ${queuePage.total} demande${queuePage.total > 1 ? "s" : ""} dont l'agent n'est pas sûr, les
         plus anciennes d'abord. Ouvrez-en une pour la valider ou la corriger.
@@ -221,7 +259,8 @@ export function reviewQueuePage(view: ViewContext, queuePage: ReviewQueuePage): 
               ${queuePage.page < pages ? html`<a href="/review?page=${queuePage.page + 1}">Suivante</a>` : ""}
             </nav>`
           : ""
-      }`,
+      }
+      ${gatheredCard(gathered)}`,
     view.staff,
     "review",
   );

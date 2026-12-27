@@ -6,6 +6,7 @@ import {
   addMessageToRequest,
   attachments,
   createRequest,
+  fileMessageBeyondLimit,
   fileUnhandledMessage,
   forwardToTeam,
   getRequestRecord,
@@ -955,6 +956,37 @@ describe("actions", () => {
     expect(await move(second, "42")).toMatch(/^400 .*Référence invalide/s);
     expect(await move(second, "", new Date(0).toISOString())).toMatch(/^409 /);
     expect((await record(reference)).messages).toHaveLength(2);
+  });
+
+  it("closes at once what a flood left in the queue", async () => {
+    const cookie = await signIn();
+    const kept = await requestToReview();
+    const messageId = await storeMessage(getDatabase(), {
+      sender: "eve@evil.example",
+      bodyText: "Encore un message.",
+    });
+    const turn = await prepareTurn(getAppDatabase(), {
+      messageId,
+      trust: "VERIFIED",
+      channelAddress: null,
+    });
+    const flood = await unclassifiedTurn(getAppDatabase(), turn);
+    await fileMessageBeyondLimit(getAppDatabase(), flood, "VERIFIED");
+    const queue = await open("/review", cookie);
+
+    const response = await post(
+      "/review/close-gathered",
+      { seenAt: /name="seenAt" value="([^"]+)"/.exec(queue)?.[1] ?? "" },
+      { cookie },
+    );
+
+    expect(queue).toContain("Fermer 1 demande");
+    expect(response.headers.get("location")).toBe("/review?closed=1");
+    const after = await open("/review?closed=1", cookie);
+    expect(after).toContain("1 demande fermée.");
+    expect(after).toContain(kept);
+    expect(after).not.toContain("close-gathered");
+    expect((await post("/review/close-gathered", {}, { cookie })).status).toBe(400);
   });
 
   it("refuses to mark as a duplicate a request that changed since the page was opened", async () => {

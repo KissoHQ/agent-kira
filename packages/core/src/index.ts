@@ -148,6 +148,8 @@ export {
   listReviewQueue,
   reviewPageSize,
   type ReviewQueuePage,
+  closeGathered,
+  countGathered,
   markDuplicate,
   markDuplicateInput,
   moveMessage,

@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, inArray, isNotNull, isNull, not } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, isNotNull, isNull, lte, not, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database, Transaction } from "../db/client.ts";
@@ -527,5 +527,64 @@ export function moveMessage(
       });
     }
     return succeed(await view(tx, into.id));
+  });
+}
+
+// Requests closed at once, so one action never holds the database for long.
+const closedAtOnce = 1000;
+
+// The requests that only gather messages beyond the limit of their senders and wait for a person,
+// without anything received since a moment.
+const gatheredBefore = (seenAt: Date) =>
+  and(
+    requests.needsReview,
+    isBeyondLimit,
+    lte(requests.createdAt, seenAt),
+    sql`not exists (
+      select from ${messages}
+      where ${messages.requestId} = ${requests.id} and ${messages.receivedAt} > ${seenAt.toISOString()}
+    )`,
+  );
+
+export function countGathered(db: Database, seenAt: Date): Promise<number> {
+  return db.$count(requests, gatheredBefore(seenAt));
+}
+
+// After a flood, a person closes all the requests it left at the end of the review queue. Those that
+// got a message since they opened the queue stay. Returns how many were closed.
+export function closeGathered(db: Database, reviewer: Reviewer, seenAt: Date): Promise<number> {
+  return db.transaction(async (tx) => {
+    const rows = await tx
+      .select({ id: requests.id, status: requests.status })
+      .from(requests)
+      .where(gatheredBefore(seenAt))
+      .orderBy(asc(requests.number))
+      .limit(closedAtOnce)
+      .for("update");
+    if (rows.length === 0) {
+      return 0;
+    }
+    const author = byPerson(reviewer);
+    await tx
+      .update(requests)
+      .set({ status: "CLOSED", needsReview: false })
+      .where(
+        inArray(
+          requests.id,
+          rows.map((row) => row.id),
+        ),
+      );
+    await tx.insert(events).values(
+      rows.flatMap(({ id, status }) => [
+        {
+          ...author,
+          requestId: id,
+          type: "STATUS_CHANGED" as const,
+          data: { from: status, to: "CLOSED" },
+        },
+        { ...author, requestId: id, type: "REVIEWED" as const, data: { changes: {} } },
+      ]),
+    );
+    return rows.length;
   });
 }

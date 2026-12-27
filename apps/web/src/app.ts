@@ -5,6 +5,8 @@ import {
   addressKey,
   authenticateStaff,
   cachedCheck,
+  closeGathered,
+  countGathered,
   defaultAttachmentRetentionDays,
   changeRequestStatus,
   changeStatusInput,
@@ -150,6 +152,7 @@ const duplicateErrors = {
 // Files are written by the widget under random UUIDs, so a stored name is never a path.
 const storageRef = z.uuid();
 // A page that is not one is the first.
+const closedCount = z.coerce.number().int().min(0).optional().catch(undefined);
 const pageQuery = z.coerce.number().int().min(1).max(100_000).catch(1);
 
 // A file name for the download, readable by every browser (RFC 6266 and RFC 8187).
@@ -394,7 +397,25 @@ export function createWebApp(options: WebAppOptions) {
 
   app.get("/review", async (c) => {
     const page = pageQuery.parse(c.req.query("page"));
-    return render(c, reviewQueuePage(view(c), await listReviewQueue(db, page)));
+    // Before the queue is read: what arrives after it is not something the person saw.
+    const seenAt = new Date();
+    const [queue, count] = await Promise.all([
+      listReviewQueue(db, page),
+      countGathered(db, seenAt),
+    ]);
+    const gathered = { count, seenAt: seenAt.toISOString() };
+    const closed = closedCount.parse(c.req.query("closed"));
+    return render(c, reviewQueuePage(view(c), queue, gathered, closed));
+  });
+
+  app.post("/review/close-gathered", async (c) => {
+    const seenAt = z.iso.datetime().safeParse(formValue(await c.req.parseBody(), "seenAt"));
+    if (!seenAt.success) {
+      return c.text("Invalid date", 400);
+    }
+    const reviewer = { contactId: c.get("staff").contactId };
+    const closed = await closeGathered(db, reviewer, new Date(seenAt.data));
+    return c.redirect(`/review?closed=${closed}`, 303);
   });
 
   const showRequest = async (

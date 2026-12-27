@@ -192,7 +192,10 @@ export {
 export {
   closeSession,
   closeSessionsOf,
+  deviceLifetimeMs,
+  deviceOf,
   findSession,
+  isKnownDevice,
   openSession,
   sessionDurationMs,
   sessionIdleMs,

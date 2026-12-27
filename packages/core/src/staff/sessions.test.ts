@@ -5,7 +5,10 @@ import { staffAccounts, staffSessions } from "../db/schema.ts";
 import { saveStaffAccount } from "./accounts.ts";
 import {
   closeSession,
+  deviceLifetimeMs,
+  deviceOf,
   findSession,
+  isKnownDevice,
   openSession,
   sessionDurationMs,
   sessionIdleMs,
@@ -36,6 +39,46 @@ describe("openSession", () => {
     expect(first.token).not.toBe(second.token);
     expect(stored.map((row) => row.hash)).not.toContain(first.token);
     expect(stored).toHaveLength(2);
+  });
+});
+
+describe("isKnownDevice", () => {
+  const email = "dana.support@team.example";
+
+  it("knows the browser of a past sign-in, even once the session ended", async () => {
+    const { token } = await openSession(getAppDatabase(), contactId);
+    await closeSession(getAppDatabase(), token);
+
+    expect(
+      await isKnownDevice(getAppDatabase(), " Dana.Support@team.example ", deviceOf(token)),
+    ).toBe(true);
+  });
+
+  it("does not know it for another account, nor a value that is not one of a browser", async () => {
+    const { token } = await openSession(getAppDatabase(), contactId);
+    await saveStaffAccount(getAppDatabase(), {
+      email: "eli@team.example",
+      name: "Eli",
+      password: "another staff password",
+    });
+
+    expect(await isKnownDevice(getAppDatabase(), "eli@team.example", deviceOf(token))).toBe(false);
+    expect(await isKnownDevice(getAppDatabase(), email, deviceOf("invented"))).toBe(false);
+    expect(await isKnownDevice(getAppDatabase(), email, token)).toBe(false);
+  });
+
+  it("forgets it a month after its last sign-in", async () => {
+    const { token } = await openSession(getAppDatabase(), contactId);
+    const minute = 60 * 1000;
+    const known = (now: Date) => isKnownDevice(getAppDatabase(), email, deviceOf(token), now);
+    expect(await known(new Date(Date.now() + deviceLifetimeMs - minute))).toBe(true);
+    expect(await known(new Date(Date.now() + deviceLifetimeMs + minute))).toBe(false);
+  });
+
+  it("does not open a session", async () => {
+    const { token } = await openSession(getAppDatabase(), contactId);
+
+    expect(await findSession(getAppDatabase(), deviceOf(token))).toBeUndefined();
   });
 });
 

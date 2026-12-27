@@ -140,6 +140,7 @@ export {
 } from "./messages/conversation.ts";
 export {
   countAttempt,
+  forgetAttempt,
   emailSourceOf,
   handledAtOf,
   listPendingReplies,

@@ -18,6 +18,8 @@ import type { Identity } from "./inbox.ts";
 
 export interface ChannelHandler {
   db: Database;
+  // Starts no other work of the agent: what waits for its turn is refused.
+  stop: () => void;
   // Closes the connections to the database.
   close: () => Promise<void>;
   handle: (input: TurnInput, identity: Identity) => Promise<HandledMessage>;
@@ -48,7 +50,8 @@ export function createChannelHandler(
   const classify = createClassifier(model);
   const judgeDuplicate = createDuplicateJudge(model);
   const embedder = createEmbedder(loadEmbeddingModel(), { timeoutMs: limits.embeddingTimeoutMs });
-  const inTurn = createAgentTurns();
+  const stopping = new AbortController();
+  const inTurn = createAgentTurns(stopping.signal);
   const isLocal = classifierEnv.chatModel.provider === "ollama";
   const runAgent = (input: TurnInput) =>
     handleMessage(agent, db, input, {
@@ -68,6 +71,9 @@ export function createChannelHandler(
     });
   return {
     db,
+    stop: () => {
+      stopping.abort(new Error("The server stops"));
+    },
     close,
     handle: (input, { isKnown }) =>
       isLocal ? inTurn(isKnown, () => runAgent(input)) : runAgent(input),

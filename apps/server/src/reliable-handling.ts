@@ -5,6 +5,7 @@ import {
   fileFailedMessage,
   fileMessageBeyondLimit,
   fileUnhandledMessage,
+  forgetAttempt,
   handledAtOf,
   markHandled,
   markReplySent,
@@ -46,6 +47,9 @@ export interface HandlingOptions {
   // place, or nothing. The answer by default.
   answerAs?: () => "ANSWER" | "NOTICE" | "NOTHING";
   retryDelaysMs?: number[] | undefined;
+  // Aborted when the server stops as asked. The attempt it cuts does not count: with a slow model, a
+  // few updates would otherwise use up the attempts of a message that has no problem.
+  stopping?: AbortSignal | undefined;
 }
 
 // Handles a stored message, and makes sure it ends up somewhere: handled by the agent, retried
@@ -62,6 +66,7 @@ export function createHandling(
     withoutAgent,
     answerAs = () => "ANSWER",
     retryDelaysMs = defaultRetryDelaysMs,
+    stopping,
   }: HandlingOptions,
 ): () => Promise<HandlingOutcome> {
   const isLasting = createFailureCheck(db);
@@ -83,6 +88,27 @@ export function createHandling(
     }
   }
 
+  const forget = () => {
+    forgetAttempt(db, input.messageId).catch(() => {
+      // The database is down as the server stops: the attempt counts, and the next start goes on.
+    });
+  };
+
+  // Runs the agent for an attempt already counted.
+  async function handleOnce(): Promise<HandledMessage> {
+    // Stopped while the attempt was being counted.
+    if (stopping?.aborted === true) {
+      forget();
+      throw new Error("The server stops");
+    }
+    stopping?.addEventListener("abort", forget, { once: true });
+    try {
+      return await handle(input);
+    } finally {
+      stopping?.removeEventListener("abort", forget);
+    }
+  }
+
   async function attempt(): Promise<HandlingOutcome> {
     if (withoutAgent !== undefined) {
       if (withoutAgent === "UNREADABLE") {
@@ -98,10 +124,10 @@ export function createHandling(
     const attempts = await countAttempt(db, input.messageId);
     if (attempts <= maxHandlingAttempts) {
       try {
-        const { reply } = await handle(input);
+        const { reply } = await handleOnce();
         return { kind: "handled", reply };
       } catch (error) {
-        if (attempts < maxHandlingAttempts) {
+        if (attempts < maxHandlingAttempts || stopping?.aborted === true) {
           const delayMs = retryDelaysMs[attempts - 1] ?? retryDelaysMs.at(-1) ?? 0;
           return { kind: "retry", delayMs, error };
         }

@@ -5,6 +5,7 @@ import {
   formatReference,
   handledAtOf,
   listPendingReplies,
+  listUnhandledMessages,
   markHandled,
   maxHandlingAttempts,
   messages,
@@ -110,6 +111,29 @@ describe("createHandling", () => {
       "reply",
       expect.stringContaining(formatReference(request?.number ?? 0)),
     );
+  });
+
+  it("files nothing for a person when the last attempt fails because the server stops", async () => {
+    const messageId = await received();
+    const stopping = new AbortController();
+    const attempt = createHandling(getAppDatabase(), input(messageId), {
+      handle: () => {
+        stopping.abort();
+        return isModelDown();
+      },
+      stopping: stopping.signal,
+    });
+    for (let earlier = 1; earlier < maxHandlingAttempts; earlier += 1) {
+      // oxlint-disable-next-line no-await-in-loop
+      await countAttempt(getAppDatabase(), messageId);
+    }
+
+    expect(await attempt()).toMatchObject({ kind: "retry" });
+    // One more, as if the server had started again: it is still the last one, and not one too many.
+    await expect
+      .poll(() => listUnhandledMessages(getAppDatabase(), "SLACK"))
+      .toMatchObject([{ handlingAttempts: maxHandlingAttempts - 1 }]);
+    expect(await getDatabase().select().from(requests)).toEqual([]);
   });
 
   it("gives the sender the reference of the request filed before the agent failed", async () => {

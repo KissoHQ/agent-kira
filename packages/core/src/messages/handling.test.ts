@@ -6,6 +6,7 @@ import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
 import { type ChannelMessage, storeInboundMessage, storeOutboundMessage } from "./inbox.ts";
 import {
   countAttempt,
+  forgetAttempt,
   emailSourceOf,
   handledAtOf,
   listPendingReplies,
@@ -86,6 +87,8 @@ describe("message handling", () => {
     const stored = await storeInboundMessage(getAppDatabase(), message("<1@acme.example>"));
 
     expect(await countAttempt(getAppDatabase(), stored.messageId)).toBe(1);
+    expect(await countAttempt(getAppDatabase(), stored.messageId)).toBe(2);
+    await forgetAttempt(getAppDatabase(), stored.messageId);
     expect(await countAttempt(getAppDatabase(), stored.messageId)).toBe(2);
     const [unhandled] = await listUnhandledMessages(getAppDatabase(), "EMAIL");
     expect(unhandled?.handlingAttempts).toBe(2);

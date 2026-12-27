@@ -74,6 +74,10 @@ const handler = () => {
   });
   return channelHandler;
 };
+shutdown.onStop(() => {
+  channelHandler?.stop();
+  return Promise.resolve();
+});
 
 // Each check runs at most once per period, however often /ready is asked.
 const readiness = createReadiness({

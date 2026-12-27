@@ -2,6 +2,29 @@ import { expect, it } from "vitest";
 
 import { createAgentTurns } from "./agent-turns.ts";
 
+it("starts no turn once the server stops", async () => {
+  const stopping = new AbortController();
+  const inTurn = createAgentTurns(stopping.signal);
+  const first = Promise.withResolvers<string>();
+  const started: string[] = [];
+
+  const running = inTurn(true, () => {
+    started.push("first");
+    return first.promise;
+  });
+  const waiting = inTurn(true, () => {
+    started.push("next");
+    return Promise.resolve("next");
+  });
+  await expect.poll(() => started).toEqual(["first"]);
+  stopping.abort(new Error("The server stops"));
+  first.resolve("over");
+
+  expect(await running).toBe("over");
+  await expect(waiting).rejects.toThrow("The server stops");
+  expect(started).toEqual(["first"]);
+});
+
 it("runs one message of known people and one of strangers at a time, a failed one included", async () => {
   const inTurn = createAgentTurns();
   const started: string[] = [];

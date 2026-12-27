@@ -1,4 +1,4 @@
-import { and, asc, eq, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, gt, isNotNull, isNull, sql } from "drizzle-orm";
 
 import type { Database } from "../db/client.ts";
 import { conversations, messages, requests } from "../db/schema.ts";
@@ -151,6 +151,17 @@ export async function countAttempt(db: Database, messageId: string): Promise<num
     throw new Error(`Message ${messageId} does not exist`);
   }
   return row.attempts;
+}
+
+// Takes back an attempt that the server cut to stop as asked, such as for an update: the message has
+// nothing to do with it.
+export async function forgetAttempt(db: Database, messageId: string): Promise<void> {
+  await db
+    .update(messages)
+    .set({ handlingAttempts: sql`${messages.handlingAttempts} - 1` })
+    .where(
+      and(eq(messages.id, messageId), isNull(messages.handledAt), gt(messages.handlingAttempts, 0)),
+    );
 }
 
 // Inbound messages stored but not handled yet, oldest first: after a restart, the adapter of each

@@ -17,6 +17,7 @@ import { failingWhen } from "../test/failing-database.ts";
 import { agentRates } from "./agent-quota.ts";
 import type { HandledMessage } from "./agent/handle-message.ts";
 import { createInbox, type Identity, type InboxOptions } from "./inbox.ts";
+import type { Stop } from "./shutdown.ts";
 
 const getDatabase = useTestDatabase();
 const getAppDatabase = useServerTestDatabase();
@@ -85,6 +86,12 @@ function startInbox(options: Partial<InboxOptions<string>> = {}) {
 const reasonsOf = async () => {
   const rows = await getDatabase().select({ data: events.data }).from(events);
   return rows.map(({ data }) => JSON.stringify(data));
+};
+
+// The attempts already made at each message not handled yet.
+const attemptsLeft = async () => {
+  const unhandled = await listUnhandledMessages(getAppDatabase(), "SLACK");
+  return unhandled.map(({ handlingAttempts }) => handlingAttempts);
 };
 
 const never = () => new Promise<HandledMessage>(() => {});
@@ -210,6 +217,34 @@ describe("createInbox", () => {
     expect(restarted.handled).toEqual([]);
     expect(await getDatabase().select().from(requests)).toHaveLength(1);
     expect(restarted.sent[0]).toContain("REQ-");
+  });
+
+  it("ends the message in progress when it stops, starts no other, and counts no attempt", async () => {
+    const answer = Promise.withResolvers<HandledMessage>();
+    const stops: Stop[] = [];
+    const inbox = startInbox({
+      handle: () => answer.promise,
+      onStop: (stop) => stops.push(stop),
+    });
+    await inbox.receive("paul 1");
+    await inbox.receive("paul 2");
+    await expect.poll(() => inbox.handled).toEqual(["paul 1"]);
+
+    let isStopped = false;
+    const stopped = Promise.all(stops.map((stop) => stop())).then(() => (isStopped = true));
+    // What is cut here, by the time limit of the stop, starts again from the first attempt.
+    await expect.poll(attemptsLeft).toEqual([0, 0]);
+    expect(isStopped).toBe(false);
+    answer.resolve({ reply: "ok", filedBySystem: false });
+    await stopped;
+
+    expect(inbox.handled).toEqual(["paul 1"]);
+    expect(await attemptsLeft()).toEqual([0]);
+
+    const restarted = startInbox();
+    await restarted.idle();
+    expect(restarted.handled).toEqual(["paul 2"]);
+    expect(restarted.sent.toSorted()).toEqual(["paul 1: ok", "paul 2: ok"]);
   });
 
   it("handles once a message given several times", async () => {

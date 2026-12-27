@@ -115,7 +115,11 @@ export function createInbox<Message>(options: InboxOptions<Message>) {
     },
     errorDelayMs: unrecordedDelayMs,
   });
-  options.onStop?.(() => queue.stop());
+  const stopping = new AbortController();
+  options.onStop?.(() => {
+    stopping.abort();
+    return queue.stop();
+  });
   const deliveryTask = createReplyDelivery(
     db,
     logger,
@@ -243,6 +247,7 @@ export function createInbox<Message>(options: InboxOptions<Message>) {
           withoutAgent: whyWithoutAgent(message),
           answerAs: () => options.answerAs?.(message, messageId, identity) ?? "ANSWER",
           retryDelaysMs,
+          stopping: stopping.signal,
         },
       );
       const outcome = await handling();

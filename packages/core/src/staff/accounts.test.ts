@@ -158,6 +158,19 @@ describe("administration of the accounts", () => {
     ]);
   });
 
+  it("keeps one administrator when two of them are removed at the same time", async () => {
+    const eve = await admin("eve.admin@team.example");
+    await setStaffRole(getAppDatabase(), contactId, "ADMIN");
+
+    const results = await Promise.all([
+      setStaffRole(getAppDatabase(), eve, "MEMBER"),
+      setStaffDisabled(getAppDatabase(), contactId, true),
+    ]);
+
+    expect(results.filter(({ ok }) => ok)).toHaveLength(1);
+    expect(results).toContainEqual({ ok: false, error: "LAST_ADMIN" });
+  });
+
   it("never removes the last administrator, by role or by disabling", async () => {
     const eve = await admin("eve.admin@team.example");
 

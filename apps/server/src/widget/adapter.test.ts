@@ -28,6 +28,7 @@ import { streamedRequest, streamOf } from "../../test/streamed-request.ts";
 import { failingWhen } from "../../test/failing-database.ts";
 import type { HandledMessage } from "../agent/handle-message.ts";
 import {
+  conversationHeader,
   conversationLifetimeMs,
   createWidgetApp,
   identityHeader,
@@ -94,6 +95,14 @@ function newMessage(fields: Record<string, string>, files: File[] = []) {
   }
   return { method: "POST", body: form, headers: { origin: portal } };
 }
+
+// The same request, about a conversation: its token is in a header.
+const about = (token: string, init: { headers?: Record<string, string> } = {}) => ({
+  ...init,
+  headers: { ...init.headers, [conversationHeader]: token },
+});
+const readPath = "/widget/conversation";
+const replyPath = "/widget/conversation/messages";
 
 // Where a request comes from, as the Node.js server gives it to the app.
 const fromAddress = (address: string) => ({ incoming: { socket: { remoteAddress: address } } });
@@ -193,17 +202,19 @@ describe("the widget channel", () => {
     const widget = await widgetFor();
     // The browser draws a secret for each message, and keeps it when it sends the message again.
     const ids = { Panne: "a1".repeat(32), Encore: "b2".repeat(32) };
-    const send = (path: string, text: keyof typeof ids) =>
+    const send = (path: string, text: keyof typeof ids, conversation = "") =>
       widget.app.request(
         path,
-        newMessage({ kind: "BUG", id: ids[text], text, ...signed() }, [capture()]),
+        about(
+          conversation,
+          newMessage({ kind: "BUG", id: ids[text], text, ...signed() }, [capture()]),
+        ),
       );
 
     const token = await conversationOf(await send("/widget/messages", "Panne"));
     const again = await conversationOf(await send("/widget/messages", "Panne"));
-    const replies = `/widget/conversations/${token}/messages`;
-    const reply = await send(replies, "Encore");
-    const replyAgain = await send(replies, "Encore");
+    const reply = await send(replyPath, "Encore", token);
+    const replyAgain = await send(replyPath, "Encore", token);
     await widget.idle();
 
     expect(again).toBe(token);
@@ -244,9 +255,7 @@ describe("the widget channel", () => {
     );
     await widget.idle();
 
-    const thread: unknown = await (
-      await widget.app.request(`/widget/conversations/${token}`)
-    ).json();
+    const thread: unknown = await (await widget.app.request(readPath, about(token))).json();
 
     expect(thread).toEqual({
       messages: [
@@ -261,7 +270,7 @@ describe("the widget channel", () => {
       requests: [],
       waiting: false,
     });
-    expect((await widget.app.request("/widget/conversations/unknown")).status).toBe(404);
+    expect((await widget.app.request(readPath, about("unknown"))).status).toBe(404);
   });
 
   it("counts a line break as one character, as the widget does", async () => {
@@ -317,9 +326,7 @@ describe("the widget channel", () => {
     );
     await widget.idle();
 
-    const thread: unknown = await (
-      await widget.app.request(`/widget/conversations/${token}`)
-    ).json();
+    const thread: unknown = await (await widget.app.request(readPath, about(token))).json();
 
     expect(thread).toMatchObject({
       requests: [
@@ -374,8 +381,11 @@ describe("the widget channel", () => {
     await widget.idle();
 
     const response = await widget.app.request(
-      `/widget/conversations/${token}/messages`,
-      newMessage({ text: "Toujours en panne", ...signed(), email: "someone@else.example" }),
+      replyPath,
+      about(
+        token,
+        newMessage({ text: "Toujours en panne", ...signed(), email: "someone@else.example" }),
+      ),
     );
     await widget.idle();
 
@@ -406,13 +416,16 @@ describe("the widget channel", () => {
     await widget.idle();
 
     time = new Date(time.getTime() + conversationLifetimeMs - 60_000);
-    expect((await widget.app.request(`/widget/conversations/${token}`)).status).toBe(200);
+    const open = await widget.app.request(readPath, about(token));
+    expect(open.status).toBe(200);
+    // Neither the browser of a shared computer nor a proxy keeps a private conversation.
+    expect(open.headers.get("cache-control")).toBe("no-store");
     time = new Date(time.getTime() + 60_000);
 
-    expect((await widget.app.request(`/widget/conversations/${token}`)).status).toBe(404);
+    expect((await widget.app.request(readPath, about(token))).status).toBe(404);
     const reply = await widget.app.request(
-      `/widget/conversations/${token}/messages`,
-      newMessage({ text: "Toujours en panne", ...signed() }),
+      replyPath,
+      about(token, newMessage({ text: "Toujours en panne", ...signed() })),
     );
     expect(reply.status).toBe(404);
   });
@@ -428,10 +441,7 @@ describe("the widget channel", () => {
     await widget.idle();
 
     // Someone else on the same computer, who found the conversation in the browser.
-    await widget.app.request(
-      `/widget/conversations/${token}/messages`,
-      newMessage({ text: "Annulez tout" }),
-    );
+    await widget.app.request(replyPath, about(token, newMessage({ text: "Annulez tout" })));
     await widget.idle();
 
     expect(widget.inputs.map((input) => input.trust)).toEqual(["VERIFIED", "UNVERIFIED"]);
@@ -452,8 +462,8 @@ describe("the widget channel", () => {
       ]),
     );
     const unknown = await widget.app.request(
-      "/widget/conversations/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/messages",
-      newMessage({ text: "Bonjour" }),
+      replyPath,
+      about("A".repeat(43), newMessage({ text: "Bonjour" })),
     );
 
     expect([empty.status, zip.status, unknown.status]).toEqual([400, 400, 404]);
@@ -577,7 +587,7 @@ describe("the widget channel", () => {
   it("limits how often one network address reads", async () => {
     const widget = await widgetFor();
     const read = async (address: string) =>
-      (await widget.app.request("/widget/conversations/unknown", {}, fromAddress(address))).status;
+      (await widget.app.request(readPath, about("unknown"), fromAddress(address))).status;
     for (let index = 0; index < readRate.max; index += 1) {
       // oxlint-disable-next-line no-await-in-loop
       await read("203.0.113.7");
@@ -906,8 +916,8 @@ describe("the widget channel", () => {
     );
     await widget.idle();
     const conversation = await widget.app.request(
-      `/widget/conversations/${await conversationOf(sent)}`,
-      { headers: { origin: portal } },
+      readPath,
+      about(await conversationOf(sent), { headers: { origin: portal } }),
       fromAddress("203.0.113.7"),
     );
 

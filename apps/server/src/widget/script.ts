@@ -85,8 +85,11 @@ export const widgetScript = String.raw`(() => {
 
   function saveConversation(token, title) {
     try {
-      const others = savedConversations().filter((item) => item.token !== token);
-      localStorage.setItem(storageKey, JSON.stringify([{ token, title }, ...others].slice(0, 20)));
+      const saved = savedConversations();
+      const others = saved.filter((item) => item.token !== token);
+      // A reply does not change the name of the conversation, which is its first message.
+      const known = saved.find((item) => item.token === token) ?? { token, title };
+      localStorage.setItem(storageKey, JSON.stringify([known, ...others].slice(0, 20)));
     } catch {
       // Without storage, the conversation stays reachable until the page is closed.
     }
@@ -458,10 +461,13 @@ export const widgetScript = String.raw`(() => {
     return zone;
   }
 
-  async function send(url, form) {
+  // Never in the address, which the logs of the proxies keep.
+  const conversationHeaders = (token) => (token === undefined ? {} : { "X-Widget-Conversation": token });
+
+  async function send(url, form, token) {
     const response = await fetch(url, {
       method: "POST",
-      headers: identityHeaders(),
+      headers: { ...identityHeaders(), ...conversationHeaders(token) },
       body: form,
       signal: AbortSignal.timeout(sendTimeoutMs),
     }).catch(() => {
@@ -481,7 +487,8 @@ export const widgetScript = String.raw`(() => {
       .join("");
 
   // A form that sends a text and files, then shows the conversation it belongs to.
-  function messageForm(fields, text, submitText, url, extra, compact = false) {
+  function messageForm(fields, text, submitText, url, extra, token) {
+    const isReply = token !== undefined;
     const files = [];
     // What was sent last: the same content sent again, such as after the connection was lost, is the
     // same message for the server. The proof of who the person is may be renewed in between.
@@ -495,9 +502,9 @@ export const widgetScript = String.raw`(() => {
     );
     const form = element(
       "form",
-      { class: compact ? "reply" : "" },
+      { class: isReply ? "reply" : "" },
       ...fields,
-      compact ? text : element("label", { class: "field" }, element("span", { text: "Message" }), text),
+      isReply ? text : element("label", { class: "field" }, element("span", { text: "Message" }), text),
     );
     form.append(filePicker(files), error, submit);
     form.addEventListener("submit", async (event) => {
@@ -527,7 +534,7 @@ export const widgetScript = String.raw`(() => {
         for (const file of files) {
           payload.append("files", file);
         }
-        const { conversation } = await send(url, payload);
+        const { conversation } = await send(url, payload, token);
         // By characters: an emoji, which takes two places in a text, is not cut in two.
         saveConversation(conversation, [...text.value].slice(0, 80).join(""));
         // Someone who went to another page meanwhile stays there.
@@ -732,15 +739,16 @@ export const widgetScript = String.raw`(() => {
     if (thread.waiting) {
       return { items, reply: [] };
     }
-    const url = base + "/widget/conversations/" + token + "/messages";
+    const url = base + "/widget/conversation/messages";
     // A reply is signed again, so the server knows it comes from the same person.
-    const reply = messageForm([], messageField("Votre réponse…"), "Répondre", url, signedFields, true);
+    const reply = messageForm([], messageField("Votre réponse…"), "Répondre", url, signedFields, token);
     return { items, reply: [reply] };
   }
 
   // The conversation as the server has it now, or undefined when it does not exist.
   async function readThread(token) {
-    const response = await fetch(base + "/widget/conversations/" + token, {
+    const response = await fetch(base + "/widget/conversation", {
+      headers: conversationHeaders(token),
       signal: AbortSignal.timeout(readTimeoutMs),
     });
     if (response.status === 404) {

@@ -104,7 +104,9 @@ const identityFields = z.object({
   signature: z.string(),
 });
 
-// A conversation is reached only with its token, which only the browser that opened it holds.
+// A conversation is reached only with its token, which only the browser that opened it holds. It comes in
+// a header: an address is written in the logs of the proxies.
+export const conversationHeader = "X-Widget-Conversation";
 const conversationToken = z.string().regex(/^[\w-]{43}$/);
 // A conversation without a message for this long is closed to its token, so a token left in a
 // browser or copied somewhere stops working. The requests themselves stay, for the team.
@@ -150,14 +152,26 @@ interface Place {
 
 // Bytes taken by the files already in the folder, or 0 before the first file.
 async function folderSize(folder: string): Promise<number> {
-  const names = await readdir(folder).catch((error: unknown) => {
+  const names = await unlessGone(readdir(folder), []);
+  const sizes = await Promise.all(
+    names.map(async (name) => (await unlessGone(stat(join(folder, name)), { size: 0 })).size),
+  );
+  return sizes.reduce((total, size) => total + size, 0);
+}
+
+// The folder does not exist before the first file, and the purge may delete one meanwhile.
+async function unlessGone<Found, Gone>(
+  reading: Promise<Found>,
+  ifGone: Gone,
+): Promise<Found | Gone> {
+  try {
+    return await reading;
+  } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "ENOENT") {
-      return [];
+      return ifGone;
     }
     throw error;
-  });
-  const sizes = await Promise.all(names.map(async (name) => (await stat(join(folder, name))).size));
-  return sizes.reduce((total, size) => total + size, 0);
+  }
 }
 
 function fail(c: Context<Env>, status: 400 | 404 | 408 | 413 | 429 | 500 | 503, error: string) {
@@ -503,6 +517,13 @@ export async function createWidgetApp(options: WidgetOptions) {
     cors({ origin: options.allowedOrigins, allowMethods: ["GET", "POST"], maxAge: 600 }),
   );
 
+  // The conversations are private: no browser or proxy keeps them. The script is asked again each time,
+  // so it always speaks with this version of the server.
+  app.use("/widget/*", async (c, next) => {
+    await next();
+    c.header("Cache-Control", "no-store");
+  });
+
   app.get("/widget/widget.js", (c) =>
     c.body(widgetScript, 200, { "Content-Type": "text/javascript; charset=utf-8" }),
   );
@@ -537,12 +558,10 @@ export async function createWidgetApp(options: WidgetOptions) {
     );
   }
 
-  app.post("/widget/conversations/:token/messages", (c) =>
-    admit(c, (ticket) => receiveReply(c, ticket)),
-  );
+  app.post("/widget/conversation/messages", (c) => admit(c, (ticket) => receiveReply(c, ticket)));
 
   async function receiveReply(c: Context<Env>, ticket: Ticket): Promise<Response> {
-    const token = conversationToken.safeParse(c.req.param("token"));
+    const token = conversationToken.safeParse(c.req.header(conversationHeader));
     const origin = token.success
       ? await conversationOrigin(db, "WIDGET", externalIdOf(token.data))
       : undefined;
@@ -585,12 +604,12 @@ export async function createWidgetApp(options: WidgetOptions) {
     );
   }
 
-  app.get("/widget/conversations/:token", async (c) => {
+  app.get("/widget/conversation", async (c) => {
     const rate = readLimiter.take(clientAddress(c, trustProxy));
     if (!rate.allowed) {
       return tooMany(c, rate, busy);
     }
-    const token = conversationToken.safeParse(c.req.param("token"));
+    const token = conversationToken.safeParse(c.req.header(conversationHeader));
     const thread = token.success
       ? await readConversation(db, "WIDGET", externalIdOf(token.data))
       : undefined;

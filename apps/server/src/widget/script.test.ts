@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { type FakeFetch, openWidget } from "../../test/fake-page.ts";
-import { identityHeader } from "./adapter.ts";
+import { conversationHeader, identityHeader } from "./adapter.ts";
 import { maxFileBytes } from "./files.ts";
 
 const lost = "Réponse indisponible pour le moment.";
@@ -258,6 +258,31 @@ describe("a message written in the widget", () => {
 
     expect(page.read()).toContain(`${"a".repeat(79)}😀`);
     expect(page.read()).not.toContain("et la suite");
+  });
+
+  it("replies in the conversation without changing its name, nor writing its token in an address", async () => {
+    const asked: Parameters<FakeFetch>[] = [];
+    const page = openWidget(saved, (...request) => {
+      asked.push(request);
+      return request[1]?.method === "POST"
+        ? accepted(...request)
+        : gives(thread(["Ma facture est fausse"], false))();
+    });
+    await page.click("Mes demandes");
+    await page.click("Ma facture");
+    await page.send("Voici la référence");
+    await page.click("Mes demandes");
+
+    expect(asked.map(([url]) => url)).toEqual([
+      "https://kira.example/widget/conversation",
+      "https://kira.example/widget/conversation/messages",
+      "https://kira.example/widget/conversation",
+    ]);
+    for (const [, init] of asked) {
+      expect(new Headers(init?.headers).get(conversationHeader)).toBe("token-of-paul");
+    }
+    expect(page.read()).toContain("Ma facture");
+    expect(page.read()).not.toContain("Voici la référence");
   });
 
   it("does not take a file the server would refuse", async () => {

@@ -9,7 +9,7 @@ import { text } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
 
 import { eq } from "drizzle-orm";
-import { beforeEach, describe, expect, inject, it } from "vitest";
+import { beforeEach, describe, expect, inject, it, vi } from "vitest";
 import { z } from "zod";
 
 import { useTestDatabase } from "../test/database.ts";
@@ -31,6 +31,9 @@ import { authenticateStaff } from "../src/staff/accounts.ts";
 // code and what it says are part of it.
 
 const getDatabase = useTestDatabase();
+
+// Each test starts several processes, one after the other.
+vi.setConfig({ testTimeout: 20_000 });
 
 interface Run {
   args?: string[];
@@ -195,7 +198,7 @@ describe("kb:import and kb:remove", () => {
     } finally {
       model.close();
     }
-  }, 20_000);
+  });
 });
 
 // A message of Bruno with its file.
@@ -237,7 +240,7 @@ describe("contact:erase", () => {
     expect(erased).toMatchObject({ code: 0, out: expect.stringContaining("Erased.") });
     expect(await textOf(messageId)).not.toContain("capture");
     expect(await readdir(folder)).toEqual([]);
-  }, 20_000);
+  });
 
   it("fails and names the files when it does not know their folder, or the person", async () => {
     const folder = await mkdtemp(join(tmpdir(), "files-"));
@@ -250,7 +253,7 @@ describe("contact:erase", () => {
     expect(nobody).toMatchObject({ code: 1, errors: expect.stringContaining("Invalid person") });
     expect(erased).toMatchObject({ code: 1, errors: expect.stringContaining(file ?? "none") });
     expect(await readdir(folder)).toEqual([file]);
-  }, 20_000);
+  });
 });
 
 describe("db:purge", () => {
@@ -293,5 +296,5 @@ describe("db:migrate and db:seed", () => {
     });
     expect(seeded).toMatchObject({ code: 0, out: "Demo data inserted.\n" });
     expect(await getDatabase().select({ id: projects.id }).from(projects)).toEqual(before);
-  }, 20_000);
+  });
 });

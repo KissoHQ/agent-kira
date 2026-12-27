@@ -55,6 +55,12 @@ const handledTexts = async () =>
     .filter(({ direction }) => direction === "INBOUND")
     .map(({ bodyText }) => bodyText);
 
+// The texts given to the agent, in the order it got them.
+async function inOrderHandled(handled: { messageId: string }[]): Promise<(string | undefined)[]> {
+  const stored = await getDatabase().select().from(messages);
+  return handled.map(({ messageId }) => stored.find(({ id }) => id === messageId)?.bodyText);
+}
+
 // A message of Alice to the agent that the server received before the cut.
 const receivedBefore = (ts: string, thread = ts, raw = {}) =>
   storeInboundMessage(getServerDatabase(), {
@@ -66,6 +72,22 @@ const receivedBefore = (ts: string, thread = ts, raw = {}) =>
     raw,
     sentAt: new Date(Number(ts) * 1000),
   });
+
+// Paul wrote first, in the channel that is read last, and Anna answered in a thread meanwhile.
+const severalChannels = () => {
+  const thread = at("2026-12-18T09:00:00Z");
+  return writtenInSlack([
+    { channel: support, messages: [{ ts: today("11:00"), text: "<@UBOT> troisième" }] },
+    {
+      channel: { ...support, id: "C2" },
+      messages: [
+        { ts: thread, text: "un fil sans KIRA" },
+        { ts: today("10:45"), thread_ts: thread, user: "UANNA", text: "<@UBOT> deuxième" },
+        { ts: today("10:30"), user: "UPAUL", text: "<@UBOT> premier" },
+      ],
+    },
+  ]);
+};
 
 describe("the messages sent on Slack while the server is off", () => {
   it("reads nothing at the first connection: what was written before was not for this server", async () => {
@@ -307,25 +329,55 @@ describe("the messages sent on Slack while the server is off", () => {
     expect(reads).not.toContain(`C1:${dormant.closed}`);
   });
 
-  it("reads the new messages of every channel before the threads", async () => {
+  it("handles what was written first before the rest, whatever its channel", async () => {
     await saveSlackCursor(getServerDatabase(), teamId, cutAt);
-    const mention = today("10:30");
-    const { history, reads } = writtenInSlack([
+    const slack = await slackAfterCut(severalChannels().history);
+
+    await slack.connect();
+
+    expect(await inOrderHandled(slack.handled)).toEqual(["premier", "deuxième", "troisième"]);
+  });
+
+  it("does not make the new messages wait for a long search in the threads", async () => {
+    await saveSlackCursor(getServerDatabase(), teamId, cutAt);
+    const { history, reads } = severalChannels();
+    const slack = await fakeSlack(getServerDatabase(), answered("Bien reçu."), {
+      history,
+      now: () => now,
+      holdMs: 0,
+    });
+
+    await slack.connect();
+
+    // The new messages of every channel are read before the threads.
+    expect(reads.slice(0, 2)).toEqual(["C1", "C2"]);
+    expect(await inOrderHandled(slack.handled)).toEqual(["troisième", "premier", "deuxième"]);
+  });
+
+  it("finds a mention in a very old thread, and in a group", async () => {
+    await saveSlackCursor(getServerDatabase(), teamId, cutAt);
+    const lastYear = at("2025-11-03T09:00:00Z");
+    const { history } = writtenInSlack([
       {
         channel: support,
         messages: [
-          { ts: mention, text: "<@UBOT> bonjour" },
-          { ts: today("10:35"), thread_ts: mention, text: "c'est urgent" },
+          { ts: lastYear, text: "un fil sans KIRA" },
+          { ts: today("10:40"), thread_ts: lastYear, text: "<@UBOT> tu peux voir ça ?" },
         ],
       },
-      { channel: direct, messages: [{ ts: today("11:00"), text: "bonjour" }] },
+      {
+        channel: { id: "G1", isDirect: false, isInternal: true },
+        messages: [
+          { ts: today("10:50"), text: "on mange où ?" },
+          { ts: today("10:51"), text: "<@UBOT> et le panier ?" },
+        ],
+      },
     ]);
     const slack = await slackAfterCut(history);
 
     await slack.connect();
 
-    expect(reads.slice(0, 2)).toEqual(["C1", "D1"]);
-    expect(reads.indexOf(`C1:${mention}`)).toBeGreaterThan(1);
+    expect(await handledTexts()).toEqual(["tu peux voir ça ?", "et le panier ?"]);
   });
 
   it("reads the channels it knows when the app has no right to list them, and says it once", async () => {

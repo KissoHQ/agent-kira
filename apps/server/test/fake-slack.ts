@@ -87,10 +87,13 @@ export async function fakeSlack(
     history = nothingWritten,
     now,
     isSilent = () => false,
+    holdMs,
     posted = [],
   }: {
     history?: SlackHistory;
     now?: () => Date;
+    // How long the messages found wait for the rest to be read.
+    holdMs?: number;
     // Whether Slack posts an answer without a word, so the call seems to fail.
     isSilent?: () => boolean;
     // What a server that ran before posted.
@@ -151,6 +154,7 @@ export async function fakeSlack(
       stops.push(stop);
     },
     ...(now && { now }),
+    holdMs,
     // Retries come at once, so the tests do not wait.
     retryDelaysMs: [1, 1],
     unrecordedRetryDelayMs: 1,

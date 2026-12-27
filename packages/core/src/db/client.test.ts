@@ -28,13 +28,16 @@ async function backendPid(current: DatabaseConnection): Promise<number> {
 // Connections of a pool of node-postgres, by default.
 const poolSize = 10;
 
-// A way to the database that loses the connection when a statement goes through it.
-async function networkLosing(statement: string) {
+// A way to the database that loses the connection when a statement goes through it, or that no longer
+// answers on it.
+async function networkLosing(statement: string, isSilent = false) {
   const database = new URL(inject("testAppDatabaseUrl"));
   const server = createServer((client) => {
     const upstream = connect(Number(database.port || 5432), database.hostname);
     client.on("data", (data) => {
-      if (data.includes(statement)) {
+      if (data.includes(statement) && isSilent) {
+        upstream.pause();
+      } else if (data.includes(statement)) {
         client.destroy();
         upstream.destroy();
       } else {
@@ -114,6 +117,33 @@ describe("connectDatabase", () => {
       network.close();
     }
   }, 15_000);
+
+  it("gives back the connections of the transactions whose start got no answer", async () => {
+    const errors: Error[] = [];
+    const network = await networkLosing("begin", true);
+    connection = connectDatabase(network.url, {
+      onError: (error) => errors.push(error),
+      statementTimeoutMs: 100,
+    });
+    const { db } = connection;
+
+    try {
+      const transactions = await Promise.allSettled(
+        Array.from({ length: poolSize }, () => db.transaction(async () => {})),
+      );
+      expect(transactions.map(({ status }) => status)).toEqual(
+        Array.from({ length: poolSize }, () => "rejected"),
+      );
+      expect(errors.map(({ message }) => message)).toEqual(
+        Array.from({ length: poolSize }, () => "Query read timeout"),
+      );
+      expect(await pingDatabase(db)).toBe(true);
+    } finally {
+      await connection.close();
+      connection = undefined;
+      network.close();
+    }
+  }, 20_000);
 
   it("stops a statement that runs longer than the limit", async () => {
     connection = connectDatabase(inject("testAppDatabaseUrl"), { statementTimeoutMs: 100 });

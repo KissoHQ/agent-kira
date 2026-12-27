@@ -32,6 +32,8 @@ const idleInTransactionTimeoutMs = 60_000;
 // Time left to the database to stop a statement itself. Beyond, its machine vanished without closing
 // the connection: the system would take about 15 minutes to notice it (tcp_retries2 of Linux).
 const queryTimeoutMarginMs = 5000;
+// The message of node-postgres for a statement that got no answer in time.
+const noAnswer = "Query read timeout";
 // A silent connection is probed after this delay, so one whose other end vanished does not stay open.
 const keepAliveDelayMs = 10_000;
 // Time left to the holder of a failed connection to give it back to the pool.
@@ -71,7 +73,7 @@ export function connectDatabase(
   // between two statements, or one that is starting, needs this one.
   pool.on("connect", (client) => {
     let isLost = false;
-    client.on("error", (error) => {
+    const lose = (error: Error) => {
       if (isLost) {
         return;
       }
@@ -80,6 +82,20 @@ export function connectDatabase(
       setTimeout(() => {
         giveBack(client);
       }, releaseDelayMs).unref();
+    };
+    client.on("error", lose);
+    // node-postgres reports a statement without an answer to its caller only, and keeps the connection.
+    const query = client.query.bind(client);
+    Reflect.set(client, "query", (...given: Parameters<typeof query>) => {
+      const result: unknown = query(...given);
+      if (result instanceof Promise) {
+        result.catch((error: unknown) => {
+          if (error instanceof Error && error.message === noAnswer) {
+            lose(error);
+          }
+        });
+      }
+      return result;
     });
   });
   // Already reported by the listener of its connection.

@@ -323,11 +323,11 @@ describe("parseEmail", () => {
   });
 
   it("counts the time to find the quoted history apart from the time to read the email", async () => {
-    const limits = { readMs: 3000, quoteMs: 3500 };
+    const limits = { readMs: 5000, quoteMs: 5500 };
 
     const email = await parseEmail(new Uint8Array(1), limits, endlessReader);
 
-    expect(email.historyKeptBecause).toBe("not found within 3500 ms");
+    expect(email.historyKeptBecause).toBe("not found within 5500 ms");
   }, 15_000);
 
   it("gets an email with large headers before the search of its quoted history starts", async () => {

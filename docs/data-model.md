@@ -160,12 +160,13 @@ Events can only be added. A database trigger rejects any update or deletion, so 
 
 The account of a member of the team on the web interface. It belongs to a contact, so the history names the person who reviewed or changed a request.
 
-| Column          | Description                                                                                                        |
-| --------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `contact_id`    | The contact of the person. One account per contact                                                                 |
-| `password_hash` | Argon2id hash of the password, with its parameters and salt                                                        |
-| `role`          | `ADMIN`, who manages the clients, projects, contacts, channels and accounts, or `MEMBER`, who handles the requests |
-| `disabled_at`   | When the account was disabled. It can then no longer be signed in, and its sessions end                            |
+| Column                | Description                                                                                                                                                             |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `contact_id`          | The contact of the person. One account per contact                                                                                                                      |
+| `password_hash`       | Argon2id hash of the password, with its parameters and salt                                                                                                             |
+| `password_changed_at` | When the password was last set. The browsers that signed in before are no longer known ([decision 008](decisions/008-web-interface.md#a-stranger-who-fails-on-purpose)) |
+| `role`                | `ADMIN`, who manages the clients, projects, contacts, channels and accounts, or `MEMBER`, who handles the requests                                                      |
+| `disabled_at`         | When the account was disabled. It can then no longer be signed in, and its sessions end                                                                                 |
 
 The first administrator is created with `pnpm staff:add --role admin`. The other accounts are managed by an administrator in the web interface. A new password, given by the command or by an administrator, ends every session of the person; it never enables a disabled account again. At least one enabled administrator always remains.
 

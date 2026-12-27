@@ -36,6 +36,9 @@ export interface StaffMember {
   role: StaffRole;
 }
 
+// What a new password changes on an account.
+const withPassword = (passwordHash: string) => ({ passwordHash, passwordChangedAt: sql`now()` });
+
 // Hash compared when the email is unknown, so an answer takes as long for an unknown email as for
 // a wrong password and does not tell which addresses have an account.
 let unknownAccountHash: Promise<string> | undefined;
@@ -59,7 +62,10 @@ export async function saveStaffAccount(db: Database, input: StaffAccountInput): 
       .values({ contactId: contact.id, passwordHash, role: input.role ?? "MEMBER" })
       .onConflictDoUpdate({
         target: staffAccounts.contactId,
-        set: input.role === undefined ? { passwordHash } : { passwordHash, role: input.role },
+        set: {
+          ...withPassword(passwordHash),
+          ...(input.role === undefined ? {} : { role: input.role }),
+        },
       });
     await closeSessionsOf(tx, contact.id);
     return contact.id;
@@ -264,7 +270,7 @@ export async function setStaffPassword(
   return db.transaction(async (tx) => {
     const [row] = await tx
       .update(staffAccounts)
-      .set({ passwordHash })
+      .set(withPassword(passwordHash))
       .where(eq(staffAccounts.contactId, contactId))
       .returning({ contactId: staffAccounts.contactId });
     if (row === undefined) {
@@ -293,7 +299,7 @@ export async function changeOwnPassword(
   await db.transaction(async (tx) => {
     await tx
       .update(staffAccounts)
-      .set({ passwordHash })
+      .set(withPassword(passwordHash))
       .where(eq(staffAccounts.contactId, member.contactId));
     await closeSessionsOf(tx, member.contactId, sessionToken);
   });

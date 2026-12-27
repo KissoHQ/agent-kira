@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
 import { staffAccounts, staffSessions } from "../db/schema.ts";
-import { saveStaffAccount } from "./accounts.ts";
+import { saveStaffAccount, setStaffDisabled, setStaffPassword } from "./accounts.ts";
 import {
   closeSession,
   deviceLifetimeMs,
@@ -65,6 +65,19 @@ describe("isKnownDevice", () => {
     expect(await isKnownDevice(getAppDatabase(), "eli@team.example", deviceOf(token))).toBe(false);
     expect(await isKnownDevice(getAppDatabase(), email, deviceOf("invented"))).toBe(false);
     expect(await isKnownDevice(getAppDatabase(), email, token)).toBe(false);
+  });
+
+  it("forgets it when the password changes, or when the account is disabled", async () => {
+    const isKnown = async (token: string) =>
+      isKnownDevice(getAppDatabase(), email, deviceOf(token));
+    const old = await openSession(getAppDatabase(), contactId);
+    await setStaffPassword(getAppDatabase(), contactId, "another staff password");
+    const recent = await openSession(getAppDatabase(), contactId);
+
+    expect(await isKnown(old.token)).toBe(false);
+    expect(await isKnown(recent.token)).toBe(true);
+    await setStaffDisabled(getAppDatabase(), contactId, true);
+    expect(await isKnown(recent.token)).toBe(false);
   });
 
   it("forgets it a month after its last sign-in", async () => {

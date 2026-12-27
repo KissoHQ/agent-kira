@@ -284,6 +284,8 @@ describe("purgeOldData", () => {
     });
     const now = new Date("2026-11-19T12:00:00Z");
     await openSession(getAppDatabase(), contactId, new Date("2026-08-01T08:00:00Z"));
+    // Ended for less than a month: it still tells a browser the person used.
+    await openSession(getAppDatabase(), contactId, new Date("2026-10-21T08:00:00Z"));
     await openSession(getAppDatabase(), contactId, now);
     const oldMessage = await storeMessage(getDatabase(), { sender: bruno, bodyText: "Ancien" });
     const recentMessage = await storeMessage(getDatabase(), { sender: bruno, bodyText: "Récent" });
@@ -299,7 +301,7 @@ describe("purgeOldData", () => {
     const purged = await purgeOldData(getDatabase(), { sourceRetentionDays: 365, now });
 
     expect(purged).toEqual({ sessions: 1, sources: 1 });
-    expect(await getDatabase().select().from(staffSessions)).toHaveLength(1);
+    expect(await getDatabase().select().from(staffSessions)).toHaveLength(2);
     const rows = await getDatabase()
       .select({ id: messages.id, raw: messages.raw, text: messages.bodyText })
       .from(messages);

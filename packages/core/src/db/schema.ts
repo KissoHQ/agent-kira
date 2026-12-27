@@ -343,6 +343,10 @@ export const staffAccounts = pgTable("staff_accounts", {
     .references(() => contacts.id),
   // Argon2id hash with its parameters and salt, never the password itself.
   passwordHash: text("password_hash").notNull(),
+  // The browsers that signed in before it are no longer known (see isKnownDevice).
+  passwordChangedAt: timestamp("password_changed_at", { withTimezone: true })
+    .notNull()
+    .defaultNow(),
   role: staffRole("role").notNull().default("MEMBER"),
   // A disabled account can no longer sign in, and its sessions stop working.
   disabledAt: timestamp("disabled_at", { withTimezone: true }),

@@ -13,6 +13,7 @@ import {
 } from "../db/schema.ts";
 import { unreadableSender } from "../messages/inbox.ts";
 import { fail, type Result, succeed } from "../requests/views.ts";
+import { endedSessionRetentionMs } from "../staff/sessions.ts";
 
 // Erasing the personal data of a person who asks for it (GDPR, article 17). Nothing is deleted
 // that the history needs: what the person wrote and who they are is replaced, so the requests keep
@@ -283,11 +284,11 @@ export async function purgeOldData(
   options: { sourceRetentionDays: number; now?: Date },
 ): Promise<Purge> {
   const now = options.now ?? new Date();
-  const monthAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+  const sessionLimit = new Date(now.getTime() - endedSessionRetentionMs);
   const sourceLimit = new Date(now.getTime() - options.sourceRetentionDays * 24 * 60 * 60 * 1000);
   return ownerDb.transaction(async (tx) => {
     const sessions = await tx.execute(
-      sql`delete from staff_sessions where expires_at < ${monthAgo} or revoked_at < ${monthAgo}`,
+      sql`delete from staff_sessions where expires_at < ${sessionLimit} or revoked_at < ${sessionLimit}`,
     );
     const sources = await tx
       .update(messages)

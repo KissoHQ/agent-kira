@@ -24,7 +24,8 @@ Collaborators must be able to drive the system from Slack: create a request, add
 
 ## Behavior
 
-- The agent handles mentions, direct messages, and replies in threads it already follows. Other channel messages are acknowledged and ignored, without being stored.
+- The agent handles mentions, direct messages, and replies in threads it already follows. A channel message that names the bot counts as a mention. Other channel messages are acknowledged and ignored, without being stored.
+- The files of a message are described (name, type, size) and stay in Slack. A file sent without a text is handled too: the message then says which files came.
 - Each message is stored before Slack is acknowledged, and queued before the acknowledgement, so a delivered message is not lost and a failed acknowledgement cannot leave it unhandled. A repeated delivery, including a mention that Slack sends both as a mention and as a channel message, is handled once, thanks to the unique message ID in the database.
 - Messages are handled in turn, those of verified members of the organization apart from the others ([decision 007](007-duplicates-and-reliability.md#order-of-the-messages)). A 👀 reaction tells the sender the message is being handled.
 - The sender is verified, since the connection is authenticated, except for a member of another Slack organization, such as in a Slack Connect channel. Rights still come from the contact linked to the Slack member ID: an unknown user has none.
@@ -34,7 +35,8 @@ Collaborators must be able to drive the system from Slack: create a request, add
 
 - No public address, no tunnel, and no signature secret to manage.
 - The bot receives every message of the channels it is invited to, but only stores those addressed to it or continuing its threads.
-- A message whose handling is interrupted by a restart is handled again at the next start.
+- A message whose handling is interrupted by a restart is taken up at the next start: its answer is sent when it was already written, otherwise the message is handled again.
+- Slack closes each connection after some hours. The server opens the next one itself at once and, while Slack refuses it, tries again after 10 seconds, then waits longer each time, up to 5 minutes. The client of Slack can do it (`autoReconnectEnabled`), but in version 3.1 an attempt that Slack refuses fails without anyone to catch it, which stops the whole server. While the connection is lost, `/ready` says that Slack is in error.
 
 ## Sources
 

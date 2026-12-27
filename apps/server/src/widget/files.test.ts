@@ -43,6 +43,13 @@ describe("acceptFiles", () => {
     expect(file?.filename).toBe("x.png");
   });
 
+  it("does not cut an emoji in two in a long name", async () => {
+    const name = `${"a".repeat(199)}😀${"b".repeat(50)}.png`;
+    const [file] = (await acceptFiles([new File([png], name)])) ?? [];
+
+    expect(file?.filename).toBe(`${"a".repeat(199)}😀.png`);
+  });
+
   it("gives a file the extension of its content, so it never opens as a program", async () => {
     const forms = await Promise.all([
       acceptFiles([

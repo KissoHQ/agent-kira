@@ -145,17 +145,19 @@ const forwardedSubject = /^\s*(?:tr|fwd?|wg|rv|enc|doorst|i|v[bs]|pd)\s*:/i;
 const forwardedTitle =
   /^(?:-{2,30} ?(?:forwarded message|message transf\u00E9r\u00E9|weitergeleitete nachricht|mensaje reenviado|messaggio inoltrato) ?-{2,30}|(?:begin forwarded message|d\u00E9but du message (?:r\u00E9exp\u00E9di\u00E9|transf\u00E9r\u00E9))[ \u00A0]?:)$/im;
 
-// The comment of the sender, then what they pass on, often the request itself. Its lines are marked as
+// The comment of the sender, if any, then what they pass on, often the request itself. Its lines are marked as
 // quoted: someone else wrote them.
 function forwardedText(text: string): string | undefined {
   const starts = [forwardedTitle, outlookHistory]
     .map((title) => title.exec(text)?.index)
     .filter((index) => index !== undefined);
+  if (starts.length === 0) {
+    return undefined;
+  }
   const start = Math.min(...starts);
-  const comment = starts.length === 0 ? "" : text.slice(0, start).trim();
-  return comment === ""
-    ? undefined
-    : `${comment}\n\nMessage transféré, écrit par quelqu'un d'autre :\n${text.slice(start).trim().replaceAll(/^/gm, "> ")}`;
+  const comment = text.slice(0, start).trim();
+  const passedOn = text.slice(start).trim().replaceAll(/^/gm, "> ");
+  return `${comment}\n\nMessage transféré, écrit par quelqu'un d'autre :\n${passedOn}`.trim();
 }
 
 // Without the earlier messages quoted in a reply, the classifier reads what the sender just wrote.

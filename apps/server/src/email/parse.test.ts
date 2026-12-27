@@ -109,6 +109,18 @@ describe("parseEmail", () => {
     expect(text).toContain("\n> Le portail est en panne.");
   });
 
+  it("marks as quoted what a sender passes on without a word of their own", async () => {
+    const { text } = await parseEmail(
+      await rawEmail({
+        subject: "Fwd: Panne",
+        text: "---------- Forwarded message ---------\r\nDe : Paul <paul@acme.example>\r\n\r\nLe portail est en panne.",
+      }),
+    );
+
+    expect(text).toMatch(/^Message transféré, écrit par quelqu'un d'autre :\n> -{10} Forwarded/);
+    expect(text).toContain("\n> Le portail est en panne.");
+  });
+
   it("finds the history of an HTML text whose accents are written as codes", async () => {
     const { text } = await parseEmail(
       await rawEmail({

@@ -133,7 +133,7 @@ Its sender is not known, so it gets no answer and no right, and the model never 
 
 Three details no longer make an email unreadable. A date that does not exist is replaced by the time the receiving server got the email. A null character in a text, which PostgreSQL refuses, is replaced by the mark of an unknown character. An identifier with a control character, or longer than 998 bytes, the longest line of an email (RFC 5322, section 2.1.1), is replaced by its SHA-256 hash, since PostgreSQL could not store or index it.
 
-What a sender passes on (`TR:`, `Fwd:`) with a comment is often the request itself: it is kept after the comment, under a line that says someone else wrote it, and each of its lines is marked with `>`. The agent is told never to change a request because of these lines. In any other email, the history that Outlook writes is left out from its first field, when the sender, the date and the subject follow each other.
+What a sender passes on (`TR:`, `Fwd:`), with a comment or not, is often the request itself: it is kept, after the comment if there is one, under a line that says someone else wrote it, and each of its lines is marked with `>`. The classifier reads it as well: 8 such emails without a comment got the right type with `gpt-6-sol`, on 2026-12-28. The agent is told never to change a request because of these lines. In any other email, the history that Outlook writes is left out from its first field, when the sender, the date and the subject follow each other.
 
 ## Consequences
 

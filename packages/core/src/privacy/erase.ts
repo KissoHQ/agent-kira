@@ -55,9 +55,13 @@ export interface Erasure {
   storageRefs: string[];
 }
 
-// The whole addresses of a text, so the one of a person is not found inside another one.
+// The whole addresses of a text, so the one of a person is not found inside another one. Some mail
+// clients write one between apostrophes.
 const addressesIn = (text: string): string[] =>
-  text.toLowerCase().match(/[^\s<>()[\]",;:]+@[^\s<>()[\]",;:]+/g) ?? [];
+  (text.toLowerCase().match(/[^\s<>()[\]",;:]+@[^\s<>()[\]",;:]+/g) ?? []).flatMap((address) => [
+    address,
+    address.replace(/^'(.*)'$/, "$1"),
+  ]);
 
 // What an erasure removes, read and written in one transaction. With apply false, nothing is
 // written, so the team sees first what the erasure will touch.

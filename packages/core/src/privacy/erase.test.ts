@@ -44,17 +44,19 @@ describe("erasePerson", () => {
         thread,
       });
     const own = await unreadable(`Bruno <${bruno.toUpperCase()}>`, "unread-1");
+    const quoted = await unreadable(`'${bruno}'`, "unread-3");
     const other = await unreadable(`jean-${bruno}`, "unread-2");
     const person = personInput.parse({ email: bruno });
 
     expect(await erasePerson(getDatabase(), person, true)).toMatchObject({
-      value: { messages: 1, unreadable: 1 },
+      value: { messages: 2, unreadable: 2 },
     });
 
     const texts = await getDatabase()
       .select({ id: messages.id, text: messages.bodyText })
       .from(messages);
     expect(texts.find(({ id }) => id === own)?.text).toBe(erasedText);
+    expect(texts.find(({ id }) => id === quoted)?.text).toBe(erasedText);
     expect(texts.find(({ id }) => id === other)?.text).toContain("jean-");
   });
 

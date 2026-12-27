@@ -89,6 +89,12 @@ describe("loadChatModel", () => {
     expect(loadChatModel({ ...ollama, MODEL_PROVIDER: "" })).toEqual(expected);
   });
 
+  it("reads the address of Ollama with or without a slash at its end", () => {
+    const written = { ...ollama, OLLAMA_BASE_URL: `${ollama.OLLAMA_BASE_URL}/` };
+    expect(loadChatModel(written).baseUrl).toBe(ollama.OLLAMA_BASE_URL);
+    expect(loadEmbeddingModel(written).baseUrl).toBe(ollama.OLLAMA_BASE_URL);
+  });
+
   it("reads the OpenAI settings, with the official endpoint by default", () => {
     expect(loadChatModel(openai)).toEqual({
       provider: "openai",

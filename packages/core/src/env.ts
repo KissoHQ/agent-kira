@@ -31,9 +31,13 @@ const testDatabaseEnvSchema = z.object({ TEST_DATABASE_URL: postgresUrl });
 const defaultReviewThreshold = 0.8;
 
 // The documented API of Ollama is under /api: a base URL without it answers 404 to every call.
-export const ollamaBaseUrl = z.url().refine((value) => /\/api\/?$/.test(value), {
-  message: "Must end with /api, such as http://127.0.0.1:11434/api",
-});
+// Written with a "/" at the end, it is the same address: the calls add theirs.
+export const ollamaBaseUrl = z
+  .url()
+  .refine((value) => /\/api\/?$/.test(value), {
+    message: "Must end with /api, such as http://127.0.0.1:11434/api",
+  })
+  .transform((value) => value.replace(/\/$/, ""));
 // Optional bearer token, for an Ollama reached through an authenticating proxy.
 export const ollamaApiKey = z.preprocess(
   (value) => (value === "" ? undefined : value),

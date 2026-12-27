@@ -38,7 +38,7 @@ describe("loadEnv", () => {
   });
 
   it("logs at the info level and sends no key to Ollama by default", () => {
-    expect(loadEnv({ ...validEnv, OLLAMA_API_KEY: "" })).toMatchObject({
+    expect(loadEnv({ ...validEnv, OLLAMA_API_KEY: "", LOG_LEVEL: "" })).toMatchObject({
       LOG_LEVEL: "info",
       chatModel: { apiKey: undefined },
     });
@@ -94,6 +94,8 @@ describe("loadAgentEnv", () => {
   it("rejects a missing or short password, and a URL that is not HTTP", () => {
     expect(() => loadAgentEnv({})).toThrow(/AGENT_PASSWORD/);
     expect(() => loadAgentEnv({ AGENT_PASSWORD: "short" })).toThrow(/at least 32 characters/);
+    const example = "change-me-to-a-random-value-of-32-characters";
+    expect(() => loadAgentEnv({ AGENT_PASSWORD: example })).toThrow(/the one of the example/);
     expect(() => loadAgentEnv({ AGENT_PASSWORD: password, AGENT_URL: "ftp://agent" })).toThrow(
       /AGENT_URL/,
     );
@@ -189,11 +191,16 @@ describe("loadEmailEnv", () => {
   it("reads the mailbox settings, with TLS and no sender trust by default", () => {
     const { EMAIL_SECURE: _secure, ...withoutSecure } = local;
 
-    expect(loadEmailEnv(withoutSecure)).toMatchObject({
-      EMAIL_IMAP_PORT: 3143,
-      EMAIL_SECURE: true,
-      EMAIL_TRUST_LOCAL_SENDERS: false,
-    });
+    for (const written of [
+      withoutSecure,
+      { ...withoutSecure, EMAIL_SECURE: "", EMAIL_TRUST_LOCAL_SENDERS: "" },
+    ]) {
+      expect(loadEmailEnv(written)).toMatchObject({
+        EMAIL_IMAP_PORT: 3143,
+        EMAIL_SECURE: true,
+        EMAIL_TRUST_LOCAL_SENDERS: false,
+      });
+    }
   });
 
   it("trusts every sender only for a mailbox on this machine", () => {
@@ -249,7 +256,8 @@ describe("loadWidgetEnv", () => {
   });
 
   it("reads the origins, and no secret when none is set", () => {
-    expect(loadWidgetEnv({ ...widget, WIDGET_IDENTITY_SECRETS: "" })).toEqual({
+    const unset = { WIDGET_IDENTITY_SECRETS: "", WIDGET_TRUST_PROXY: "" };
+    expect(loadWidgetEnv({ ...widget, ...unset })).toEqual({
       WIDGET_ALLOWED_ORIGINS: ["https://portal.example.com", "http://localhost:4114"],
       WIDGET_IDENTITY_SECRETS: new Map(),
       ATTACHMENTS_DIR: "/var/lib/request-agent/attachments",

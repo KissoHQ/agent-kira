@@ -31,6 +31,7 @@ export { defaultOpenAIBaseUrl, reasoningEffortOf, storageOf } from "./classifica
 export { requestPriorityDefinitions, requestTypeDefinitions } from "./classification/taxonomy.ts";
 export {
   agentPassword,
+  parseEnv,
   timeoutSeconds,
   loadAppDatabaseEnv,
   loadServerDatabaseEnv,

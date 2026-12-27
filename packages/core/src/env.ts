@@ -3,7 +3,29 @@ import { z } from "zod";
 import type { ModelProvider } from "./classification/model.ts";
 import { defaultOpenAIBaseUrl } from "./classification/openai.ts";
 
-const postgresUrl = z.url({ protocol: /^postgres(ql)?$/ });
+// Reads settings against their schema. An empty value means not set: Docker Compose passes one for each
+// setting left out of .env, and it must not be read as 0, as false or as a name.
+export function parseEnv<T>(schema: z.ZodType<T>, source: NodeJS.ProcessEnv): T {
+  const set = Object.fromEntries(Object.entries(source).filter(([, value]) => value !== ""));
+  const result = schema.safeParse(set);
+  if (!result.success) {
+    throw new Error(`Invalid environment configuration:\n${z.prettifyError(result.error)}`);
+  }
+  return result.data;
+}
+
+// The passwords of .env.example, which anyone can read in the repository.
+const isExample = (password: string) => password.includes("change-me");
+const localHosts = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+// The password of the example only suits a database that this machine alone reaches.
+const postgresUrl = z.url({ protocol: /^postgres(ql)?$/, abort: true }).refine(
+  (value) => {
+    const { hostname, password } = new URL(value);
+    return localHosts.has(hostname) || !isExample(password);
+  },
+  { message: "Its password is the one of the example: choose another one" },
+);
 
 // Database role of the web interface and the commands of the team, created by the migrations with
 // restricted rights.
@@ -40,20 +62,14 @@ export const ollamaBaseUrl = z
   })
   .transform((value) => value.replace(/\/$/, ""));
 // Optional bearer token, for an Ollama reached through an authenticating proxy.
-export const ollamaApiKey = z.preprocess(
-  (value) => (value === "" ? undefined : value),
-  z.string().min(1).optional(),
-);
+export const ollamaApiKey = z.string().min(1).optional();
 
 // Node.js runs a longer timer after 1 ms instead, which would cut every call at once.
 const maxTimerSeconds = Math.floor(2_147_483_647 / 1000);
 
-// A wait in whole seconds. An empty value in .env means the default.
+// A wait in whole seconds.
 export const timeoutSeconds = (defaultSeconds: number) =>
-  z.preprocess(
-    (value) => (value === "" ? undefined : value),
-    z.coerce.number().int().min(1).max(maxTimerSeconds).default(defaultSeconds),
-  );
+  z.coerce.number().int().min(1).max(maxTimerSeconds).default(defaultSeconds);
 
 const minAgentPasswordLength = 32;
 
@@ -61,15 +77,13 @@ const minAgentPasswordLength = 32;
 // them know it.
 export const agentPassword = z
   .string()
-  .min(minAgentPasswordLength, `Must have at least ${minAgentPasswordLength} characters`);
+  .min(minAgentPasswordLength, `Must have at least ${minAgentPasswordLength} characters`)
+  .refine((password) => !isExample(password), {
+    message: "Is the one of the example: generate another one with openssl rand -hex 32",
+  });
 
 const classifierEnvSchema = z.object({
-  // An empty value in .env means not set: read as a number, it would be 0 and send nothing to
-  // review.
-  CLASSIFICATION_REVIEW_THRESHOLD: z.preprocess(
-    (value) => (value === "" ? undefined : value),
-    z.coerce.number().min(0).max(1).optional(),
-  ),
+  CLASSIFICATION_REVIEW_THRESHOLD: z.coerce.number().min(0).max(1).optional(),
 });
 
 // The chat model of the classifier, the duplicate judge and the agent: Ollama by default, or the
@@ -83,15 +97,8 @@ const chatModelEnvSchema = z.discriminatedUnion("MODEL_PROVIDER", [
   }),
   z.object({
     MODEL_PROVIDER: z.literal("openai"),
-    OPENAI_BASE_URL: z.preprocess(
-      (value) => (value === "" ? undefined : value),
-      z.url({ protocol: /^https?$/ }).default(defaultOpenAIBaseUrl),
-    ),
-    // Empty when compose.production.yaml passes a setting left out of .env: no key.
-    OPENAI_API_KEY: z.preprocess(
-      (value) => (value === "" ? undefined : value),
-      z.string().min(1).optional(),
-    ),
+    OPENAI_BASE_URL: z.url({ protocol: /^https?$/ }).default(defaultOpenAIBaseUrl),
+    OPENAI_API_KEY: z.string().min(1).optional(),
     OPENAI_MODEL: z.string().min(1),
   }),
 ]);
@@ -113,21 +120,12 @@ const embeddingModelEnvSchema = z.discriminatedUnion("EMBEDDING_PROVIDER", [
     EMBEDDING_PROVIDER: z.literal("ollama"),
     OLLAMA_BASE_URL: ollamaBaseUrl,
     OLLAMA_API_KEY: ollamaApiKey,
-    OLLAMA_EMBEDDING_MODEL: z.preprocess(
-      (value) => (value === "" ? undefined : value),
-      z.string().min(1).default(defaultEmbeddingModel),
-    ),
+    OLLAMA_EMBEDDING_MODEL: z.string().min(1).default(defaultEmbeddingModel),
   }),
   z.object({
     EMBEDDING_PROVIDER: z.literal("openai"),
-    EMBEDDING_BASE_URL: z.preprocess(
-      (value) => (value === "" ? undefined : value),
-      z.url({ protocol: /^https?$/ }).default(defaultOpenAIBaseUrl),
-    ),
-    EMBEDDING_API_KEY: z.preprocess(
-      (value) => (value === "" ? undefined : value),
-      z.string().min(1).optional(),
-    ),
+    EMBEDDING_BASE_URL: z.url({ protocol: /^https?$/ }).default(defaultOpenAIBaseUrl),
+    EMBEDDING_API_KEY: z.string().min(1).optional(),
     EMBEDDING_MODEL: z.string().min(1),
   }),
 ]);
@@ -148,14 +146,6 @@ export type AppDatabaseEnv = z.infer<typeof appDatabaseEnvSchema>;
 export type ServerDatabaseEnv = z.infer<typeof serverDatabaseEnvSchema>;
 export type TestDatabaseEnv = z.infer<typeof testDatabaseEnvSchema>;
 
-function parseEnv<T>(schema: z.ZodType<T>, source: NodeJS.ProcessEnv): T {
-  const result = schema.safeParse(source);
-  if (!result.success) {
-    throw new Error(`Invalid environment configuration:\n${z.prettifyError(result.error)}`);
-  }
-  return result.data;
-}
-
 export function loadDatabaseEnv(source: NodeJS.ProcessEnv = process.env): DatabaseEnv {
   return parseEnv(databaseEnvSchema, source);
 }
@@ -174,10 +164,7 @@ export function loadTestDatabaseEnv(source: NodeJS.ProcessEnv = process.env): Te
 
 export function loadChatModel(source: NodeJS.ProcessEnv = process.env): ChatModel {
   // Ollama when MODEL_PROVIDER is not set, as before the OpenAI API could be chosen.
-  const provider =
-    source.MODEL_PROVIDER === undefined || source.MODEL_PROVIDER === ""
-      ? "ollama"
-      : source.MODEL_PROVIDER;
+  const provider = source.MODEL_PROVIDER || "ollama";
   const env = parseEnv(chatModelEnvSchema, { ...source, MODEL_PROVIDER: provider });
   return env.MODEL_PROVIDER === "ollama"
     ? {
@@ -205,10 +192,7 @@ export function loadClassifierEnv(source: NodeJS.ProcessEnv = process.env): Clas
 
 export function loadEmbeddingModel(source: NodeJS.ProcessEnv = process.env): EmbeddingModel {
   // Ollama when EMBEDDING_PROVIDER is not set, as before another service could be chosen.
-  const provider =
-    source.EMBEDDING_PROVIDER === undefined || source.EMBEDDING_PROVIDER === ""
-      ? "ollama"
-      : source.EMBEDDING_PROVIDER;
+  const provider = source.EMBEDDING_PROVIDER || "ollama";
   const env = parseEnv(embeddingModelEnvSchema, { ...source, EMBEDDING_PROVIDER: provider });
   return env.EMBEDDING_PROVIDER === "ollama"
     ? {

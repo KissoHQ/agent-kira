@@ -3,6 +3,7 @@ import {
   type EmbeddingModel,
   loadEmbeddingModel,
   loadServerDatabaseEnv,
+  parseEnv,
   timeoutSeconds,
 } from "@request-agent/core";
 import { z } from "zod";
@@ -21,11 +22,7 @@ export interface AgentEnv {
 }
 
 export function parseAgentEnv(source: NodeJS.ProcessEnv): AgentEnv {
-  const result = agentEnvSchema.safeParse(source);
-  if (!result.success) {
-    throw new Error(`Invalid environment configuration:\n${z.prettifyError(result.error)}`);
-  }
-  const env = result.data;
+  const env = parseEnv(agentEnvSchema, source);
   return {
     embeddingModel: loadEmbeddingModel(source),
     embeddingTimeoutMs: env.EMBEDDING_TIMEOUT_SECONDS * 1000,

@@ -10,6 +10,10 @@ import {
   loadTestDatabaseEnv,
 } from "./env.ts";
 
+const at = (host: string) => ({
+  DATABASE_URL: `postgresql://request_agent:change-me@${host}/request_agent`,
+});
+
 describe("loadDatabaseEnv", () => {
   it("returns the database URL when it is a PostgreSQL URL", () => {
     const env = { DATABASE_URL: "postgresql://user:secret@127.0.0.1:5433/request_agent" };
@@ -18,6 +22,20 @@ describe("loadDatabaseEnv", () => {
 
   it("rejects a URL of another protocol", () => {
     expect(() => loadDatabaseEnv({ DATABASE_URL: "mysql://127.0.0.1/db" })).toThrow(/DATABASE_URL/);
+  });
+
+  it("rejects a text that is not a URL, by naming the setting", () => {
+    expect(() => loadDatabaseEnv({ DATABASE_URL: "postgres" })).toThrow(/DATABASE_URL/);
+  });
+
+  it("accepts the password of the example on this machine only", () => {
+    expect(loadDatabaseEnv(at("127.0.0.1:5433"))).toEqual(at("127.0.0.1:5433"));
+    expect(() => loadDatabaseEnv(at("postgres:5432"))).toThrow(/the one of the example/);
+    expect(() =>
+      loadServerDatabaseEnv({
+        SERVER_DATABASE_URL: "postgresql://request_agent_server:change-me-three@postgres/kira",
+      }),
+    ).toThrow(/the one of the example/);
   });
 
   it("rejects a missing URL", () => {

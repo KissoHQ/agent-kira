@@ -1,6 +1,12 @@
 import { isAbsolute } from "node:path";
 
-import { agentPassword, type ChatModel, loadChatModel, timeoutSeconds } from "@request-agent/core";
+import {
+  agentPassword,
+  type ChatModel,
+  loadChatModel,
+  parseEnv,
+  timeoutSeconds,
+} from "@request-agent/core";
 import { z } from "zod";
 
 const envSchema = z.object({
@@ -8,22 +14,13 @@ const envSchema = z.object({
   LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).default("info"),
   // Address and port of /health and /ready. Only this machine, or its own container, by default:
   // they are read by the orchestrator, not published.
-  SERVER_HOST: z.preprocess(
-    (value) => (value === "" ? undefined : value),
-    z.string().min(1).default("127.0.0.1"),
-  ),
-  SERVER_PORT: z.preprocess(
-    (value) => (value === "" ? undefined : value),
-    z.coerce.number().int().min(1).max(65_535).default(4111),
-  ),
+  SERVER_HOST: z.string().min(1).default("127.0.0.1"),
+  SERVER_PORT: z.coerce.number().int().min(1).max(65_535).default(4111),
 });
 
 // The agent runs in its own process: the server calls it there, with its password.
 const agentEnvSchema = z.object({
-  AGENT_URL: z.preprocess(
-    (value) => (value === "" ? undefined : value),
-    z.url({ protocol: /^https?$/ }).default("http://127.0.0.1:4120"),
-  ),
+  AGENT_URL: z.url({ protocol: /^https?$/ }).default("http://127.0.0.1:4120"),
   AGENT_PASSWORD: agentPassword,
 });
 
@@ -47,12 +44,8 @@ export interface HandlingLimits {
   embeddingTimeoutMs: number;
 }
 
-// An empty value in .env means the variable is not set.
 const optionalToken = (prefix: string) =>
-  z.preprocess(
-    (value) => (value === "" ? undefined : value),
-    z.string().startsWith(prefix, `Must start with ${prefix}`).optional(),
-  );
+  z.string().startsWith(prefix, `Must start with ${prefix}`).optional();
 
 // Slack is optional: without its two tokens, the server runs without it. With only one of them,
 // the configuration is a mistake.
@@ -78,14 +71,11 @@ const emailEnvSchema = z
     EMAIL_SMTP_HOST: z.string().min(1),
     EMAIL_SMTP_PORT: z.coerce.number().int().positive(),
     EMAIL_SECURE: z.stringbool().default(true),
-    EMAIL_TRUSTED_AUTHSERV_ID: z.preprocess(
-      (value) => (value === "" ? undefined : value),
-      // Compared with the name of the server alone: with anything else, nobody would be verified.
-      z
-        .string()
-        .regex(/^[^\s;()"\\=]+$/, "must be the name of the server alone, such as mx.google.com")
-        .optional(),
-    ),
+    // Compared with the name of the server alone: with anything else, nobody would be verified.
+    EMAIL_TRUSTED_AUTHSERV_ID: z
+      .string()
+      .regex(/^[^\s;()"\\=]+$/, "must be the name of the server alone, such as mx.google.com")
+      .optional(),
     EMAIL_TRUST_LOCAL_SENDERS: z.stringbool().default(false),
   })
   .refine((env) => !env.EMAIL_TRUST_LOCAL_SENDERS || localHosts.has(env.EMAIL_IMAP_HOST), {
@@ -147,30 +137,18 @@ const widgetEnvSchema = z.object({
   // One secret per project, shared with the application of that project only, which signs the
   // identity of the person signed in: "PORTAL=secret,SHOP=other-secret". Optional: without it,
   // every person who writes through the widget is unverified.
-  WIDGET_IDENTITY_SECRETS: z.preprocess(
-    (value) => (value === "" || value === undefined ? "" : value),
-    z.string().transform(parseIdentitySecrets),
-  ),
+  WIDGET_IDENTITY_SECRETS: z.string().default("").transform(parseIdentitySecrets),
   ATTACHMENTS_DIR: z.string().refine(isAbsolute, { message: "Must be an absolute path" }),
   // The widget listens on its own port, so it sees the address of each person and reads no request
   // body before its own limits. Only this machine by default: a reverse proxy
   // serves it over HTTPS, and a container sets the address to 0.0.0.0.
-  WIDGET_HOST: z.preprocess(
-    (value) => (value === "" ? undefined : value),
-    z.string().min(1).default("127.0.0.1"),
-  ),
-  WIDGET_PORT: z.preprocess(
-    (value) => (value === "" ? undefined : value),
-    z.coerce.number().int().min(1).max(65_535).default(4113),
-  ),
+  WIDGET_HOST: z.string().min(1).default("127.0.0.1"),
+  WIDGET_PORT: z.coerce.number().int().min(1).max(65_535).default(4113),
   // Set to true only behind a reverse proxy that adds the address of the person to X-Forwarded-For,
   // so the limits of the widget count people and not the proxy.
   WIDGET_TRUST_PROXY: z.stringbool().default(false),
   // Most space the attached files may take, in megabytes: beyond, new files are refused.
-  WIDGET_ATTACHMENTS_QUOTA_MB: z.preprocess(
-    (value) => (value === "" ? undefined : value),
-    z.coerce.number().int().min(1).default(2048),
-  ),
+  WIDGET_ATTACHMENTS_QUOTA_MB: z.coerce.number().int().min(1).default(2048),
 });
 
 // The chat model is checked with the rest, so the server refuses to start without it.
@@ -183,20 +161,12 @@ export interface SlackTokens {
   appToken: string;
 }
 
-function parse<T>(schema: z.ZodType<T>, source: NodeJS.ProcessEnv): T {
-  const result = schema.safeParse(source);
-  if (!result.success) {
-    throw new Error(`Invalid environment configuration:\n${z.prettifyError(result.error)}`);
-  }
-  return result.data;
-}
-
 export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
-  return { ...parse(envSchema, source), chatModel: loadChatModel(source) };
+  return { ...parseEnv(envSchema, source), chatModel: loadChatModel(source) };
 }
 
 export function loadHandlingLimits(source: NodeJS.ProcessEnv = process.env): HandlingLimits {
-  const env = parse(handlingLimitsEnvSchema, source);
+  const env = parseEnv(handlingLimitsEnvSchema, source);
   return {
     classificationTimeoutMs: env.CLASSIFICATION_TIMEOUT_SECONDS * 1000,
     agentTimeoutMs: env.AGENT_TIMEOUT_SECONDS * 1000,
@@ -205,12 +175,12 @@ export function loadHandlingLimits(source: NodeJS.ProcessEnv = process.env): Han
 }
 
 export function loadAgentEnv(source: NodeJS.ProcessEnv = process.env): AgentEnv {
-  return parse(agentEnvSchema, source);
+  return parseEnv(agentEnvSchema, source);
 }
 
 // The Slack tokens, or undefined when Slack is not configured.
 export function loadSlackTokens(source: NodeJS.ProcessEnv = process.env): SlackTokens | undefined {
-  const env = parse(slackEnvSchema, source);
+  const env = parseEnv(slackEnvSchema, source);
   if (env.SLACK_BOT_TOKEN === undefined || env.SLACK_APP_TOKEN === undefined) {
     return undefined;
   }
@@ -219,16 +189,16 @@ export function loadSlackTokens(source: NodeJS.ProcessEnv = process.env): SlackT
 
 // The mailbox settings, or undefined when email is not configured.
 export function loadEmailEnv(source: NodeJS.ProcessEnv = process.env): EmailEnv | undefined {
-  if (source.EMAIL_IMAP_HOST === undefined || source.EMAIL_IMAP_HOST === "") {
+  if (!source.EMAIL_IMAP_HOST) {
     return undefined;
   }
-  return parse(emailEnvSchema, source);
+  return parseEnv(emailEnvSchema, source);
 }
 
 // The widget settings, or undefined when the widget is not configured.
 export function loadWidgetEnv(source: NodeJS.ProcessEnv = process.env): WidgetEnv | undefined {
-  if (source.WIDGET_ALLOWED_ORIGINS === undefined || source.WIDGET_ALLOWED_ORIGINS === "") {
+  if (!source.WIDGET_ALLOWED_ORIGINS) {
     return undefined;
   }
-  return parse(widgetEnvSchema, source);
+  return parseEnv(widgetEnvSchema, source);
 }

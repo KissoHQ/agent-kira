@@ -8,12 +8,14 @@ const required = {
 
 describe("loadWebEnv", () => {
   it("listens on this machine and trusts no proxy by default", () => {
-    expect(loadWebEnv(required)).toMatchObject({
-      WEB_HOST: "127.0.0.1",
-      WEB_PORT: 4112,
-      WEB_TRUST_PROXY: false,
-      WEB_TIME_ZONE: "Europe/Paris",
-    });
+    for (const env of [required, { ...required, WEB_TRUST_PROXY: "", WEB_TIME_ZONE: "" }]) {
+      expect(loadWebEnv(env)).toMatchObject({
+        WEB_HOST: "127.0.0.1",
+        WEB_PORT: 4112,
+        WEB_TRUST_PROXY: false,
+        WEB_TIME_ZONE: "Europe/Paris",
+      });
+    }
   });
 
   it("reads how long the attached files are kept, 7 days unless set", () => {

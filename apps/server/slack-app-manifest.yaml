@@ -27,8 +27,9 @@ oauth_config:
       - channels:read
       - groups:read
       - im:read
-      # Answers in threads.
+      # Answers in threads, and the mark on each of them that keeps it from being sent twice.
       - chat:write
+      - metadata.message:read
       # The reaction that tells the sender the message is being handled.
       - reactions:write
 settings:

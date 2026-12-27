@@ -1,3 +1,4 @@
+import { createTransport } from "nodemailer";
 import { describe, expect, it } from "vitest";
 
 import { isPermanentSmtpError } from "./errors.ts";
@@ -15,6 +16,17 @@ describe("isPermanentSmtpError", () => {
     expect(
       isPermanentSmtpError(Object.assign(smtpError(550, "RCPT TO"), { response: unknown })),
     ).toBe(true);
+  });
+
+  it("gives up on an address that cannot be written to", async () => {
+    // Fails before any connection: nothing listens there.
+    const transport = createTransport({ host: "127.0.0.1", port: 9 });
+
+    const error: unknown = await transport
+      .sendMail({ from: "kira@requests.example", to: "two words@acme example", text: "Bonjour" })
+      .catch((reason: unknown) => reason);
+
+    expect(isPermanentSmtpError(error)).toBe(true);
   });
 
   it("keeps trying on a temporary refusal, a wrong order or a sign-in refused", () => {

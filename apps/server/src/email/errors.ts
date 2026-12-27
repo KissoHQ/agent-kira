@@ -7,13 +7,18 @@
 const dailyLimitReached = /^550[- ]5\.4\.5\b/;
 const permanentCommands = new Set(["RCPT TO", "DATA"]);
 
+// How nodemailer refuses an address itself, before it asks the mail server.
+const refusedAddress = { code: "EENVELOPE", command: "API" };
+
 export function isPermanentSmtpError(error: unknown): boolean {
-  if (
-    typeof error !== "object" ||
-    error === null ||
-    !("responseCode" in error) ||
-    !("command" in error)
-  ) {
+  if (typeof error !== "object" || error === null || !("command" in error)) {
+    return false;
+  }
+  const isRefusedAddress = "code" in error && error.code === refusedAddress.code;
+  if (isRefusedAddress && error.command === refusedAddress.command) {
+    return true;
+  }
+  if (!("responseCode" in error)) {
     return false;
   }
   const { responseCode, command } = error;

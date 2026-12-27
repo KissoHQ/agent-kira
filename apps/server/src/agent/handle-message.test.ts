@@ -556,6 +556,16 @@ describe("handleMessage", () => {
     expect(await getDatabase().select().from(requests)).toHaveLength(1);
   });
 
+  it("checks the answer as it is sent, whatever marks the model put in it", async () => {
+    const marked = { text: "Voir REQ-**0042**." };
+    const { result, runs } = await run([marked, marked], bruno);
+
+    expect(result.reply).toBe(
+      "Votre message est enregistré sous la référence REQ-0001. Une personne de l'équipe va le traiter.",
+    );
+    expect(runs.map((agentRun) => agentRun.rejectedAnswers)).toEqual([2]);
+  });
+
   it("sends the answer as plain text, and adds the reference of a message the system filed", async () => {
     const { result } = await run([{ text: "**Bien reçu**, nous regardons." }], bruno);
 

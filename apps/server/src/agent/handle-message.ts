@@ -237,9 +237,11 @@ async function agentAnswer(
       return { answer: "", result, rejectedAnswers };
     }
     const context = answerContext(request.information, request.turn.messageText, result.outcomes);
-    const problems = answerProblems(result.answer, context);
+    // The check reads the text as it is sent: marks inside a word would hide it.
+    const answer = toPlainText(result.answer);
+    const problems = answerProblems(answer, context);
     if (problems.length === 0) {
-      return { answer: toPlainText(result.answer), result, rejectedAnswers };
+      return { answer, result, rejectedAnswers };
     }
     rejectedAnswers += 1;
     const remainingMs = deadline - Date.now();

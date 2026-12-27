@@ -204,8 +204,8 @@ catalogs:
       specifier: 2.9.1
       version: 2.9.1
     mailauth:
-      specifier: 8.2.3
-      version: 8.2.3
+      specifier: 8.2.4
+      version: 8.2.4
     nodemailer:
       specifier: 10.2.1
       version: 10.2.1
@@ -323,7 +323,7 @@ importers:
         version: 2.9.1
       mailauth:
         specifier: 'catalog:'
-        version: 8.2.3
+        version: 8.2.4
       nodemailer:
         specifier: 'catalog:'
         version: 10.2.1
@@ -1705,11 +1705,11 @@ packages:
   extend@3.0.2:
     resolution: {integrity: sha512-fjquC59cD7CyW6urNXK0FBufkZcoiGG80wTuPujX590cB5Ttln20E2UB4S/WARVqhXffZl2LNgS+gQdPIIim/g==}
 
-  fast-xml-builder@1.3.2:
-    resolution: {integrity: sha512-OX91VSlShLPDgRZV7tk/YQ4l8tT75QziF5Ixg8g4PFbCVPjuTWwN+yQfAxLJ0dufJpprdOd6HlM74Jhd39TcBQ==}
+  fast-xml-builder@1.3.4:
+    resolution: {integrity: sha512-BKUAe8H4sxOXpBILAojILqaAyQnqHvBRajhRAO+in9Qojq/4Moq4X3r8e29XcU+0rbyohDkflx7K4QZHtB9gpg==}
 
-  fast-xml-parser@5.12.1:
-    resolution: {integrity: sha512-wR8dO/fx+z8C5exuem1e7BKOWvjsuzvjS/tvA/Xu3Z1zQqJGcXrPzXbcAiaMgp2KjreEROcTkmnnisrcmJ2hYQ==}
+  fast-xml-parser@5.12.2:
+    resolution: {integrity: sha512-41m7UgssYJpDLS/25I6IS+4ESRp3Qc4MJUKhTKM/nRw9mBvSvu+/VkwAFW7rSrpMNF9ZrEZC3zcZMf7wsgd65Q==}
     hasBin: true
 
   fdir@6.5.0:
@@ -1766,8 +1766,8 @@ packages:
     resolution: {integrity: sha512-+Pgi+vMuUNkJyExiMBt5IlFoMyKnr5zhJ4Uspz58WOhBF5QoIZkFyNHIbBAtHwzVAgk5RtndVNsDRN61/mmDqg==}
     engines: {node: '>=12'}
 
-  is-unsafe@2.0.3:
-    resolution: {integrity: sha512-ZBllczCCO267vgdFb6Tq3pv+LhHaCiGMdr+ZsuL+OopruAg7S+3ZDs1vD0RPC0uSrkjzbraxaGjtX1YBxjPeFQ==}
+  is-unsafe@2.0.4:
+    resolution: {integrity: sha512-H9vAIRrT2wGRwuNu3aj9L7RbsMfNT5tFa0UdnXs+hEedXa6Ai8WiXlqdeRsp6KMrH111S+NwyBlYEwDpSgXhlQ==}
 
   joi@18.3.2:
     resolution: {integrity: sha512-iUivApKYw5GpZmq2Sy6El99j7noo8QSUFZlyQtr3HCkosC/b5wKF6/Y3teiHIlaM8WI38sAT3P+51rB0lhAhJA==}
@@ -1876,8 +1876,8 @@ packages:
   magic-string@0.30.21:
     resolution: {integrity: sha512-vd2F4YUyEXKGcLHoq+TEyCjxueSeHnFxyyjNp80yg0XV4vUhnDer/lvvlqM/arB5bXQN5K2/3oinyCRyx8T2CQ==}
 
-  mailauth@8.2.3:
-    resolution: {integrity: sha512-7z2wP/3tPYcdDVZc8jJHKCD6w18TPTdwScuhvOO4LIJZWhsYNERjWqkxwHYADY0svKLB7EA1eB6j4LKaxbWqEw==}
+  mailauth@8.2.4:
+    resolution: {integrity: sha512-kvo1vdfLaFtkAayKXgXxgnEFxs/e45UkC4ESFfCraqS/djx8m9sesVNuPpGU25G70riV5GSNrUeuhlVLBF+Ruw==}
     engines: {node: '>=20.18.1'}
     hasBin: true
 
@@ -2021,8 +2021,8 @@ packages:
     resolution: {integrity: sha512-ZrDNsPFoDMwefNs7sJwrYiEJ/CG4ClJWDZv05iNJsEBWa8GRDry1QJHTJxsuTAY9eDDKjX4k+q3SxslXJOao7w==}
     engines: {node: '>=20.0.0'}
 
-  nodemailer@11.0.1:
-    resolution: {integrity: sha512-y6nTNqy3A8LtVfaRECogaX7A/9fVw1pWmLbfGpWIjVbb1GKIkIS4AtZNKgzNfPeriK5CpP6f1pprnmq/ry32Bw==}
+  nodemailer@11.3.0:
+    resolution: {integrity: sha512-00pNn/8K3BI7rff7NzXkxNfzZ5c9mjqgsgQ0nzRzTE9IvrZgTwxWwrB8SRTdKnsH+vtmcQIRo2e9f+xlx088jA==}
     engines: {node: '>=20.0.0'}
 
   obug@2.2.1:
@@ -3304,16 +3304,16 @@ snapshots:
   extend@3.0.2:
     optional: true
 
-  fast-xml-builder@1.3.2:
+  fast-xml-builder@1.3.4:
     dependencies:
       path-expression-matcher: 1.6.2
       xml-naming: 0.3.1
 
-  fast-xml-parser@5.12.1:
+  fast-xml-parser@5.12.2:
     dependencies:
       '@nodable/entities': 3.1.0
-      fast-xml-builder: 1.3.2
-      is-unsafe: 2.0.3
+      fast-xml-builder: 1.3.4
+      is-unsafe: 2.0.4
       path-expression-matcher: 1.6.2
       strnum: 2.5.1
       xml-naming: 0.3.1
@@ -3361,7 +3361,7 @@ snapshots:
   is-plain-obj@4.1.0:
     optional: true
 
-  is-unsafe@2.0.3: {}
+  is-unsafe@2.0.4: {}
 
   joi@18.3.2:
     dependencies:
@@ -3451,15 +3451,15 @@ snapshots:
     dependencies:
       '@jridgewell/sourcemap-codec': 1.6.0
 
-  mailauth@8.2.3:
+  mailauth@8.2.4:
     dependencies:
       '@postalsys/vmc': 1.2.1
       commander: 14.0.3
-      fast-xml-parser: 5.12.1
+      fast-xml-parser: 5.12.2
       ipaddr.js: 2.5.0
       joi: 18.3.2
       libmime: 5.6.5
-      nodemailer: 11.0.1
+      nodemailer: 11.3.0
       punycode.js: 2.3.1
       tldts: 7.6.10
       undici: 7.30.5
@@ -3824,7 +3824,7 @@ snapshots:
 
   nodemailer@10.2.1: {}
 
-  nodemailer@11.0.1: {}
+  nodemailer@11.3.0: {}
 
   obug@2.2.1: {}
 

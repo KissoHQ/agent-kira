@@ -5,6 +5,7 @@ import {
   type ModelProvider,
   patientFetch,
   reasoningEffortOf,
+  storageOf,
 } from "@request-agent/core";
 import type { AgentModelOptionsDefinition } from "eve";
 import type { EveLanguageModel } from "eve/models";
@@ -41,11 +42,12 @@ function ollamaModel(source: NodeJS.ProcessEnv): AgentModel {
 
 function openAIModel(source: NodeJS.ProcessEnv): AgentModel {
   const name = source.OPENAI_MODEL || "gpt-6-sol";
+  const baseURL = source.OPENAI_BASE_URL || defaultOpenAIBaseUrl;
   const openai = createOpenAICompatible({
     // Not "openai": for that provider name, eve adds options of the official OpenAI provider
     // (promptCacheKey, safetyIdentifier), which this provider sends as they are and the API refuses.
     name: "openai-compatible",
-    baseURL: source.OPENAI_BASE_URL || defaultOpenAIBaseUrl,
+    baseURL,
     apiKey: source.OPENAI_API_KEY || undefined,
     fetch: patientFetch,
     // Without it, the service does not count the tokens of an answer it streams: eve would never know
@@ -59,7 +61,10 @@ function openAIModel(source: NodeJS.ProcessEnv): AgentModel {
     modelContextWindowTokens: contextTokensOf("openai"),
     modelOptions: {
       providerOptions: {
-        openaiCompatible: reasoningEffort === undefined ? {} : { reasoningEffort },
+        openaiCompatible: {
+          ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+          ...storageOf(baseURL),
+        },
       },
     },
   };

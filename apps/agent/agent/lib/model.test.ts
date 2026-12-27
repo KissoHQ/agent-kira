@@ -89,6 +89,12 @@ describe("the model of the agent", () => {
     expect(call?.body).not.toHaveProperty("options");
   });
 
+  it("asks OpenAI not to keep the messages, whatever the settings of the account", () => {
+    const { modelOptions } = agentModel({ MODEL_PROVIDER: "openai", OPENAI_MODEL: "gpt-4.1-mini" });
+
+    expect(modelOptions).toEqual({ providerOptions: { openaiCompatible: { store: false } } });
+  });
+
   it("uses a larger window with a service of the OpenAI kind", () => {
     const { model, modelContextWindowTokens } = agentModel({ MODEL_PROVIDER: "openai" });
 

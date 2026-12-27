@@ -27,6 +27,14 @@ export function reasoningEffortOf(model: string): "none" | undefined {
   return reasoningModel.test(model) ? "none" : undefined;
 }
 
+// What tells OpenAI not to keep the messages in the logs of the project, whatever the settings of its
+// account. Its API keeps them otherwise when these settings say so. Another service may refuse a
+// field it does not know: it gets none.
+export function storageOf(baseUrl: string): { store?: false } {
+  const { hostname } = new URL(baseUrl);
+  return /(^|\.)api\.openai\.com$/.test(hostname) ? { store: false } : {};
+}
+
 // Why the service refused a call, without the texts it may quote.
 const refusalSchema = z.object({
   error: z.object({ code: z.string().nullish(), param: z.string().nullish() }),
@@ -70,6 +78,7 @@ export async function askOpenAI(
       model: options.model,
       temperature: 0,
       reasoning_effort: reasoningEffortOf(options.model),
+      ...storageOf(options.baseUrl),
       logprobs: true,
       response_format: {
         type: "json_schema",

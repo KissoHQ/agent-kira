@@ -3,7 +3,7 @@ import { z } from "zod";
 
 import { classificationPromptVersion, createClassifier } from "./classifier.ts";
 import { modelContextTokens, valueProbability } from "./ollama.ts";
-import { reasoningEffortOf } from "./openai.ts";
+import { reasoningEffortOf, storageOf } from "./openai.ts";
 
 // Splits an answer into tokens the way a model would return them, with one probability per token.
 function tokens(parts: [string, number][]) {
@@ -163,6 +163,7 @@ describe("createClassifier", () => {
       model: "gpt-test",
       temperature: 0,
       logprobs: true,
+      store: false,
       response_format: { type: "json_schema", json_schema: { name: "answer", strict: false } },
     });
     expect(request?.body).not.toHaveProperty("reasoning_effort");
@@ -206,6 +207,13 @@ describe("createClassifier", () => {
     expect(reasoning.map(reasoningEffortOf)).toEqual(reasoning.map(() => "none"));
     const others = ["gpt-4.1-mini", "gpt-4o", "ornith:9b", "my-gpt"];
     expect(others.map(reasoningEffortOf)).toEqual(others.map(() => undefined));
+  });
+
+  it("asks OpenAI alone not to keep the messages", () => {
+    const official = ["https://api.openai.com/v1", "https://eu.api.openai.com/v1/"];
+    expect(official.map(storageOf)).toEqual([{ store: false }, { store: false }]);
+    const others = ["http://127.0.0.1:8000/v1", "https://notapi.openai.com.example.org/v1"];
+    expect(others.map(storageOf)).toEqual([{}, {}]);
   });
 
   it("refuses an OpenAI answer without token probabilities", async () => {

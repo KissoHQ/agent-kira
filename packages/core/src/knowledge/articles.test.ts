@@ -159,6 +159,23 @@ describe("searchKnowledge", () => {
     expect((await search("openai")).map((hit) => hit.body.length)).toEqual([7900, 7900, 7900]);
   });
 
+  it("does not cut a link in half", async () => {
+    const embedder = wordEmbedder();
+    const link = "https://portail.kisso.example/aide/factures/2026";
+    const body = `Factures ${"x ".repeat(400)}`;
+    await saveArticle(getAppDatabase(), embedder, { ...invoices, body: `${body}${link} et après` });
+
+    const cutInTheLink = body.length + 30;
+    const hits = await searchKnowledge(
+      getAppDatabase(),
+      embedder,
+      await contactOf("PORTAL"),
+      "Factures",
+      cutInTheLink,
+    );
+    expect(hits[0]?.body).toBe(`${body.trim()} […]`);
+  });
+
   it("only compares vectors of the same model", async () => {
     await saveArticle(getAppDatabase(), wordEmbedder("old-model"), invoices);
 

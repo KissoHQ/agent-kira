@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { ModelProvider } from "../classification/model.ts";
 import type { Database } from "../db/client.ts";
 import { knowledgeArticles, projects } from "../db/schema.ts";
-import { cutText } from "../messages/inbox.ts";
+import { cutMark, cutText } from "../messages/inbox.ts";
 import type { Actor } from "../requests/turn.ts";
 import type { Embedder } from "./embedder.ts";
 
@@ -156,6 +156,15 @@ export async function searchKnowledge(
   );
 }
 
+// The beginning of a text, cut between two words: half a link would lead to another page.
+function beginningOf(text: string, maxLength: number): string {
+  if (text.length <= maxLength) {
+    return text;
+  }
+  const end = text.slice(0, maxLength - cutMark.length + 1).search(/\s\S*$/);
+  return end === -1 ? cutText(text, maxLength) : `${text.slice(0, end)}${cutMark}`;
+}
+
 // The best articles first, whole as long as they fit, then the beginning of the next one.
 function withinLength(hits: KnowledgeHit[], maxLength: number): KnowledgeHit[] {
   const given: KnowledgeHit[] = [];
@@ -164,7 +173,7 @@ function withinLength(hits: KnowledgeHit[], maxLength: number): KnowledgeHit[] {
     if (hit.body.length > left && left < shortestExtract) {
       break;
     }
-    const body = cutText(hit.body, left);
+    const body = beginningOf(hit.body, left);
     given.push({ ...hit, body });
     left -= body.length;
   }

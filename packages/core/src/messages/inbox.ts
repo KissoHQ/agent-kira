@@ -36,7 +36,7 @@ export interface ChannelMessage {
 // The original payload stays in `raw`, whole but for the emails cut by their size when read.
 export const maxBodyTextLength = 10_000;
 export const maxSubjectLength = 500;
-const cutMark = " […]";
+export const cutMark = " […]";
 
 // The sender of an email that could not be read. Its text gives the address it says it comes from.
 export const unreadableSender = "expéditeur inconnu";

@@ -11,6 +11,7 @@ import {
   organizations,
   projectChannels,
   projectContacts,
+  requestEmbeddings,
   requests,
   staffAccounts,
   staffSessions,
@@ -83,6 +84,18 @@ describe("application role", () => {
     await expect(
       db.execute(sql`alter table requests add column intruder int`),
     ).rejects.toMatchObject(permissionDenied);
+  });
+});
+
+describe("the vectors of the requests", () => {
+  it("are read and written by the server only", async () => {
+    await expect(getAppDatabase().select().from(requestEmbeddings)).rejects.toMatchObject(
+      permissionDenied,
+    );
+    expect(await getServerDatabase().select().from(requestEmbeddings)).toEqual([]);
+    await expect(getServerDatabase().delete(requestEmbeddings)).rejects.toMatchObject(
+      permissionDenied,
+    );
   });
 });
 

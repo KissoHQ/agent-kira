@@ -30,13 +30,12 @@ x-confined: &confined
   ulimits:
     core: 0
 
-# The web interface and the commands run on one image. A name in common has every update rebuild it for
-# all of them: Compose does not rebuild the image of tools, which up does not start.
+# The web interface and the commands run on one image, which migrate builds before they start: an update
+# renews it for all of them, tools included, which up does not start. Built by each of them, Docker would
+# build it several times at once under one name, and could refuse it.
 x-web-image: &web-image
   image: ${COMPOSE_PROJECT_NAME}-web
-  build:
-    context: .
-    target: web
+  pull_policy: never
 
 x-chat-model: &chat-model
   MODEL_PROVIDER: ${MODEL_PROVIDER:-}
@@ -82,7 +81,11 @@ services:
   # Applies the migrations and sets the passwords of the roles, then stops. The other services start
   # only once it succeeded, so they never run on a schema behind their code.
   migrate:
-    <<: [*confined, *web-image]
+    <<: *confined
+    image: ${COMPOSE_PROJECT_NAME}-web
+    build:
+      context: .
+      target: web
     command: ["node", "packages/core/scripts/migrate.ts"]
     environment:
       DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set in .env}

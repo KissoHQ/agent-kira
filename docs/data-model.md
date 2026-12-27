@@ -209,6 +209,18 @@ How far the agent has read an IMAP mailbox, so it finds the new emails even when
 
 It is not linked to the other tables.
 
+### `model_ends`
+
+The day the service that runs a model in use will stop it. The server asks the service each day, and only the server writes it; the web interface tells the administrators ([Web interface](../README.md#web-interface)).
+
+| Column    | Description                                                                          |
+| --------- | ------------------------------------------------------------------------------------ |
+| `use`     | `CHAT`, the model that writes and classifies, or `EMBEDDING`, the one of the vectors |
+| `model`   | Name of the model in the settings. Another model starts without a known end          |
+| `ends_on` | Day of the end, or null when the service announced none, as for a model of Ollama    |
+
+It is not linked to the other tables.
+
 ### `knowledge_articles`
 
 A help article of a project. The agent answers questions on how to use a product from the articles of the sender's projects ([decision 010](decisions/010-knowledge-base.md)).

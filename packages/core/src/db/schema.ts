@@ -4,6 +4,7 @@ import {
   boolean,
   check,
   customType,
+  date,
   foreignKey,
   index,
   integer,
@@ -409,6 +410,17 @@ export const requestEmbeddings = pgTable("request_embeddings", {
   // Hash of the text it was computed from: another title or summary asks for another vector.
   textHash: text("text_hash").notNull(),
   embedding: vector("embedding", { dimensions: embeddingDimensions }).notNull(),
+  updatedAt: updatedAt(),
+});
+
+// The day the service that runs a model in use will stop it, as the service announces it. The server
+// asks the service each day, and the web interface tells the administrators.
+export const modelEnds = pgTable("model_ends", {
+  // CHAT writes and classifies, EMBEDDING turns texts into vectors.
+  use: text("use", { enum: ["CHAT", "EMBEDDING"] }).primaryKey(),
+  model: text("model").notNull(),
+  // Null when the service announced none.
+  endsOn: date("ends_on", { mode: "string" }),
   updatedAt: updatedAt(),
 });
 

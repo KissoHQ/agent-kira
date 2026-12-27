@@ -16,6 +16,7 @@ declare module "vitest" {
 const tables = [
   schema.knowledgeArticles,
   schema.mailboxCursors,
+  schema.modelEnds,
   schema.staffSessions,
   schema.staffAccounts,
   schema.attachments,

@@ -273,11 +273,29 @@ describe("markDuplicate", () => {
       .orderBy(requests.number);
     expect(second?.duplicateOfRequestId).toBe(first?.id);
     expect(third?.duplicateOfRequestId).toBe(first?.id);
-    const marked = await getDatabase()
-      .select({ requestId: events.requestId, data: events.data })
-      .from(events)
-      .where(eq(events.type, "MARKED_DUPLICATE"));
-    expect(marked).toContainEqual({ requestId: third?.id, data: { duplicateOf: original } });
+    const change = { changes: { duplicateOf: { from: middle, to: original } } };
+    expect(await dataOf("UPDATED")).toEqual([change]);
+  });
+
+  it("keeps the reason why a duplicate waits when its original becomes a duplicate", async () => {
+    const original = await reviewedLater();
+    const middle = await reviewedLater();
+    const turn = classified(await turnFor(bruno, "Le portail plante."));
+    await createRequest(getAppDatabase(), turn, {});
+    const repeated = "REQ-0003";
+    await markDuplicate(getAppDatabase(), reviewer, { reference: repeated, duplicateOf: middle });
+    await forwardToTeam(getAppDatabase(), turn, { question: "C'est pour quand ?" });
+
+    await markDuplicate(getAppDatabase(), reviewer, { reference: middle, duplicateOf: original });
+    const { items } = await listReviewQueue(getAppDatabase());
+    await rejectDuplicate(getAppDatabase(), reviewer, { reference: repeated });
+
+    expect(items.find((item) => item.request.reference === repeated)?.reasons).toEqual([
+      "QUESTION_FOR_TEAM",
+    ]);
+    expect(
+      (await getDatabase().select().from(requests).where(eq(requests.number, 3)))[0],
+    ).toMatchObject({ needsReview: true, duplicateOfRequestId: null });
   });
 
   it("replaces a possible duplicate in the other direction", async () => {

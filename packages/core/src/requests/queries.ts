@@ -168,6 +168,7 @@ const isForTeam = or(
     eq(events.type, "REVIEW_REQUESTED"),
     sql`${events.data} @> '{"reason": "POSSIBLE_DUPLICATE"}'`,
   ),
+  sql`${events.data} #> '{changes,duplicateOf}' is not null`,
 );
 
 async function recentEvents(

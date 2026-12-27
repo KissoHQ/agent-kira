@@ -313,6 +313,10 @@ describe("a request the server found to repeat the one of someone else", () => {
         actorType: "AGENT",
         data: { reason: "POSSIBLE_DUPLICATE", duplicateOf: "REQ-0001", confidence: 0.9 },
       });
+    // The team then found that the other one repeats a third request.
+    await file(alice, { type: "BUG", title: "Panier plein", projectKey: "SHOP" });
+    const pair = { reference: "REQ-0001", duplicateOf: "REQ-0003" };
+    await markDuplicate(getAppDatabase(), { contactId: null }, pair);
     const turn = await turnFor(chloeEmail);
 
     const found = await findRequest(getAppDatabase(), turn, { reference: own });

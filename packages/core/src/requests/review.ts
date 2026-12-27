@@ -285,18 +285,12 @@ export function markDuplicate(
     const duplicateOf = formatReference(original.number);
     const changes = { duplicateOf: { from: formatReference(request.number), to: duplicateOf } };
     await tx.insert(events).values([
-      ...confirmed.map(({ id }) =>
-        Object.assign(
-          { requestId: id, type: "MARKED_DUPLICATE" as const, data: { duplicateOf } },
-          author,
-        ),
+      { ...author, requestId: request.id, type: "MARKED_DUPLICATE", data: { duplicateOf } },
+      // Nobody checked the others: they still wait for what they waited for, such as an answer to a
+      // question, or to be confirmed.
+      ...followers.map(({ id }) =>
+        Object.assign({ requestId: id, type: "UPDATED" as const, data: { changes } }, author),
       ),
-      // A possible duplicate is now one of the original: a person still has to say.
-      ...followers
-        .filter((row) => !row.duplicateConfirmed)
-        .map(({ id }) =>
-          Object.assign({ requestId: id, type: "UPDATED" as const, data: { changes } }, author),
-        ),
     ]);
     // The duplicates of this request follow the original themselves from now on.
     await followStatus(tx, original, confirmed, author);

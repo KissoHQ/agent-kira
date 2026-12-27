@@ -224,6 +224,16 @@ describe("loadEmailEnv", () => {
     expect(() => loadEmailEnv({ ...local, EMAIL_ADDRESS: "agent" })).toThrow(/EMAIL_ADDRESS/);
   });
 
+  it.each(["EMAIL_IMAP_PORT", "EMAIL_SMTP_PORT"])(
+    "rejects a port that does not exist: %s",
+    (name) => {
+      expect(loadEmailEnv({ ...local, [name]: "65535" })).toBeDefined();
+      for (const wrong of ["65536", "0"]) {
+        expect(() => loadEmailEnv({ ...local, [name]: wrong })).toThrow(new RegExp(name));
+      }
+    },
+  );
+
   it("reads the name of the trusted mail server, and nothing else", () => {
     expect(trusted("mx.google.com")?.EMAIL_TRUSTED_AUTHSERV_ID).toBe("mx.google.com");
     expect(trusted("")?.EMAIL_TRUSTED_AUTHSERV_ID).toBeUndefined();

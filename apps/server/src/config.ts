@@ -13,13 +13,15 @@ import {
 } from "@request-agent/core";
 import { z } from "zod";
 
+const port = z.coerce.number().int().min(1).max(65_535);
+
 const envSchema = z.object({
   // Level of the logs of the server: info by default, so the start of each channel is shown.
   LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).default("info"),
   // Address and port of /health and /ready. Only this machine, or its own container, by default:
   // they are read by the orchestrator, not published.
   SERVER_HOST: z.string().min(1).default("127.0.0.1"),
-  SERVER_PORT: z.coerce.number().int().min(1).max(65_535).default(4111),
+  SERVER_PORT: port.default(4111),
 });
 
 // The agent runs in its own process: the server calls it there, with its password.
@@ -74,9 +76,9 @@ const emailEnvSchema = z
     EMAIL_PASSWORD: z.string().min(1),
     EMAIL_ADDRESS: z.email(),
     EMAIL_IMAP_HOST: z.string().min(1),
-    EMAIL_IMAP_PORT: z.coerce.number().int().positive(),
+    EMAIL_IMAP_PORT: port,
     EMAIL_SMTP_HOST: z.string().min(1),
-    EMAIL_SMTP_PORT: z.coerce.number().int().positive(),
+    EMAIL_SMTP_PORT: port,
     EMAIL_SECURE: z.stringbool().default(true),
     // Compared with the name of the server alone: with anything else, nobody would be verified.
     EMAIL_TRUSTED_AUTHSERV_ID: z
@@ -150,7 +152,7 @@ const widgetEnvSchema = z.object({
   // body before its own limits. Only this machine by default: a reverse proxy
   // serves it over HTTPS, and a container sets the address to 0.0.0.0.
   WIDGET_HOST: z.string().min(1).default("127.0.0.1"),
-  WIDGET_PORT: z.coerce.number().int().min(1).max(65_535).default(4113),
+  WIDGET_PORT: port.default(4113),
   // Set to true only behind a reverse proxy that adds the address of the person to X-Forwarded-For,
   // so the limits of the widget count people and not the proxy.
   WIDGET_TRUST_PROXY: z.stringbool().default(false),

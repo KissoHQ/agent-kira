@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { openWidget } from "../../test/fake-page.ts";
+import { type FakeFetch, openWidget } from "../../test/fake-page.ts";
+import { identityHeader } from "./adapter.ts";
+import { maxFileBytes } from "./files.ts";
 
-const lost = "Connexion perdue.";
+const lost = "Réponse indisponible pour le moment.";
 const saved = [{ token: "token-of-paul", title: "Ma facture" }];
 
 function thread(texts: string[], waiting: boolean) {
@@ -20,13 +22,13 @@ function thread(texts: string[], waiting: boolean) {
 }
 
 // A server that answers what the test sets, and counts how many times it is read.
-function serverWith(first: () => Promise<Response>) {
+function serverWith(first: FakeFetch) {
   const server = {
     answer: first,
     reads: 0,
-    fetch: () => {
+    fetch: (...asked: Parameters<FakeFetch>) => {
       server.reads += 1;
-      return server.answer();
+      return server.answer(...asked);
     },
   };
   return server;
@@ -35,6 +37,13 @@ const gives =
   (body: unknown, status = 200) =>
   () =>
     Promise.resolve(Response.json(body, { status }));
+// A connection that stays open and says nothing: only the widget can end it.
+const isSilent: FakeFetch = (_url, init) =>
+  new Promise((_resolve, reject) => {
+    init?.signal?.addEventListener("abort", () => {
+      reject(new Error("The widget stopped waiting"));
+    });
+  });
 const isCut = () => Promise.reject(new TypeError("Failed to fetch"));
 
 async function openConversation(server: ReturnType<typeof serverWith>) {
@@ -128,5 +137,115 @@ describe("a conversation in the widget", () => {
 
     expect(page.read()).toContain("Cette conversation est introuvable.");
     expect(server.reads).toBe(1);
+  });
+
+  it("reads again when a connection stays silent, then at the usual pace", async () => {
+    const server = serverWith(gives(thread(["Ma facture est fausse"], true)));
+    const page = await openConversation(server);
+    server.answer = isSilent;
+    await page.wait(5000);
+    await page.wait(15_000);
+    expect(page.read()).toContain(lost);
+
+    server.answer = gives(thread(["Ma facture est fausse"], true));
+    await page.wait(5000);
+    server.answer = isCut;
+    await page.wait(5000);
+    const reads = server.reads;
+    await page.wait(5000);
+
+    expect(server.reads).toBe(reads + 1);
+  });
+});
+
+// The server takes the message, then does not answer when the conversation is read.
+const accepted: FakeFetch = (_url, init) =>
+  init?.method === "POST"
+    ? Promise.resolve(Response.json({ conversation: "token-of-paul" }, { status: 202 }))
+    : isCut();
+
+describe("a message written in the widget", () => {
+  it("is sent with the identity the application signed", async () => {
+    const asked: Parameters<FakeFetch>[] = [];
+    const page = openWidget(
+      [],
+      (...request) => {
+        asked.push(request);
+        return accepted(...request);
+      },
+      { userEmail: "paul@acme.example", userExpires: "1", userSignature: "abc", project: "PORTAL" },
+    );
+    await page.click("Nouvelle demande");
+    await page.send("Panne");
+
+    const [url, init] = asked[0] ?? [];
+    expect(url).toBe("https://kira.example/widget/messages");
+    const sent = new Headers(init?.headers).get(identityHeader) ?? "";
+    expect(Object.fromEntries(new URLSearchParams(sent))).toEqual({
+      email: "paul@acme.example",
+      expires: "1",
+      signature: "abc",
+      project: "PORTAL",
+    });
+  });
+
+  it("stays in its form when the network is cut, to be sent again", async () => {
+    const page = openWidget([], isCut);
+    await page.click("Nouvelle demande");
+    await page.send("Panne");
+
+    expect(page.read()).toContain("Connexion perdue. Vérifiez votre connexion, puis réessayez.");
+    expect(page.read()).toContain("Votre adresse e-mail");
+  });
+
+  it("tells that it was not sent to someone who went to another page meanwhile", async () => {
+    const late = Promise.withResolvers<Response>();
+    const page = openWidget(saved, () => late.promise);
+    await page.click("Nouvelle demande");
+    await page.send("Panne");
+    await page.click("Mes demandes");
+    late.reject(new TypeError("Failed to fetch"));
+    await page.wait(0);
+
+    expect(page.read()).toContain("Votre message n'est pas parti.");
+    expect(page.read()).toContain("Ma facture");
+  });
+
+  it("does not bring back someone who went to another page once it is sent", async () => {
+    const late = Promise.withResolvers<Response>();
+    const page = openWidget(saved, () => late.promise);
+    await page.click("Nouvelle demande");
+    await page.send("Panne");
+    await page.click("Mes demandes");
+    late.resolve(await accepted("", { method: "POST" }));
+    await page.wait(0);
+
+    expect(page.read()).toContain("Ma facture");
+    expect(page.read()).not.toContain(lost);
+  });
+
+  it("keeps the conversation on the screen when the network is cut after a reply", async () => {
+    const server = serverWith(gives(thread(["Ma facture est fausse", "Laquelle ?"], false)));
+    const page = await openConversation(server);
+    server.answer = accepted;
+
+    await page.send("Celle de mai");
+
+    expect(page.read()).toContain("Laquelle ?");
+    expect(page.read()).toContain(lost);
+  });
+
+  it("does not take a file the server would refuse", async () => {
+    let form: unknown;
+    const page = openWidget([], (url, init) => {
+      form ??= init?.body;
+      return accepted(url, init);
+    });
+    await page.click("Nouvelle demande");
+    const large = new File([new Uint8Array(maxFileBytes + 1)], "film.png");
+    await page.send("Panne", [large, new File(["ok"], "capture.png")]);
+
+    const files = form instanceof FormData ? form.getAll("files") : [];
+    expect(files.map((file) => (file instanceof File ? file.name : file))).toEqual(["capture.png"]);
   });
 });

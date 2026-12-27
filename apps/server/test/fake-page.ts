@@ -84,11 +84,15 @@ class FakeElement {
   }
 }
 
+export type FakeFetch = (url: string, init?: RequestInit) => Promise<Response>;
+
 export interface WidgetPage {
   // What the person reads in the panel.
   read: () => string;
   body: FakeElement;
   click: (label: string) => Promise<void>;
+  // Writes the message of the form shown, with files, and sends it.
+  send: (text: string, files?: File[]) => Promise<void>;
   // Lets this time pass, for the widget to read the conversation again.
   wait: (ms: number) => Promise<void>;
 }
@@ -100,16 +104,23 @@ const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
 // Its clock moves only when the test waits.
 export function openWidget(
   conversations: { token: string; title: string }[],
-  fetchPage: (url: string) => Promise<Response>,
+  fetchPage: FakeFetch,
+  // What the application gives for the person signed in.
+  dataset: Record<string, string> = {},
 ): WidgetPage {
   const page = new FakeElement("body");
   const script = Object.assign(new FakeElement("script"), {
     src: "https://kira.example/widget/widget.js",
-    dataset: {},
+    dataset,
   });
   let clock = 0;
   let lastTimer = 0;
   const timers = new Map<number, { at: number; run: () => void }>();
+  function startTimer(run: () => void, ms: number): number {
+    lastTimer += 1;
+    timers.set(lastTimer, { at: clock + ms, run });
+    return lastTimer;
+  }
   const context = createContext({
     HTMLScriptElement: FakeElement,
     document: {
@@ -121,14 +132,19 @@ export function openWidget(
     localStorage: { getItem: () => JSON.stringify(conversations), setItem: () => undefined },
     navigator: {},
     fetch: fetchPage,
-    AbortSignal,
+    // On the clock of the test.
+    AbortSignal: {
+      timeout: (ms: number) => {
+        const controller = new AbortController();
+        startTimer(() => controller.abort(), ms);
+        return controller.signal;
+      },
+    },
+    File,
+    FormData,
     URL,
     URLSearchParams,
-    setTimeout: (run: () => void, ms: number) => {
-      lastTimer += 1;
-      timers.set(lastTimer, { at: clock + ms, run });
-      return lastTimer;
-    },
+    setTimeout: startTimer,
     clearTimeout: (id: number) => timers.delete(id),
   });
   runInContext(widgetScript, context);
@@ -149,6 +165,20 @@ export function openWidget(
         throw new Error(`No button "${label}"`);
       }
       button.listeners.get("click")?.({});
+      await settle();
+    },
+    async send(text, files = []) {
+      const [form] = panel.all((element) => element.tag === "form");
+      if (form === undefined) {
+        throw new Error("No form");
+      }
+      for (const field of form.all((element) => element.tag === "textarea")) {
+        field.value = text;
+      }
+      const [picker] = form.all((element) => element.attributes.get("type") === "file");
+      Object.assign(picker ?? {}, { files });
+      picker?.listeners.get("change")?.({});
+      form.listeners.get("submit")?.({ preventDefault: () => undefined });
       await settle();
     },
     async wait(ms) {

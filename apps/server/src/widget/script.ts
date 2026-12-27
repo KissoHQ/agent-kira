@@ -1,3 +1,5 @@
+import { maxFileBytes, maxFiles } from "./files.ts";
+
 // Served as /widget/widget.js and embedded by an application with one script tag. It only collects
 // what the person writes and shows what the server answers: the agent decides everything. Its text
 // is only ever set with textContent, so nothing the server returns can run in the page.
@@ -16,9 +18,11 @@ export const widgetScript = String.raw`(() => {
   // While the server cannot be reached, each new try waits twice as long, up to this.
   const maxPollMs = 60_000;
   const readTimeoutMs = 15_000;
+  // Longer than the server waits for a message, which answers first.
+  const sendTimeoutMs = 330_000;
   // The limits of the server, shown before sending so a person does not pick a fourth file.
-  const maxFiles = 3;
-  const maxFileBytes = 5 * 1024 * 1024;
+  const maxFiles = ${maxFiles};
+  const maxFileBytes = ${maxFileBytes};
   const svgNamespace = "http://www.w3.org/2000/svg";
 
   // Drawn with strokes of the text color, on a 24 by 24 grid.
@@ -194,6 +198,7 @@ export const widgetScript = String.raw`(() => {
     ".primary:disabled { opacity: .65; cursor: wait; }",
     ".error { margin: 0; padding: 8px 10px; border-radius: 10px; background: #fdecea; color: #b3261e; font-size: 13px; }",
     ".error:empty { display: none; }",
+    ".unsent { margin: 0 18px 12px; }",
     ".back { display: inline-flex; align-items: center; gap: 4px; align-self: flex-start; border: none; padding: 0; background: none; color: #5b4bd5; font-size: 13px; font-weight: 600; }",
     ".back .icon { width: 16px; height: 16px; }",
     ".requests { position: sticky; top: -16px; z-index: 1; display: flex; flex-direction: column; gap: 8px; margin: -16px -18px 0; padding: 16px 18px 10px; background: linear-gradient(#fff 85%, rgba(255,255,255,0)); }",
@@ -266,6 +271,8 @@ export const widgetScript = String.raw`(() => {
   const body = element("div", { class: "body" });
   // Holds the reply of a conversation, below the messages, as in a chat.
   const footer = element("div", { class: "footer" });
+  // Tells about a message that was not sent once the person looks at something else.
+  const unsent = element("p", { class: "error unsent", role: "alert" });
   const panel = element(
     "section",
     { id: "panel", class: "panel", hidden: "", role: "dialog", "aria-labelledby": "title" },
@@ -286,6 +293,7 @@ export const widgetScript = String.raw`(() => {
       element("div", { class: "tabs" }, tabNew, tabMine),
     ),
     body,
+    unsent,
     footer,
   );
   root.append(element("style", { text: css }), launcher, panel);
@@ -294,6 +302,8 @@ export const widgetScript = String.raw`(() => {
   // Counts what the panel showed, so an answer that comes once the person looks at something else is
   // ignored.
   let view = 0;
+  // The conversation the panel shows, if any.
+  let displayed;
   function leaveView() {
     clearTimeout(poll);
     view += 1;
@@ -302,6 +312,7 @@ export const widgetScript = String.raw`(() => {
 
   function show(tab, ...content) {
     const shown = leaveView();
+    displayed = undefined;
     tabNew.setAttribute("aria-pressed", String(tab === tabNew));
     tabMine.setAttribute("aria-pressed", String(tab === tabMine));
     body.replaceChildren(...content);
@@ -452,6 +463,7 @@ export const widgetScript = String.raw`(() => {
       method: "POST",
       headers: identityHeaders(),
       body: form,
+      signal: AbortSignal.timeout(sendTimeoutMs),
     }).catch(() => {
       throw new Error("Connexion perdue. Vérifiez votre connexion, puis réessayez.");
     });
@@ -484,6 +496,7 @@ export const widgetScript = String.raw`(() => {
       submit.disabled = true;
       submit.firstChild.textContent = "Envoi…";
       error.textContent = "";
+      unsent.textContent = "";
       const asked = view;
       try {
         const payload = new FormData();
@@ -501,6 +514,10 @@ export const widgetScript = String.raw`(() => {
           showConversation(conversation);
         }
       } catch (failure) {
+        if (asked !== view) {
+          unsent.textContent = "Votre message n'est pas parti. " + failure.message;
+          return;
+        }
         error.textContent = failure.message;
         submit.disabled = false;
         submit.firstChild.textContent = submitText;
@@ -723,7 +740,7 @@ export const widgetScript = String.raw`(() => {
     const notice = element("p", {
       class: "error",
       role: "status",
-      text: "Connexion perdue. Nouvel essai automatique…",
+      text: "Réponse indisponible pour le moment. Nouvel essai automatique…",
     });
 
     function display(thread) {
@@ -737,6 +754,7 @@ export const widgetScript = String.raw`(() => {
       shown = content;
       const { items, reply } = render(thread, token);
       current = show(tabMine, ...items);
+      displayed = token;
       footer.replaceChildren(...reply);
       // The latest messages are at the bottom, above the reply.
       body.scrollTop = isReadingAbove ? scrollTop : body.scrollHeight;
@@ -752,8 +770,7 @@ export const widgetScript = String.raw`(() => {
         return;
       }
       if (outcome.isLost) {
-        if (shown === undefined) {
-          shown = "";
+        if (displayed !== token) {
           current = show(tabMine, backButton());
         }
         footer.replaceChildren(notice);
@@ -801,8 +818,12 @@ export const widgetScript = String.raw`(() => {
       launcher.focus();
     }
   });
-  tabNew.addEventListener("click", showForm);
-  tabMine.addEventListener("click", showList);
+  const goTo = (page) => () => {
+    unsent.textContent = "";
+    page();
+  };
+  tabNew.addEventListener("click", goTo(showForm));
+  tabMine.addEventListener("click", goTo(showList));
   document.body.append(host);
 })();
 `;

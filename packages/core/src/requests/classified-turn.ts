@@ -1,7 +1,7 @@
-import { and, type AnyColumn, desc, eq, inArray, isNull, lt, or, type SQL } from "drizzle-orm";
+import { and, type AnyColumn, desc, eq, inArray, isNull, lt, or, type SQL, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
-import type { Classification, Classifier } from "../classification/classifier.ts";
+import type { Classification, Classifier, EarlierRequest } from "../classification/classifier.ts";
 import type { Database } from "../db/client.ts";
 import { messages, requests } from "../db/schema.ts";
 import { cutText } from "../messages/inbox.ts";
@@ -14,6 +14,9 @@ import type { Turn } from "./turn.ts";
 const contextMessageCount = 4;
 const contextMessageLength = 600;
 const unclassifiedTitleLength = 80;
+// The latest requests of the sender given to the classifier, whatever their status: people also come
+// back to a problem that was closed.
+const earlierRequestCount = 10;
 
 // A turn whose message has been classified. Only code computes it: the language model receives the
 // result and cannot change the type, the confidence or the review it leads to.
@@ -110,6 +113,35 @@ export async function conversationContext(db: Database, turn: Turn): Promise<str
   return lines.join("\n");
 }
 
+// The requests that the sender of the message made themselves, latest first, but for the one this
+// message is already filed under. Nobody else's: the title and the summary written from them reach the
+// sender.
+async function earlierRequests(db: Database, turn: Turn): Promise<EarlierRequest[]> {
+  if (turn.actor.kind !== "contact") {
+    return [];
+  }
+  const rows = await db
+    .select({ number: requests.number, title: requests.title, status: requests.status })
+    .from(requests)
+    .where(
+      and(
+        eq(requests.requesterContactId, turn.actor.contactId),
+        visibleRequests(turn.actor),
+        sql`not exists (
+          select from ${messages} where ${messages.id} = ${turn.messageId}
+            and ${messages.requestId} = ${requests.id}
+        )`,
+      ),
+    )
+    .orderBy(desc(requests.updatedAt), desc(requests.number))
+    .limit(earlierRequestCount);
+  return rows.map(({ number, title, status }) => ({
+    reference: formatReference(number),
+    title,
+    status,
+  }));
+}
+
 export async function classifyTurn(
   db: Database,
   turn: Turn,
@@ -127,6 +159,7 @@ export async function classifyTurn(
   const classification = await options.classify({
     text,
     context: await conversationContext(db, turn),
+    requests: await earlierRequests(db, turn),
   });
   return {
     ...turn,

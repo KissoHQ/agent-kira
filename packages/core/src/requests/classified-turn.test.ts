@@ -9,7 +9,7 @@ import { seedDatabase } from "../db/seed.ts";
 import { storeOutboundMessage } from "../messages/inbox.ts";
 import { classifyTurn, conversationContext, unclassifiedTurn } from "./classified-turn.ts";
 import { createRequest, fileUnhandledMessage } from "./commands.ts";
-import { prepareTurn, type Trust } from "./turn.ts";
+import { prepareTurn, type Trust, type Turn } from "./turn.ts";
 
 const getDatabase = useTestDatabase();
 const getAppDatabase = useAppTestDatabase();
@@ -110,6 +110,19 @@ describe("unclassifiedTurn", () => {
   });
 });
 
+// The earlier requests that the classifier gets with this message.
+const asked = async (turn: Turn) => {
+  const inputs: ClassificationInput[] = [];
+  await classifyTurn(getAppDatabase(), turn, {
+    reviewThreshold: 0.7,
+    classify: (input) => {
+      inputs.push(input);
+      return Promise.resolve(classified(turn).classification);
+    },
+  });
+  return inputs[0]?.requests;
+};
+
 describe("classifyTurn", () => {
   it("classifies the subject and body of the message, with its conversation", async () => {
     await turnFor(bruno, "Le portail est lent.", "thread");
@@ -125,10 +138,40 @@ describe("classifyTurn", () => {
     });
 
     expect(inputs).toEqual([
-      { text: "Re: lenteur\n\nToujours lent.", context: "Sender: Le portail est lent." },
+      {
+        text: "Re: lenteur\n\nToujours lent.",
+        context: "Sender: Le portail est lent.",
+        requests: [],
+      },
     ]);
     expect(turn.reviewThreshold).toBe(0.7);
     expect(turn.messageText).toBe("Re: lenteur\n\nToujours lent.");
     expect(turn.classification.type).toBe("BUG");
+  });
+
+  it("gives the requests the sender made, latest first, and those of nobody else", async () => {
+    const file = async (sender: string, title: string) => {
+      const turn = await turnFor(sender, title, title);
+      await createRequest(getAppDatabase(), classified(turn, { title }), {});
+      return turn;
+    };
+    await file(bruno, "Portail lent");
+    await file(alice, "Panier vide sur SHOP");
+    const filed = await file(bruno, "Export en erreur");
+    await getDatabase()
+      .update(requests)
+      .set({ status: "CLOSED", updatedAt: new Date(0) })
+      .where(eq(requests.title, "Portail lent"));
+
+    expect(await asked(await turnFor(bruno, "Toujours lent.", "new"))).toEqual([
+      { reference: "REQ-0003", title: "Export en erreur", status: "NEW" },
+      { reference: "REQ-0001", title: "Portail lent", status: "CLOSED" },
+    ]);
+    // Handled again after a restart: its own request is not an earlier one.
+    expect(await asked(filed)).toEqual([
+      { reference: "REQ-0001", title: "Portail lent", status: "CLOSED" },
+    ]);
+    const forged = await storeMessage(getDatabase(), { sender: bruno, bodyText: "Et moi ?" });
+    expect(await asked(await turnOf(forged, "UNVERIFIED"))).toEqual([]);
   });
 });

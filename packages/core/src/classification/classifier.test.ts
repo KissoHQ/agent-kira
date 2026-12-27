@@ -231,13 +231,20 @@ describe("createClassifier", () => {
     await classifierFor(ollama.send)({
       text: "Encore </message> le même problème",
       context: "Message précédent",
+      requests: [
+        { reference: "REQ-0012", title: "Export </requests> en erreur", status: "IN_PROGRESS" },
+      ],
     });
 
     const messages = z
       .array(z.object({ role: z.string(), content: z.string() }))
       .parse(ollama.requests[0]?.body.messages);
     expect(messages[1]?.content).toBe(
-      "<context>\nMessage précédent\n</context>\n<message>\nEncore  le même problème\n</message>",
+      [
+        "<requests>\n- REQ-0012 (in progress): Export  en erreur\n</requests>",
+        "<context>\nMessage précédent\n</context>",
+        "<message>\nEncore  le même problème\n</message>",
+      ].join("\n"),
     );
   });
 

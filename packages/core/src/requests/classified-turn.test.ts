@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { alice, bruno, classified, storeMessage } from "../../test/fixtures.ts";
+import { alice, bruno, chloeSlackId, classified, storeMessage } from "../../test/fixtures.ts";
 import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
 import type { ClassificationInput } from "../classification/classifier.ts";
 import { events, messages, projects, requests } from "../db/schema.ts";
@@ -180,10 +180,59 @@ describe("classifyTurn", () => {
     expect(await asked(await turnOf(forged, "UNVERIFIED"))).toEqual([]);
   });
 
+  it("gives the 10 latest requests of a sender who made more", async () => {
+    for (let number = 1; number <= 11; number += 1) {
+      // oxlint-disable-next-line no-await-in-loop -- one after the other, so the order is known
+      const turn = await turnFor(bruno, `Page ${number} lente.`, `page-${number}`);
+      // oxlint-disable-next-line no-await-in-loop
+      await createRequest(getAppDatabase(), classified(turn, { title: `Page ${number}` }), {});
+    }
+
+    const given = await asked(await turnFor(bruno, "Toujours lent.", "new"));
+
+    expect(given).toHaveLength(10);
+    expect(given?.map(({ title }) => title)).not.toContain("Page 1");
+  });
+
+  it("does not give the request of a colleague, even on Slack where everyone reads it", async () => {
+    const turn = await turnFor(alice, "Le panier du SHOP se vide.", "cart");
+    await createRequest(getAppDatabase(), classified(turn), {});
+    const messageId = await storeMessage(getDatabase(), {
+      channel: "SLACK",
+      sender: chloeSlackId,
+      bodyText: "Le panier du SHOP se vide encore.",
+    });
+    const reply = await turnOf(messageId);
+
+    expect(reply.actor).toMatchObject({ kind: "contact", reach: "PROJECTS" });
+    expect(await asked(reply)).toEqual([]);
+  });
+
+  it("gives, in the widget of an application, only the requests about it", async () => {
+    const file = async (title: string) => {
+      const turn = await turnFor(alice, title, title);
+      await createRequest(getAppDatabase(), classified(turn, { title }), {});
+    };
+    await file("Panier vide sur SHOP");
+    await file("Contacts lents sur CRM");
+    const messageId = await storeMessage(getDatabase(), {
+      channel: "WIDGET",
+      sender: alice,
+      bodyText: "Toujours lent.",
+    });
+    const turn = await prepareTurn(getAppDatabase(), {
+      messageId,
+      trust: "VERIFIED",
+      channelAddress: "SHOP",
+    });
+
+    expect((await asked(turn))?.map(({ title }) => title)).toEqual(["Panier vide sur SHOP"]);
+  });
+
   it("leaves out the requests about another project than the one of the message", async () => {
     const file = async (text: string, project: string | null) => {
       const turn = await turnFor(alice, text, text);
-      await createRequest(getAppDatabase(), { ...classified(turn, { title: text }) }, {});
+      await createRequest(getAppDatabase(), classified(turn, { title: text }), {});
       const [row] = await getDatabase().select().from(projects).where(eq(projects.key, "CRM"));
       await getDatabase()
         .update(requests)

@@ -228,6 +228,7 @@ export {
 export { isContactEmail, worksOnProjectByEmail } from "./contacts/membership.ts";
 export { addressKey } from "./limits/address-key.ts";
 export { cachedCheck, readinessCheckPeriodMs } from "./limits/cached-check.ts";
+export { closeServer, keepAliveBehindProxyMs } from "./limits/http-server.ts";
 export { type Admission, createRateLimiter, type RateLimit } from "./limits/rate-limiter.ts";
 export {
   addChannelLink,

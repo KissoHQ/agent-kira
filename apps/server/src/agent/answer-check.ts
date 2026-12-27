@@ -18,6 +18,18 @@ export interface AnswerContext {
 // Longest answer sent, so a model that loops on its text cannot flood a thread.
 export const maxAnswerLength = 3000;
 
+// For the \b of a regular expression, a letter with an accent is not a letter: "corrigé." does not end
+// a word. Here \b is the edge of a word in any language.
+const wordCharacter = String.raw`[\p{L}\p{N}_]`;
+const wordEdge = `(?:(?<!${wordCharacter})(?=${wordCharacter})|(?<=${wordCharacter})(?!${wordCharacter}))`;
+
+function withWordEdges(pattern: RegExp): RegExp {
+  return new RegExp(
+    pattern.source.replaceAll(String.raw`\b`, wordEdge),
+    pattern.ignoreCase ? "iu" : "u",
+  );
+}
+
 // Codes of the database, which the sender must read in plain words. BUG reads the same in both.
 const enumCodes = [
   ...requestStatus.enumValues,
@@ -37,7 +49,7 @@ const internalWords = [
     `\\b(statut|status|priorité|priority)\\s*:?\\s*["'«“]?\\s*(${enumCodes.join("|")})\\b`,
     "i",
   ),
-];
+].map(withWordEdges);
 
 // Commitments that no part of the system keeps: nobody is notified when a request moves, and no
 // one is bound to answer by a date.
@@ -58,17 +70,17 @@ const promises = [
   // The same in the near future: "l'équipe technique va examiner", "ils vont corriger".
   /(?<!\p{L})(l'équipe(\s+\p{L}+)?|ils|elles|on|celle-ci|celui-ci|ceux-ci)\s+(va|vont)\s+(vous\s+|lui\s+|leur\s+|la\s+|le\s+|les\s+)?\p{L}+(er|ir|re)\b/iu,
   // What the sender will be told, whoever tells it: "et vous tiendra informé".
-  /\bvous (tiendr|informer|préviendr|recontacter|contacter|répondr)(a|ont)\b/iu,
+  /\bvous (tiendr|informer|préviendr|recontacter|contacter|répondr)(a|ont)\b/i,
   // A change announced as certain: "la priorité sera mise à jour".
   /\b(sera|seront)\s+(\p{L}+\s+)?(mise?s?|modifiée?s?|changée?s?|fermée?s?|clôturée?s?|corrigée?s?|résolue?s?|traitée?s?|examinée?s?)\b/iu,
-];
+].map(withWordEdges);
 
 const forwardClaims = [
   /\b(transmise?s?|transmets|transmettons|transférée?s?|relayée?s?)\b/i,
   /\b(passée?s?|signalée?s?) à l'équipe\b/i,
   /\bje (passe|transmets)\b/i,
   /\b(forwarded|passed (it |this |your [a-z]+ )?(on )?to the team)\b/i,
-];
+].map(withWordEdges);
 
 // The sender is always addressed formally, with "vous". Letters with accents are letters too, so
 // "requête" does not hold the word "te".
@@ -78,8 +90,9 @@ const informalAddress = /(?<!\p{L})(tu|te|ta|ton|tes|toi)(?!\p{L})|(?<!\p{L})t'/
 const courtesyTitle = /(?<!\p{L})(Madame|Monsieur|Mademoiselle|Mme|Mlle)(?!\p{L})|(?<!\p{L})M\.\s/u;
 
 // A new request is often described as "en cours", which the sender reads as handled.
-const inProgressClaim =
-  /\ben cours de traitement\b|\b(est|sont) (toujours )?en cours\b|\bin progress\b/i;
+const inProgressClaim = withWordEdges(
+  /\ben cours de traitement\b|\b(est|sont) (toujours )?en cours\b|\bin progress\b/i,
+);
 
 function unknownReferences(text: string, known: Set<number>): string[] {
   return Array.from(text.matchAll(/REQ-\d{1,9}/gi), (match) => match[0].toUpperCase()).filter(
@@ -92,8 +105,9 @@ function unknownReferences(text: string, known: Set<number>): string[] {
 
 // Why the answer cannot be sent, as feedback the model can act on. Empty when it can be sent.
 export function answerProblems(text: string, context: AnswerContext): string[] {
-  // Models write the typographic apostrophe as well: "l’équipe" is checked as "l'équipe".
-  const answer = text.trim().replaceAll("’", "'");
+  // The same words can be written with other characters: a typographic apostrophe, an accent apart
+  // from its letter, a line break or a space that does not break.
+  const answer = text.normalize("NFC").replaceAll("’", "'").replaceAll(/\s+/g, " ").trim();
   if (answer === "") {
     return ["The answer is empty. Write the answer to the sender."];
   }

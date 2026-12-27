@@ -76,6 +76,12 @@ describe("answerProblems", () => {
       "Ils vont corriger le bouton.",
       "Un développeur vous recontactera.",
       "L’équipe technique va examiner ce dysfonctionnement.",
+      "Le problème sera corrigé.",
+      "Il sera bientôt résolu, puis fermé.",
+      "Les boutons seront modifiés",
+      "La demande sera corrige\u0301e.",
+      "Vous serez\u00A0informé dès qu'elle avance.",
+      "Nous\nallons corriger cela.",
     ]) {
       expect(answerProblems(answer, context)).toHaveLength(1);
     }
@@ -85,6 +91,8 @@ describe("answerProblems", () => {
     for (const answer of [
       "Je n'ai pas cette information : votre question est transmise à l'équipe.",
       "Je passe votre demande à l'équipe.",
+      "Votre message est transféré à une personne.",
+      "Votre message est relayé.",
     ]) {
       expect(answerProblems(answer, context)).toHaveLength(1);
       expect(answerProblems(answer, { ...context, forwarded: true })).toEqual([]);
@@ -117,6 +125,8 @@ describe("answerProblems", () => {
       "Le système n'enregistre ni date prévue ni personne en charge pour cette demande.",
       "Elle a été classée en priorité haute automatiquement, à sa création.",
       "Votre requête REQ-0006 a été notée.",
+      "Une demande qui paraît proche existe : REQ-0006.",
+      "Le problème a été corrigé.",
     ]) {
       expect(answerProblems(answer, context)).toEqual([]);
     }

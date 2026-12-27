@@ -64,6 +64,34 @@ export async function saveArticle(
     });
 }
 
+export interface ArticleRow {
+  project: string;
+  source: string;
+  title: string;
+}
+
+export function listArticles(db: Database): Promise<ArticleRow[]> {
+  return db
+    .select({
+      project: projects.key,
+      source: knowledgeArticles.source,
+      title: knowledgeArticles.title,
+    })
+    .from(knowledgeArticles)
+    .innerJoin(projects, eq(projects.id, knowledgeArticles.projectId))
+    .orderBy(asc(projects.key), asc(knowledgeArticles.source));
+}
+
+// Removes the article that came from a source, such as one that is out of date: the agent no longer
+// answers from it. False when there is none. Only the owner of the database may delete an article.
+export async function removeArticle(db: Database, source: string): Promise<boolean> {
+  const removed = await db
+    .delete(knowledgeArticles)
+    .where(eq(knowledgeArticles.source, source))
+    .returning({ id: knowledgeArticles.id });
+  return removed.length > 0;
+}
+
 // The articles closest in meaning to a question, among the projects the sender works on. Anyone
 // else, such as an unverified sender, reads none.
 export async function searchKnowledge(

@@ -20,6 +20,7 @@
     "contact:erase": "node --env-file-if-exists=../../.env scripts/erase-contact.ts",
     "db:purge": "node --env-file-if-exists=../../.env scripts/purge.ts",
     "kb:import": "node --env-file-if-exists=../../.env scripts/import-knowledge.ts",
+    "kb:remove": "node --env-file-if-exists=../../.env scripts/remove-knowledge.ts",
     "eval:classification": "node --env-file-if-exists=../../.env scripts/eval-classification.ts",
     "eval:duplicates": "node --env-file-if-exists=../../.env scripts/eval-duplicates.ts"
   },

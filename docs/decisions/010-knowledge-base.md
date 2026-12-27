@@ -54,7 +54,7 @@ With `ornith:9b` and `qwen3-embedding:0.6b` on the development machine, the whol
 ## Consequences
 
 - Questions on how to use a product get an answer at once, without a person, when an article answers them.
-- An answer is only as good as the articles: they must be written and kept up to date by the team, outside this project.
+- An answer is only as good as the articles: they must be written and kept up to date by the team, outside this project. An article that is out of date is removed with `pnpm kb:remove`. The import does not remove the articles whose files are gone: run on the wrong folder, or on a part of the files, it would empty the knowledge base.
 - A support question answered from an article leaves no request. If the model judges wrongly that an article answers, the team does not see the question. The message is still stored with its conversation.
 - Articles longer than 8000 characters are refused: a long article mixes subjects and matches each question less well, so its author splits it. 8000 characters of the French demo articles take 2132 tokens, as measured with `/api/embed`, within the 4096 tokens of context that Ollama gives the model, as shown by `ollama ps`.
 - A second model runs in Ollama, `qwen3-embedding:0.6b`, which takes 1.2 GB more in memory once loaded, as shown by `ollama ps`. It must be pulled with `ollama pull qwen3-embedding:0.6b`. Another model of 1024 dimensions can be set with `OLLAMA_EMBEDDING_MODEL`.

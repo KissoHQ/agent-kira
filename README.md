@@ -318,7 +318,7 @@ The agent answers questions on how to use a product from the help articles of th
 pnpm kb:import --demo
 ```
 
-To load your own articles, write one Markdown file per article, in a folder per project key, with the title as the first `# ` heading, such as `help/PORTAL/factures.md`. Then run `pnpm kb:import help`. Running it again updates the articles of the same files. How the articles are searched, and why, is described in [decision 010](docs/decisions/010-knowledge-base.md).
+To load your own articles, write one Markdown file per article, in a folder per project key, with the title as the first `# ` heading, such as `help/PORTAL/factures.md`. Then run `pnpm kb:import help`. Running it again updates the articles of the same files. Deleting a file does not remove its article: `pnpm kb:remove` lists the articles in place, and `pnpm kb:remove PORTAL/factures.md` removes one that is out of date, so the agent no longer answers from it. How the articles are searched, and why, is described in [decision 010](docs/decisions/010-knowledge-base.md).
 
 ## Web widget
 

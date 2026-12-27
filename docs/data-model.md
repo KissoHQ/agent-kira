@@ -208,7 +208,7 @@ A help article of a project. The agent answers questions on how to use a product
 | `embedding_model` | Model that computed the vector. A search only compares vectors of its own model                                                     |
 | `embedding`       | Vector of 1024 numbers (pgvector), with an HNSW index for the cosine distance                                                       |
 
-Articles are added and updated with `pnpm kb:import`.
+Articles are added and updated with `pnpm kb:import`, and removed with `pnpm kb:remove`, which connects as the owner: the application roles cannot delete them.
 
 ## Conventions
 

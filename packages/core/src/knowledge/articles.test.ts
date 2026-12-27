@@ -5,7 +5,13 @@ import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
 import { embeddingDimensions, knowledgeArticles, projects } from "../db/schema.ts";
 import { seedDatabase } from "../db/seed.ts";
 import type { Actor } from "../requests/turn.ts";
-import { articleInput, saveArticle, searchKnowledge } from "./articles.ts";
+import {
+  articleInput,
+  listArticles,
+  removeArticle,
+  saveArticle,
+  searchKnowledge,
+} from "./articles.ts";
 import type { Embedder } from "./embedder.ts";
 
 const getDatabase = useTestDatabase();
@@ -146,6 +152,24 @@ describe("saveArticle", () => {
     const rows = await getDatabase().select().from(knowledgeArticles);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ title: "Factures en ligne", embeddingModel: "test-model" });
+  });
+
+  it("removes an article that is out of date, which the agent then no longer finds", async () => {
+    const embedder = wordEmbedder();
+    const kept = { ...invoices, source: "PORTAL/other.md" };
+    await saveArticle(getAppDatabase(), embedder, invoices);
+    await saveArticle(getAppDatabase(), embedder, kept);
+
+    expect(await removeArticle(getDatabase(), invoices.source)).toBe(true);
+    expect(await removeArticle(getDatabase(), invoices.source)).toBe(false);
+
+    expect(await listArticles(getDatabase())).toEqual([
+      { project: "PORTAL", source: kept.source, title: kept.title },
+    ]);
+    const actor = await contactOf("PORTAL");
+    expect(await searchKnowledge(getAppDatabase(), embedder, actor, invoices.title)).toHaveLength(
+      1,
+    );
   });
 
   it("refuses an unknown project", async () => {

@@ -4,11 +4,11 @@ This guide runs three scenarios, Email → Agent → Request, Slack → Agent �
 
 ## Before you start
 
-- The project is installed and configured as described in the [README](../README.md): `pnpm install`, `.env` created from `.env.example`, and the `ornith:9b` model pulled.
+- The project is installed and configured as described in the [README](../README.md): `pnpm install`, `.env` created from `.env.example`, and the `ornith:9b` model pulled, unless `.env` sets `MODEL_PROVIDER=openai`. The messages of the demonstration are then sent to that service, which is paid.
 - For the email scenario, `.env` keeps the values of the local mail server, with `EMAIL_TRUST_LOCAL_SENDERS=true`, so the fictitious senders count as verified.
 - For the Slack scenario, the Slack app is created and its two tokens are set in `.env`, as described in [Connecting Slack](../README.md#connecting-slack).
 
-On a CPU, each answer of the agent takes 2 to 7 minutes. A computer that goes to sleep pauses the agent: keep it awake during the demonstration.
+With Ollama on a CPU, each answer of the agent takes 2 to 7 minutes. A computer that goes to sleep pauses the agent: keep it awake during the demonstration.
 
 ## 1. Prepare the data
 
@@ -20,18 +20,18 @@ pnpm kb:import --demo
 pnpm staff:add --email dana.support@team.example --name "Dana Support" --role admin
 ```
 
-The demo data holds three projects and three contacts, described in [the data model](data-model.md#demo-data). Bruno Leroy works on the PORTAL project only. Alice Martin works on SHOP and CRM, so the project of her messages is ambiguous. `pnpm kb:import --demo` loads 10 fictitious help articles of the three projects, with Ollama running. The last command creates the account of a fictitious team member, administrator of the web interface, and asks for a password of at least 15 characters.
+The demo data holds three projects and three contacts, described in [the data model](data-model.md#demo-data). Bruno Leroy works on the PORTAL project only. Alice Martin works on SHOP and CRM, so the project of her messages is ambiguous. `pnpm kb:import --demo` loads 10 fictitious help articles of the three projects, with the embedding model of `.env` within reach. The last command creates the account of a fictitious team member, administrator of the web interface, and asks for a password of at least 15 characters.
 
 ## 2. Start the services
 
 Use four terminals, from the root of the project:
 
-| Terminal | Command                                    | Ready when                                                             |
-| -------- | ------------------------------------------ | ---------------------------------------------------------------------- |
-| 1        | `ollama serve`, unless Ollama already runs | `curl http://127.0.0.1:11434/api/version` answers                      |
-| 2        | `pnpm build`, then `pnpm agent`            | The log shows `Listening on: http://127.0.0.1:4120/`                   |
-| 3        | `pnpm dev`                                 | The log shows `Email adapter listening`, and `Slack adapter listening` |
-| 4        | `pnpm web`                                 | The log shows `Web interface listening on http://127.0.0.1:4112`       |
+| Terminal | Command                                                   | Ready when                                                             |
+| -------- | --------------------------------------------------------- | ---------------------------------------------------------------------- |
+| 1        | `ollama serve`, unless Ollama already runs or is not used | `curl http://127.0.0.1:11434/api/version` answers                      |
+| 2        | `pnpm build`, then `pnpm agent`                           | The log shows `Listening on: http://127.0.0.1:4120/`                   |
+| 3        | `pnpm dev`                                                | The log shows `Email adapter listening`, and `Slack adapter listening` |
+| 4        | `pnpm web`                                                | The log shows `Web interface listening on http://127.0.0.1:4112`       |
 
 Open `http://127.0.0.1:4112` in Chrome or Firefox, and sign in as `dana.support@team.example`.
 
@@ -151,7 +151,7 @@ The agent adds 👀 to the message, then answers in its thread with the referenc
 2. Open Alice's request, choose the project SHOP under **Valider ou corriger**, and select **Valider la demande**.
 3. The request leaves the queue. Its history ends with `Revue faite · Dana Support`, with the change of project.
 
-**Changer le statut** follows a request over time, for instance to `En cours` then `Résolue`, and **Marquer comme doublon** closes a request that repeats another one. Both are recorded with the person who made them.
+**Changer le statut** follows a request over time, for instance to `En cours` then `Résolue`, and **Marquer comme doublon** links a request to the one it repeats, whose status it then follows. Both are recorded with the person who made them.
 
 ## Automated version
 

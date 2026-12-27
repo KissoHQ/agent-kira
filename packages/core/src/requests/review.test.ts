@@ -1,5 +1,5 @@
 import { and, eq, sql } from "drizzle-orm";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
 import { alice, bruno, classified, storeMessage } from "../../test/fixtures.ts";
@@ -62,11 +62,15 @@ async function reviewedLater(): Promise<string> {
   return request.reference;
 }
 
-const flood = async (sender: string, limit: "SENDER" | "SHARED" = "SENDER") =>
+const flood = async (
+  sender: string,
+  limit: "SENDER" | "SHARED" = "SENDER",
+  trust: Trust = "VERIFIED",
+) =>
   fileMessageBeyondLimit(
     getAppDatabase(),
-    classified(await turnFor(sender, "Encore un message.")),
-    "VERIFIED",
+    classified(await turnFor(sender, "Encore un message.", trust)),
+    trust,
     limit,
   );
 
@@ -790,6 +794,43 @@ describe("closeGathered", () => {
 
     await closeGathered(getAppDatabase(), reviewer, seenNow(), "SHARED");
     expect(await statuses()).toEqual(["CLOSED", "CLOSED"]);
+  });
+
+  it("keeps apart a client under whose address someone else wrote too much", async () => {
+    await flood("paul@shop.example", "SHARED", "UNVERIFIED");
+    await flood("paul@shop.example", "SENDER", "UNVERIFIED");
+
+    expect(await countGathered(getAppDatabase(), seenNow())).toEqual({ SENDER: 0, SHARED: 1 });
+  });
+
+  it("keeps a request that gets a message while the others are being closed", async () => {
+    await flood("eve@evil.example");
+    const isAdded = Promise.withResolvers<undefined>();
+    const isOver = Promise.withResolvers<undefined>();
+    // The message is stored, and not committed yet, when the person closes the requests.
+    const adding = getDatabase().transaction(async (tx) => {
+      const [request] = await tx.select().from(requests).for("update");
+      isAdded.resolve(undefined);
+      await isOver.promise;
+      await tx.execute(sql`
+        insert into events (request_id, type, actor_type, data, created_at)
+        values (${request?.id}, 'MESSAGE_ADDED', 'AGENT', '{}', clock_timestamp())
+      `);
+    });
+    await isAdded.promise;
+    const closing = closeGathered(getAppDatabase(), reviewer, seenNow(), "SENDER");
+    await vi.waitFor(async () => {
+      const { rows } = await getDatabase().execute(
+        sql`select from pg_stat_activity
+            where datname = current_database() and wait_event_type = 'Lock'`,
+      );
+      expect(rows).toHaveLength(1);
+    }, 5000);
+    isOver.resolve(undefined);
+    await adding;
+
+    expect(await closing).toBe(0);
+    expect(await statuses()).toEqual(["NEW"]);
   });
 
   it("keeps a request that got a message the person did not see", async () => {

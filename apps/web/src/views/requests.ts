@@ -206,8 +206,9 @@ function gatheredCard({ counts, seenAt }: Gathered): Fragment | string {
       counts.SENDER === 0
         ? ""
         : html`<p>
-              ${plural(counts.SENDER, "demande vient", "demandes viennent")} de personnes qui ont
-              écrit trop de messages. Si c'est une attaque, fermez tout d'un coup.
+              ${plural(counts.SENDER, "demande vient", "demandes viennent")} de personnes dont
+              l'adresse est prouvée et qui ont écrit trop de messages. Si c'est une attaque, fermez
+              tout d'un coup.
             </p>
             ${closeForm(counts.SENDER, "SENDER", seenAt)}`
     }
@@ -215,8 +216,8 @@ function gatheredCard({ counts, seenAt }: Gathered): Fragment | string {
       counts.SHARED === 0
         ? ""
         : html`<p>
-              ${plural(counts.SHARED, "demande est arrivée", "demandes sont arrivées")} alors que la
-              limite commune à plusieurs inconnus était atteinte.
+              ${plural(counts.SHARED, "demande vient", "demandes viennent")} d'une adresse que rien
+              ne prouve, ou d'un moment où la limite commune à plusieurs inconnus était atteinte.
               <strong>Un vrai client peut être parmi elles</strong> : parcourez la liste avant de
               fermer.
             </p>

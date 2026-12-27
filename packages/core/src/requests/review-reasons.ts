@@ -21,11 +21,16 @@ export const isBeyondLimit = sql<boolean>`(exists (
 // share with others, who may have used it all.
 export type MessageLimit = "SENDER" | "SHARED";
 
-// Whether the sender of a request wrote too much. When the limit was not recorded, nothing says so.
-export const isBeyondOwnLimit = sql<boolean>`exists (
+// Whether the sender of a request is proved to have written too much. Anyone can write under an address
+// that nothing proves, and use up the limit of its owner.
+export const isBeyondOwnLimit = sql<boolean>`(exists (
   select from ${events}
   where ${events.requestId} = ${requests.id} and ${events.data} @> '{"limit": "SENDER"}'
-)`;
+) and exists (
+  select from ${events}
+  where ${events.requestId} = ${requests.id} and ${events.type} = 'CLASSIFIED'
+    and ${events.data} @> '{"trust": "VERIFIED"}'
+))`;
 
 const classifiedData = z
   .object({ reviewReasons: z.array(z.string()).default([]) })

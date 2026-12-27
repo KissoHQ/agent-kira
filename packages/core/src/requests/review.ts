@@ -512,8 +512,8 @@ export async function countGathered(db: Database, seenAt: Date): Promise<Gathere
 }
 
 // After a flood, a person closes at once the requests it left at the end of the review queue: those
-// of the senders who wrote too much, or those of everyone who wrote once a shared limit was reached,
-// among whom may be people who did nothing wrong. Those that changed since the person opened the queue
+// of the senders proved to have written too much, or all the others, among whom may be people who did
+// nothing wrong. Those that changed since the person opened the queue
 // stay. Returns how many were closed.
 export function closeGathered(
   db: Database,
@@ -522,13 +522,26 @@ export function closeGathered(
   limit: MessageLimit,
 ): Promise<number> {
   return db.transaction(async (tx) => {
-    const rows = await tx
-      .select({ id: requests.id, status: requests.status })
+    const locked = await tx
+      .select({ id: requests.id })
       .from(requests)
       .where(gatheredBefore(seenAt, limit))
       .orderBy(asc(requests.number))
       .limit(closedAtOnce)
       .for("update");
+    // Read again once locked: a message may have been added while this one waited.
+    const rows = await tx
+      .select({ id: requests.id, status: requests.status })
+      .from(requests)
+      .where(
+        and(
+          gatheredBefore(seenAt, limit),
+          inArray(
+            requests.id,
+            locked.map((row) => row.id),
+          ),
+        ),
+      );
     if (rows.length === 0) {
       return 0;
     }

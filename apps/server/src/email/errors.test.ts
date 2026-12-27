@@ -16,6 +16,10 @@ describe("isPermanentSmtpError", () => {
     expect(isPermanentSmtpError(smtpError(451, "RCPT TO"))).toBe(false);
     expect(isPermanentSmtpError(smtpError(503, "DATA"))).toBe(false);
     expect(isPermanentSmtpError(smtpError(535, "AUTH PLAIN"))).toBe(false);
+    const tooManyToday = "550-5.4.5 Daily user sending limit exceeded.";
+    expect(
+      isPermanentSmtpError(Object.assign(smtpError(550, "DATA"), { response: tooManyToday })),
+    ).toBe(false);
     expect(isPermanentSmtpError(new Error("connect ECONNREFUSED"))).toBe(false);
   });
 });

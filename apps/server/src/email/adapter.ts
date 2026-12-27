@@ -203,19 +203,21 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
   function answerText(
     email: StoredEmail,
     messageId: string,
-    { trust, isForged = false }: Identity,
+    identity: Identity,
     reply: string,
     reference: string | undefined,
   ): string | undefined {
-    if (isForged) {
+    if (identity.isForged === true) {
       logger.info(`No answer to message ${messageId}: DMARC failed for the domain of its sender`);
       return undefined;
     }
-    if (!replies.take(email.from, trust)) {
-      logger.info(`No answer to message ${messageId}: its sender reached the limit of answers`);
+    if (!replies.take(email.from, identity)) {
+      logger.info(
+        `No answer to message ${messageId}: its sender, or strangers together, reached the limit of answers`,
+      );
       return undefined;
     }
-    return trust === "VERIFIED" ? reply : acknowledgementOf(reference);
+    return identity.trust === "VERIFIED" ? reply : acknowledgementOf(reference);
   }
 
   // Undefined when the sender cannot be checked now: the check is made again later. The log names the

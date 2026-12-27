@@ -68,7 +68,11 @@ export function describeError(error: unknown): string {
 
 // The same with where the code failed, for an unexpected failure.
 export function describeFailure(error: unknown): string {
-  const stack = error instanceof Error ? (error.stack ?? "") : "";
-  const frames = stack.split("\n").filter((line) => /^\s+at /.test(line));
+  const { stack = "", message = "" } = error instanceof Error ? error : {};
+  // The stack starts with the message, whose lines can look like the ones that follow.
+  const start = stack.indexOf(message);
+  const frames = (start === -1 ? "" : stack.slice(start + message.length))
+    .split("\n")
+    .filter((line) => /^\s+at /.test(line));
   return [describeError(error), ...frames.slice(0, maxFrames)].join("\n");
 }

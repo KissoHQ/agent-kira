@@ -96,4 +96,13 @@ describe("describeFailure", () => {
     expect(frames.length).toBeGreaterThan(0);
     expect(frames.every((frame) => /^\s+at /.test(frame))).toBe(true);
   });
+
+  it("leaves out the lines of a text that look like the ones of a stack", () => {
+    const failure = new Error("Refused: Bonjour\n    at Paul's desk, code 1234\n    at 10:00");
+
+    const [, ...frames] = describeFailure(failure).split("\n    at ").slice(2);
+
+    expect(frames.length).toBeGreaterThan(0);
+    expect(frames.join(" ")).not.toContain("1234");
+  });
 });

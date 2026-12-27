@@ -236,6 +236,13 @@ export async function erasePerson(
       );
     }
     if (requestIds.length > 0) {
+      // Locked in the order of their numbers, as everywhere, so two actions cannot block each other.
+      await tx
+        .select({ id: requests.id })
+        .from(requests)
+        .where(inArray(requests.id, requestIds))
+        .orderBy(requests.number)
+        .for("update");
       await tx
         .update(requests)
         .set({ title: erasedTitle, summary: null, description: null })

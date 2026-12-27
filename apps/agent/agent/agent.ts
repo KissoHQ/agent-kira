@@ -1,5 +1,5 @@
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
-import { defaultOpenAIBaseUrl, modelContextTokens } from "@request-agent/core";
+import { defaultOpenAIBaseUrl, modelContextTokens, patientFetch } from "@request-agent/core";
 import { defineAgent } from "eve";
 import { createOllama } from "ollama-ai-provider-v2";
 
@@ -15,6 +15,7 @@ function ollamaModel() {
     baseURL: process.env.OLLAMA_BASE_URL,
     headers:
       apiKey === undefined || apiKey === "" ? undefined : { authorization: `Bearer ${apiKey}` },
+    fetch: patientFetch,
   });
   return ollama(process.env.OLLAMA_MODEL ?? "ornith:9b");
 }

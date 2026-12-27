@@ -108,6 +108,7 @@ export {
 export type { MessageLimit } from "./requests/review-reasons.ts";
 export type { RequestView, Result } from "./requests/views.ts";
 export { wrapUntrusted } from "./untrusted.ts";
+export { patientFetch } from "./classification/patient-fetch.ts";
 export {
   cutText,
   unreadableSender,

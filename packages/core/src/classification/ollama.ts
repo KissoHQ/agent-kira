@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { patientFetch } from "./patient-fetch.ts";
+
 export interface OllamaOptions {
   // Ollama API endpoint, ending with /api.
   baseUrl: string;
@@ -38,7 +40,7 @@ export async function askOllama(
   options: OllamaOptions,
   request: { system: string; user: string; format: unknown },
 ): Promise<{ content: string; logprobs: Logprobs }> {
-  const send = options.fetch ?? fetch;
+  const send = options.fetch ?? patientFetch;
   const response = await send(`${options.baseUrl}/chat`, {
     method: "POST",
     headers: ollamaHeaders(options.apiKey),

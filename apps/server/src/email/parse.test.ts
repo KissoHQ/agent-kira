@@ -5,6 +5,9 @@ import { describe, expect, it } from "vitest";
 import { rawEmail } from "../../test/emails.ts";
 import { defaultReadingLimits, parseEmail, UnreadableEmailError } from "./parse.ts";
 
+// A reader that gives the email at once, then never ends.
+const endlessReader = new URL("../../test/endless-reader.ts", import.meta.url);
+
 // An email of the largest size read, made of short lines: it takes seconds to read.
 const slowEmail = new TextEncoder().encode(
   `From: alice.martin@acme.example\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n\r\n${"--c\r\n".repeat(5_000_000)}`,
@@ -284,7 +287,10 @@ describe("parseEmail", () => {
 
   it("reads one email at a time, since a large one takes much memory", async () => {
     const order: string[] = [];
-    const slow = parseEmail(slowEmail, { readMs: 200 }).catch(() => order.push("slow"));
+    // Longer than the reading of the next one, which would end first if it did not wait.
+    const slow = parseEmail(new Uint8Array(1), { quoteMs: 2000 }, endlessReader).then(() =>
+      order.push("slow"),
+    );
     const next = parseEmail(await rawEmail({})).then(() => order.push("next"));
 
     await Promise.all([slow, next]);
@@ -316,6 +322,14 @@ describe("parseEmail", () => {
     expect(email.historyKeptBecause).toBe("not found within 1 ms");
   });
 
+  it("counts the time to find the quoted history apart from the time to read the email", async () => {
+    const limits = { readMs: 3000, quoteMs: 3500 };
+
+    const email = await parseEmail(new Uint8Array(1), limits, endlessReader);
+
+    expect(email.historyKeptBecause).toBe("not found within 3500 ms");
+  }, 15_000);
+
   it("gets an email with large headers before the search of its quoted history starts", async () => {
     // More than the system carries at once between two processes.
     const source = new TextEncoder().encode(
@@ -328,9 +342,7 @@ describe("parseEmail", () => {
   });
 
   it("stops the process that reads once it is over, even when it is busy", async () => {
-    const program = new URL("../../test/endless-reader.ts", import.meta.url);
-
-    const email = await parseEmail(new Uint8Array(1), { quoteMs: 50 }, program);
+    const email = await parseEmail(new Uint8Array(1), { quoteMs: 50 }, endlessReader);
 
     // Signal 0 only asks whether the process exists.
     expect(() => process.kill(Number(email.text), 0)).toThrow("ESRCH");
@@ -444,7 +456,7 @@ describe("parseEmail", () => {
   ])("refuses to guess the sender in %s", async (from) => {
     const source = new TextEncoder().encode(`From: ${from}\r\n\r\nBonjour`);
 
-    await expect(parseEmail(source)).rejects.toThrow(/no sender/);
+    await expect(parseEmail(source)).rejects.toThrow(/no sender, several/);
   });
 
   it.each([
@@ -457,11 +469,21 @@ describe("parseEmail", () => {
     expect((await parseEmail(source)).from).toBe(address);
   });
 
+  it("takes the longest address that can be written to", async () => {
+    const longest = `${"a".repeat(241)}@acme.example`;
+    const source = new TextEncoder().encode(`From: <${longest}>\r\n\r\nBonjour`);
+
+    expect(longest).toHaveLength(254);
+    expect((await parseEmail(source)).from).toBe(longest);
+  });
+
   it.each([
     "<vic\u200Btim@acme.example>",
     "<victim@acme.example/evil>",
+    "<victim@acme%2Eexample>",
     "<victim@>",
-    `<${"a".repeat(250)}@acme.example>`,
+    // One character more than an address can have.
+    `<${"a".repeat(242)}@acme.example>`,
     // Two headers: each server could read another one.
     "<alice@acme.example>\r\nFrom: <mallory@evil.example>",
     "client@x.example <form@site.example>\r\nFrom: client@x.example <mallory@evil.example>",
@@ -471,7 +493,7 @@ describe("parseEmail", () => {
   ])("refuses an address that is not usable, or two senders: %j", async (from) => {
     const source = new TextEncoder().encode(`From: ${from}\r\n\r\nBonjour`);
 
-    await expect(parseEmail(source)).rejects.toThrow(/no sender/);
+    await expect(parseEmail(source)).rejects.toThrow(/no sender, several/);
   });
 
   it("reads parts inside each other up to 50 levels, and refuses an email with more", async () => {
@@ -530,6 +552,6 @@ describe("parseEmail", () => {
       "To: agent@requests.example\r\nSubject: Test\r\n\r\nBonjour\r\n",
     );
 
-    await expect(parseEmail(source)).rejects.toThrow(/no sender/);
+    await expect(parseEmail(source)).rejects.toThrow(/no sender, several/);
   });
 });

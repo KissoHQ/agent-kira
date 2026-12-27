@@ -211,7 +211,7 @@ async function readEmail(source: Uint8Array): Promise<ParsedEmail> {
     senders.length === 1 && addressParser(sender?.value ?? "", { flatten: true }).length === 1;
   const from = isOneSender ? addressIn(email.from ?? {}, sender?.value) : "";
   if (from === "") {
-    throw new Error("The email has no sender address");
+    throw new Error("The email has no sender, several, or one whose address cannot be used");
   }
   const fullText = (email.text ?? (email.html === undefined ? "" : htmlToText(email.html))).slice(
     0,

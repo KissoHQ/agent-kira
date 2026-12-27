@@ -1,5 +1,5 @@
 // Measures the classifier on the labeled evaluation messages, with the real model. It is slow on a
-// CPU, so it is not part of the tests. Usage: pnpm eval:classification [dev|holdout] [--alone]
+// CPU, so it is not part of the tests. Usage: pnpm eval:classification [dev|holdout|hard] [--alone]
 // With --alone, the model does not get the requests that the sender already made.
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";

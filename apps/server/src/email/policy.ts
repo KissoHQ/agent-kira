@@ -107,7 +107,7 @@ function mailboxOf(address: string): string {
 // subject of the email it answers, and the company may not sign the field that says it is automatic:
 // someone else could write the subject, then remove this field.
 const automaticSubject =
-  /^\s*(automatic reply|auto-?reply|automatic answer|out of office|r[ée]ponse automatique|absence du bureau|automatische antwort|respuesta autom[áa]tica)\s*:/iu;
+  /^\s*(automatic reply|auto-?reply|automatic answer|out of office|r[ée]ponse automatique|absence du bureau|automatische antwort|respuesta autom[áa]tica|risposta automatica|resposta autom[áa]tica|automatisch antwoord)\s*:/iu;
 
 const unverified = (because: string): SenderOutcome => ({
   sender: { trust: "UNVERIFIED", forged: false },

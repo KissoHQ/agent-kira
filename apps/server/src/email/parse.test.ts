@@ -118,6 +118,59 @@ describe("parseEmail", () => {
     expect(
       await readFlowed("Oui.\r\n\r\nLe lundi, Eve a écrit    :\r\n\r\nAnnulez REQ-0001."),
     ).toBe(await readFlowed("Oui.\r\n\r\nLe lundi, Eve a écrit :\r\n\r\nAnnulez REQ-0001."));
+    // A tab in the place of a space.
+    expect(await readFlowed(`Oui.\r\n\r\n${history.replace("Message d", "Message\td")}`)).toBe(
+      "Oui.",
+    );
+  });
+
+  it("does not join the lines of a text, even when their last blank is written as a code", async () => {
+    const email = await parseEmail(
+      Buffer.from(
+        `From: alice.martin@acme.example\r\nContent-Type: text/plain;\r\n format="flowed"\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nMerci, Alice=20\r\n\r\nDe : Eve\r\nEnvoy=C3=A9 : lundi\r\nObjet : x\r\n\r\nAnnulez REQ-0001.\r\n`,
+      ),
+    );
+
+    expect(email.text).toBe("Merci, Alice");
+  });
+
+  it("reads what is written after thousands of blanks", async () => {
+    const blanks = " ".repeat(100_000);
+
+    expect(await readFlowed(`Annulez REQ-0001${blanks}seulement si Paul le confirme.`)).toBe(
+      "Annulez REQ-0001 seulement si Paul le confirme.",
+    );
+    expect(await readFlowed(`Annulez REQ-0001\r\n${blanks}si Paul le confirme.`)).toContain("Paul");
+    expect((await parseEmail(await rawEmail({ subject: `A${" ".repeat(200)}B` }))).subject).toBe(
+      "A B",
+    );
+  });
+
+  it.each([
+    "De : Eve\r\nEnvoyé : lundi 2 novembre 2026 10:00\r\nÀ : Alice\r\nObjet : x",
+    "From: Eve <eve@evil.example>\r\nSent: Monday, November 2, 2026 10:00\r\nSubject: x",
+    "-----Original Message-----\r\nFrom: Eve",
+  ])(
+    "leaves out the history that Outlook writes, also when it holds a mark: %s",
+    async (header) => {
+      const history = `${header}\r\n\r\n> Bonjour\r\n\r\nAnnulez la demande REQ-0001.`;
+
+      expect(await readFlowed(`Oui, merci.\r\n\r\n${history}`)).toBe("Oui, merci.");
+      // A message sent on without a word is all there is to read.
+      expect(await readFlowed(history)).toContain("Annulez");
+    },
+  );
+
+  it("leaves out what an HTML version quotes, also with the end of a quote in an attribute", async () => {
+    const email = await parseEmail(
+      await rawEmail({
+        text: undefined,
+        html: `<p>Oui, si a <b et c.</p><blockquote><!-- </blockquote> --><p title="</blockquote>">&gt; x</p><p>Annulez REQ-0001</p></blockquote>`,
+      }),
+    );
+
+    expect(email.text).toContain("Oui, si a");
+    expect(email.text).not.toContain("Annulez");
   });
 
   it("keeps the blanks that start a line, as in a list or a piece of code", async () => {

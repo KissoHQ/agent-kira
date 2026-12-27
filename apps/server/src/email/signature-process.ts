@@ -8,6 +8,7 @@ import { z } from "zod";
 import { addressIn, usualAddress, usualDomain } from "./address.ts";
 import { type HeaderBlock, readHeaders } from "./header-block.ts";
 import type { Signature } from "./signature.ts";
+import { withoutUnsignedBlanks } from "./unsigned-blanks.ts";
 import { isReadAsSigned } from "./unsigned-type.ts";
 
 // Runs in a process of its own, started by checkSignature for one email.
@@ -64,8 +65,17 @@ function keysFor(domain: string, dnsServers: string[] | undefined) {
   };
 }
 
-const signedFields = ({ signingHeaders }: DkimResult) =>
-  new Set(signingHeaders?.keys.toLowerCase().split(/\s*:\s*/));
+// The names of the fields that a signature covers (its "h=" tag), also those that the email does not
+// have: they are signed as absent. The library gives them in what it checked, which ends with the
+// signature itself.
+function signedFields({ signingHeaders }: DkimResult): Set<string> {
+  const checked = Buffer.from(signingHeaders?.canonicalizedHeader ?? "", "base64").toString(
+    "latin1",
+  );
+  const own = checked.slice(checked.toLowerCase().lastIndexOf("dkim-signature:"));
+  const names = /[:;]\s*h\s*=([^;]*)/i.exec(own)?.[1] ?? "";
+  return new Set(names.toLowerCase().replaceAll(/\s/g, "").split(":"));
+}
 
 // When the email was signed, or written when the signature does not say it.
 function signingTime(signature: DkimResult, fields: HeaderBlock["fields"]): number {
@@ -73,7 +83,8 @@ function signingTime(signature: DkimResult, fields: HeaderBlock["fields"]): numb
   return Date.parse(signature.signTime ?? written ?? "");
 }
 
-// The people the company signed that the email is for, or undefined when it did not sign it.
+// The people the company signed that the email is for, or undefined when it did not sign it. Nobody
+// when it signed that the email names no one, such as with everyone in blind copy.
 function signedRecipients(fields: HeaderBlock["fields"], signed: Set<string>) {
   const lists = ["to", "cc"].filter((name) => signed.has(name)).map((name) => fields.get(name));
   return lists.length === 0
@@ -99,7 +110,7 @@ function weaknessOf(
   if (headers.fields.has("subject") && !signed.has("subject")) {
     return "does not cover its subject";
   }
-  if (!isReadAsSigned(source, headers, signed)) {
+  if (!isReadAsSigned(withoutUnsignedBlanks(source, headers, 1), headers, signed)) {
     return "does not cover its type, which does not agree with its text";
   }
   // Not a number without a date that can be read.

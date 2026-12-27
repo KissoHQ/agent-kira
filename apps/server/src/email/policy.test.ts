@@ -170,11 +170,16 @@ describe("checkSender", () => {
     "Automatic reply: Panne",
     "Auto-reply: Panne",
     "Automatic answer: Panne",
+    "Automatic  reply: Panne",
+    "Out\tof Office: Panne",
     "Out of Office: Panne",
     "Réponse automatique : Panne",
     "Absence du bureau : Panne",
     "Automatische Antwort: Panne",
     "Respuesta automática: Panne",
+    "Risposta automatica: Panne",
+    "Resposta automática: Panne",
+    "Automatisch antwoord: Panne",
   ])("leaves to the team an email about « %s »", async (subject) => {
     const email = await rawEmail({ ...alice, subject });
 

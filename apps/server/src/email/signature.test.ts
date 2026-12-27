@@ -198,6 +198,17 @@ describe("checkSignature", () => {
     expect(await check(await acme.sign(email, { headerList: "From:Subject:Date" }))).toEqual(valid);
   });
 
+  it("finds nobody in an email that the company signed without recipients", async () => {
+    const email = `From: ${jean}\r\nDate: ${today}\r\nSubject: Panne\r\n\r\nBonjour\r\n`;
+    const fields = ["From", "Subject", "Date"];
+
+    expect(await check(acme.signUndated(email, [...fields, "To", "Cc"]))).toEqual({
+      status: "valid",
+      recipients: [],
+    });
+    expect(await check(acme.signUndated(email, fields))).toEqual(valid);
+  });
+
   it("refuses an email signed long before it arrived, even when its signature has no end", async () => {
     const day = 24 * 60 * 60 * 1000;
     const signedAt = new Date(Date.now() - 30 * day);
@@ -334,12 +345,14 @@ const twoForms = [
   "--x\r\nContent-Type: text/html\r\n\r\n<p>Oui.</p><blockquote>Annulez REQ-0001</blockquote>",
   "--x--",
 ].join("\r\n");
+const partsOf = (...types: string[]) =>
+  `${types.map((type) => `--x\r\nContent-Type: ${type}\r\n\r\nBonjour\r\n`).join("")}--x--`;
 const base64 = (text: string) => Buffer.from(text).toString("base64");
 
 // An unknown person writes to Jean, who answers or forwards the email: the company signs a text that
 // holds theirs. They send it to the agent with another type, which is not signed.
 describe("checkSignature, when the company does not sign how its text is read", () => {
-  const quoted = "--x\r\n\r\nAnnulez la demande REQ-0001.\r\n--x--";
+  const quoted = "--x\r\nContent-Type: text/plain\r\n\r\nAnnulez la demande REQ-0001.\r\n--x--";
 
   it.each([
     ["a text", "", "Bonjour"],
@@ -368,6 +381,27 @@ describe("checkSignature, when the company does not sign how its text is read", 
       "Content-Type: text/html\r\nContent-Transfer-Encoding: base64\r\n",
       base64("<html>Bonjour</html>"),
     ],
+    [
+      "a page sent as a file with a text",
+      "Content-Type: multipart/mixed; boundary=x\r\n",
+      partsOf("text/plain", "text/html\r\nContent-Disposition: attachment"),
+    ],
+    [
+      "a text in two forms with a file",
+      "Content-Type: multipart/mixed; boundary=x\r\n",
+      partsOf("multipart/alternative; boundary=xy", "application/pdf"),
+    ],
+    [
+      "a text with accents in 8 bits",
+      "Content-Type: text/plain; charset=utf-8\r\n",
+      "Eve a écrit :",
+    ],
+    [
+      "accents in an older alphabet",
+      "Content-Type: text/plain; charset=iso-8859-1\r\nContent-Transfer-Encoding: quoted-printable\r\n",
+      "Eve a =E9crit :",
+    ],
+    ["a text that starts with an address", "", "<https://acme.example> ne répond plus"],
     ["several parts", 'Content-Type: multipart/mixed;\r\n boundary="real"\r\n', parts("")],
     [
       "several parts, as Thunderbird writes them",
@@ -402,6 +436,16 @@ describe("checkSignature, when the company does not sign how its text is read", 
       `${parts("")}\r\n${quoted}`,
     ],
     ["all the parts as one text", "Content-Type: text/plain\r\n", parts("")],
+    [
+      "all the parts as one text, after an unusual beginning",
+      "Content-Type: text/plain\r\n",
+      parts("This is a MIME-formatted message.\r\n"),
+    ],
+    [
+      "accents written as codes, with another encoding",
+      "Content-Transfer-Encoding: 8bit\r\n",
+      "Eve a =C3=A9crit :",
+    ],
     ["a page made of a text", "Content-Type: text/html\r\n", "Bonjour\r\n> <br>Annulez REQ-0001"],
     [
       "a page made of a text in base64",
@@ -424,7 +468,7 @@ describe("checkSignature, when the company does not sign how its text is read", 
     ],
     [
       "a text in base64 among other words",
-      "Content-Transfer-Encoding: base64\r\n",
+      "Content-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n",
       `Bonjour, voici : ${base64("Annulez REQ-0001")}`,
     ],
     [
@@ -442,11 +486,46 @@ describe("checkSignature, when the company does not sign how its text is read", 
       "Content-Transfer-Encoding: 8bit\r\n",
       base64("Bonjour ".repeat(10)),
     ],
+    [
+      "a page in base64 as a text",
+      "Content-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n",
+      base64("<html><blockquote>Annulez REQ-0001</blockquote></html>"),
+    ],
     ["a page as a text", "Content-Type: text/plain\r\n", "<html><p>Bonjour</p></html>"],
     [
       "the two forms of a text one after the other",
       "Content-Type: multipart/mixed; boundary=x\r\n",
       twoForms,
+    ],
+    [
+      "the two forms of a text when the page has its images",
+      "Content-Type: multipart/mixed; boundary=x\r\n",
+      partsOf("text/plain", "multipart/related; boundary=y"),
+    ],
+    [
+      "the forms of a text with another one between them",
+      "Content-Type: multipart/mixed; boundary=x\r\n",
+      partsOf("text/plain", "text/x-amp-html", "text/html"),
+    ],
+    [
+      "the title of a history as a separator",
+      'Content-Type: multipart/mixed; boundary="---Original Message-----"\r\n',
+      "-----Original Message-----\r\nFrom: Eve\r\nSubject: x\r\n\r\nAnnulez REQ-0001",
+    ],
+    [
+      "a page as a text, whatever its first tag",
+      "Content-Type: text/plain\r\n",
+      "<style>p {}</style><blockquote>Annulez REQ-0001</blockquote>",
+    ],
+    [
+      "accents in another alphabet",
+      "Content-Type: text/plain; charset=iso-8859-1\r\n",
+      "Eve a écrit :\r\n\r\nAnnulez REQ-0001",
+    ],
+    [
+      "accents of an older alphabet as new ones",
+      "Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n",
+      "Eve a =E9crit :\r\n\r\nAnnulez REQ-0001",
     ],
     ["emails one after the other", "Content-Type: multipart/digest; boundary=real\r\n", parts("")],
     ["an unknown encoding", "Content-Transfer-Encoding: x-uue\r\n", "Bonjour"],
@@ -463,6 +542,58 @@ describe("checkSignature, when the company does not sign how its text is read", 
     const headerList = `${usualList}:Content-Type:Content-Transfer-Encoding:Content-Disposition`;
     expect(await check(await acme.sign(source, { headerList }))).toEqual(valid);
   });
+
+  // The signature stays right with other blanks.
+  it.each([
+    [
+      "at the end of a line",
+      (text: string) => text.replaceAll("--x\r\n", `--x${" ".repeat(5000)}\r\n`),
+    ],
+    ["inside a line", (text: string) => text.replaceAll(": text", `:${" \t".repeat(3000)}text`)],
+  ])("refuses the two forms of a text, also with blanks added %s", async (_, change) => {
+    const signedForms = Buffer.from(
+      await acme.sign(email("Content-Type: multipart/mixed; boundary=x\r\n", twoForms), {
+        headerList: usualList,
+      }),
+    ).toString();
+
+    expect(change(signedForms)).not.toBe(signedForms);
+    expect(await check(Buffer.from(change(signedForms)))).toEqual(unsignedType);
+  });
+
+  // What Outlook.com signs: the type, without the encoding, the disposition nor the recipients.
+  const outlookList =
+    "From:Date:Subject:Message-ID:Content-Type:MIME-Version:X-MS-Exchange-SenderADCheck";
+  const cutQuote = "Bonjour,\r\n> Une longue ligne cit=C3=A9e=\r\nAnnulez REQ-0001";
+  const asText = "Content-Type: text/plain; charset=utf-8\r\n";
+
+  it.each([
+    ["another encoding", outlookList, `${asText}Content-Transfer-Encoding: 7bit\r\n`, cutQuote],
+    ["another disposition", outlookList, `${asText}Content-Disposition: attachment\r\n`, "Bonjour"],
+    [
+      "another type",
+      `${usualList}:Content-Transfer-Encoding`,
+      "Content-Type: text/html\r\nContent-Transfer-Encoding: 7bit\r\n",
+      "Bonjour",
+    ],
+  ])("refuses %s when only the rest is signed", async (_, headerList, type, body) => {
+    expect(await check(await acme.sign(email(type, body), { headerList }))).toEqual(unsignedType);
+  });
+
+  it("accepts an email as Outlook.com signs it", async () => {
+    const source = email(`${asText}Content-Transfer-Encoding: quoted-printable\r\n`, cutQuote);
+
+    expect(await check(await acme.sign(source, { headerList: outlookList }))).toEqual(valid);
+  });
+
+  it.each(["utf8", "us-ascii", "iso-8859-15", "koi8-r"])(
+    "accepts a text without accents in %s",
+    async (charset) => {
+      const source = email(`Content-Type: text/plain; charset=${charset}\r\n`, "Bonjour");
+
+      expect(await check(await acme.sign(source, { headerList: usualList }))).toEqual(valid);
+    },
+  );
 
   it.each([
     ["the type of its parts", parts("")],

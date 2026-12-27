@@ -7,6 +7,7 @@ import { z } from "zod";
 import { addressIn } from "./address.ts";
 import { readHeaders } from "./header-block.ts";
 import { messageIds, type ParsedEmail, type ReadingStep } from "./parse.ts";
+import { withoutUnsignedBlanks } from "./unsigned-blanks.ts";
 
 // Runs in a process of its own, started by parseEmail for one email: reading an email written to be
 // slow keeps this process busy, never the server, and it is stopped when it takes too long.
@@ -21,9 +22,18 @@ const maxPartLevels = 50;
 // Forwarded emails inside each other: each level keeps its own copy of what it holds.
 const maxForwardedLevels = 3;
 
-const lineFeed = 0x0a;
-const carriageReturn = 0x0d;
-const isBlank = (byte: number | undefined) => byte === 0x20 || byte === 0x09;
+// Enough for a list or a piece of code.
+const maxIndent = 40;
+
+// A type that asks to join the lines that end with a space (RFC 3676).
+const joinedLines = /((?:^|\n)content-type:(?:[^\n]|\n[ \t])*?;\s*)format(?=\s*=\s*"?flowed)/i;
+
+// The start of the earlier messages, as Outlook writes it: a title, or the sender then the date.
+const outlookHistory =
+  /^(?:\*?-{2,30} ?(?:original message|message d['\u2019]origine|mensaje original|urspr\u00FCngliche nachricht) ?-{2,30}\*?$|\*?(?:from|de|von)[ \u00A0]?:.*\n(?:.*\n)?\*?(?:sent|date|envoy\u00E9(?: le)?|gesendet|datum|enviado(?: el)?|fecha)[ \u00A0]?:)/im;
+
+const scriptOrComment = /<(script|style)\b[^>]*>[\s\S]*?<\/\1>|<!--[\s\S]*?(?:-->|$)/gi;
+const tagWithAttributes = /<(\/?[a-z][a-z\d]*)\b(?:[^<>"']|"[^"]*"|'[^']*')*(>?)/gi;
 
 // Marks each line that an HTML text quotes with ">", as a plain text does. Without it, a text written
 // by someone else would read like one of the sender.
@@ -50,8 +60,15 @@ function withQuoteMarks(html: string): string {
 // A plain text version of an HTML-only email, good enough for the classifier to read.
 function htmlToText(html: string): string {
   return (
-    withQuoteMarks(html.slice(0, maxReadLength))
-      .replaceAll(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, "")
+    withQuoteMarks(
+      html
+        .slice(0, maxReadLength)
+        .replaceAll(scriptOrComment, "")
+        // Without their attributes, whose value could look like the end of a quote.
+        .replaceAll(tagWithAttributes, (tag, name: string, end: string) =>
+          end === "" ? tag : `<${name}>`,
+        ),
+    )
       .replaceAll(/<br\s*\/?>|<\/(p|div|li|tr|h[1-6])>/gi, "\n")
       // A tag ends at the next bracket, so a run of "<" without ">" is not scanned again and again.
       .replaceAll(/<[^<>]+>/g, "")
@@ -66,43 +83,36 @@ function htmlToText(html: string): string {
   );
 }
 
-// The email without the blanks at the end of the lines of its text. A signature does not cover them
-// (RFC 6376, 3.4.4), and they would join lines together (`format=flowed`): anyone who holds a signed
-// email could then mix a text it quotes with the one of the sender.
-function withoutLineEndBlanks(source: Uint8Array): Uint8Array {
+// The email as it is read: what a signature does not cover must not change what its text says.
+function asSigned(source: Uint8Array): Uint8Array {
   const headers = readHeaders(Buffer.from(source.buffer, source.byteOffset, source.byteLength));
   // Its headers can be read in several ways: its sender is never verified.
   if ("problem" in headers) {
     return source;
   }
-  const kept = new Uint8Array(source);
-  let length = headers.bodyStart;
-  for (let index = headers.bodyStart; index < source.length; index += 1) {
-    const isLineEnd =
-      source[index] === lineFeed ||
-      (source[index] === carriageReturn && source[index + 1] === lineFeed);
-    if (isLineEnd) {
-      while (length > headers.bodyStart && isBlank(kept[length - 1])) {
-        length -= 1;
-      }
-    }
-    kept[length] = source[index] ?? 0;
-    length += 1;
-  }
-  return kept.subarray(0, length);
+  const email = Buffer.from(withoutUnsignedBlanks(source, headers, maxIndent));
+  // Joining lines would mix a text that the email quotes with the one of the sender. Another name, of
+  // the same length, leaves each line as it is.
+  const fields = email.toString("latin1", 0, headers.bodyStart).replace(joinedLines, "$1x-flow");
+  email.write(fields, "latin1");
+  return email;
 }
 
 // Without the earlier messages quoted in a reply, the classifier reads what the sender just wrote.
-// Blanks in a row count as one, except at the start of a line: a signature does not cover their
-// number, and with more of them the start of the history would not be recognized.
 function newPart(fullText: string): string {
-  const text = fullText.replaceAll(/(?<=\S)[ \t]{2,}/g, " ");
-  const visible = new EmailReplyParser().read(text).getVisibleText().trim();
+  const text = fullText.replaceAll("\r\n", "\n");
+  // Outlook does not mark the lines of the history. A line of it that starts with ">" would end the
+  // history for the library, and the rest would read like a text of the sender: cut it before.
+  const own = text.slice(0, outlookHistory.exec(text)?.index).trim();
+  const visible = new EmailReplyParser()
+    .read(own === "" ? text : own)
+    .getVisibleText()
+    .trim();
   return visible === "" ? text.trim() : visible;
 }
 
 async function readEmail(source: Uint8Array): Promise<ParsedEmail> {
-  const email = await PostalMime.parse(withoutLineEndBlanks(source), {
+  const email = await PostalMime.parse(asSigned(source), {
     maxNestingDepth: maxPartLevels,
     maxRfc822NestingDepth: maxForwardedLevels,
   });
@@ -133,7 +143,8 @@ async function readEmail(source: Uint8Array): Promise<ParsedEmail> {
     references: messageIds(email.references),
     from,
     recipients,
-    subject: email.subject ?? null,
+    // A signature does not cover the number of its blanks either.
+    subject: email.subject?.replaceAll(/\s+/g, " ") ?? null,
     sentAt: email.date === undefined ? new Date() : new Date(email.date),
     text: fullText.trim(),
     headers: email.headers.map(({ key, value }) => ({ key, value })),

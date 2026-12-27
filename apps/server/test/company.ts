@@ -32,12 +32,15 @@ function undatedSignature(email: string, privateKey: KeyObject, tags: string, fi
   const [headers = "", body = ""] = email.split("\r\n\r\n");
   const signature = `v=1; a=ed25519-sha256; c=relaxed/relaxed; ${tags}; h=${fields.join(":")}; bh=${sha256(body).toString("base64")}; b=`;
   const written = headers.split("\r\n").map((line) => line.split(/:\s*/));
-  const signedText = [...fields, "DKIM-Signature"]
-    .map((field) => {
-      const line = written.find(([name]) => name?.toLowerCase() === field.toLowerCase());
-      return `${field.toLowerCase()}:${line?.slice(1).join(":") ?? signature}`;
-    })
-    .join("\r\n");
+  // A field that the email does not have is only named in the signature.
+  const signedText = [
+    ...fields.flatMap((field) =>
+      written
+        .filter(([name]) => name?.toLowerCase() === field.toLowerCase())
+        .map((line) => `${field.toLowerCase()}:${line.slice(1).join(":")}`),
+    ),
+    `dkim-signature:${signature}`,
+  ].join("\r\n");
   const proof = signBytes(null, sha256(signedText), privateKey).toString("base64");
   return Buffer.from(`DKIM-Signature: ${signature}${proof}\r\n${email}`);
 }

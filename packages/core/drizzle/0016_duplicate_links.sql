@@ -11,10 +11,15 @@ CREATE TABLE "request_embeddings" (
 ALTER TABLE "requests" ADD COLUMN "duplicate_confirmed" boolean DEFAULT false NOT NULL;--> statement-breakpoint
 ALTER TABLE "request_embeddings" ADD CONSTRAINT "request_embeddings_request_id_requests_id_fk" FOREIGN KEY ("request_id") REFERENCES "public"."requests"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "requests" ADD CONSTRAINT "requests_confirmed_duplicate_has_original" CHECK (not "requests"."duplicate_confirmed" or "requests"."duplicate_of_request_id" is not null);--> statement-breakpoint
--- Until now, a person who confirmed a duplicate closed it.
+-- Until now, a person who confirmed a duplicate closed it, in one action. The same event without a
+-- closing at the same time only says that a possible duplicate was linked to another request.
 UPDATE "requests" SET "duplicate_confirmed" = true
 WHERE "status" = 'CLOSED' AND "duplicate_of_request_id" IS NOT NULL AND EXISTS (
-  SELECT FROM "events" WHERE "events"."request_id" = "requests"."id" AND "events"."type" = 'MARKED_DUPLICATE'
+  SELECT FROM "events" AS "marked"
+  JOIN "events" AS "closed" ON "closed"."request_id" = "marked"."request_id"
+    AND "closed"."created_at" = "marked"."created_at"
+  WHERE "marked"."request_id" = "requests"."id" AND "marked"."type" = 'MARKED_DUPLICATE'
+    AND "closed"."type" = 'STATUS_CHANGED' AND "closed"."data" ->> 'to' = 'CLOSED'
 );--> statement-breakpoint
 -- A confirmed duplicate now follows its original: its sender is no longer told that it is closed
 -- while the team still works on the problem.

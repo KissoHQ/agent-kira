@@ -37,7 +37,7 @@ import {
   type ReceivedEmail,
   startEmailAdapter,
 } from "./adapter.ts";
-import { parseEmail } from "./parse.ts";
+import { defaultReadingLimits, parseEmail } from "./parse.ts";
 import type { TrustSettings } from "./policy.ts";
 import { replyRates } from "./reply-quota.ts";
 
@@ -772,6 +772,26 @@ describe("startEmailAdapter", () => {
 
     expect(restarted.sent).toEqual([]);
     expect(await listPendingReplies(getAppDatabase(), "EMAIL")).toEqual([]);
+  });
+
+  it("says in the log when an email keeps its quoted history, without its text", async () => {
+    const mail = await fakeMail(answered(null));
+    const { quoteMs } = defaultReadingLimits;
+    // Looking for the history in 100 KB of blank lines takes far more than 1 ms.
+    defaultReadingLimits.quoteMs = 1;
+    try {
+      const uid = await mail.deliverSource(
+        Buffer.from(
+          `From: alice.martin@acme.example\r\n\r\nLe panier se vide.${"\r\n".repeat(99_000)}> Merci`,
+        ),
+      );
+      await mail.idle();
+
+      expect(mail.infos).toContain(`Email ${uid} keeps its quoted history: not found within 1 ms`);
+      expect(mail.infos.join("\n")).not.toContain("panier");
+    } finally {
+      defaultReadingLimits.quoteMs = quoteMs;
+    }
   });
 
   it("keeps with an email that only its beginning was read", async () => {

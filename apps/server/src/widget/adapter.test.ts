@@ -200,6 +200,29 @@ describe("the widget channel", () => {
     expect((await widget.app.request("/widget/conversations/unknown")).status).toBe(404);
   });
 
+  it("counts a line break as one character, as the widget does", async () => {
+    const widget = await widgetFor();
+    // Forms send each of these line breaks as two characters.
+    const longest = "a\n".repeat(2499) + "aa";
+    const send = (text: string) =>
+      widget.app.request(
+        "/widget/messages",
+        newMessage({ kind: "QUESTION", text: text.replaceAll("\n", "\r\n"), email: bruno }),
+      );
+
+    const accepted = await send(longest);
+    const refused = await send(`${longest}a`);
+    await widget.idle();
+
+    expect(accepted.status).toBe(202);
+    expect(refused.status).toBe(400);
+    const [message] = await getDatabase()
+      .select({ text: messages.bodyText })
+      .from(messages)
+      .orderBy(messages.receivedAt);
+    expect(message?.text).toBe(longest);
+  });
+
   it("gives the status of a request created by the conversation as a label and a code", async () => {
     // The agent files the message as a request in progress, as it would through its tools.
     const widget = await widgetFor(async (input) => {

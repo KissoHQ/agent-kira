@@ -60,7 +60,12 @@ const subjects = {
   EVOLUTION: "Demande d'évolution",
 } as const;
 
-const text = z.string().trim().min(1).max(5000);
+// Forms send each line break as two characters, and the widget counts one: the limit would refuse a
+// message the widget accepted.
+const text = z
+  .string()
+  .transform((value) => value.replaceAll("\r\n", "\n"))
+  .pipe(z.string().trim().min(1).max(5000));
 // The signature of the application, sent with every message of a person signed in.
 const signatureFields = {
   expires: z.coerce.number().int().optional(),

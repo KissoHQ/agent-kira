@@ -34,14 +34,28 @@ export const appRole = "request_agent_app";
 // and none on the accounts of the team.
 export const serverRole = "request_agent_server";
 
+// The migrations set the password of the role, and only take these characters (see app-role.ts). Read
+// before they start: they would otherwise change the database, then fail on the password.
+function hasUsablePassword(databaseUrl: string): boolean {
+  try {
+    return /^[\x20-\x7e]*$/.test(decodeURIComponent(new URL(databaseUrl).password));
+  } catch {
+    return false;
+  }
+}
+
 const roleUrl = (role: string) =>
-  postgresUrl.refine(
-    (value) => {
-      const url = new URL(value);
-      return url.username === role && url.password !== "";
-    },
-    { message: `Must connect as the ${role} role, with a password` },
-  );
+  postgresUrl
+    .refine(
+      (value) => {
+        const url = new URL(value);
+        return url.username === role && url.password !== "";
+      },
+      { message: `Must connect as the ${role} role, with a password` },
+    )
+    .refine(hasUsablePassword, {
+      message: "Its password must have printable ASCII characters only, and % written as %25",
+    });
 
 const databaseEnvSchema = z.object({ DATABASE_URL: postgresUrl });
 const appDatabaseEnvSchema = z.object({ APP_DATABASE_URL: roleUrl(appRole) });

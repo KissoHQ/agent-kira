@@ -64,6 +64,15 @@ describe("loadAppDatabaseEnv", () => {
     expect(() => loadAppDatabaseEnv(env)).toThrow(/request_agent_app/);
   });
 
+  it("rejects a password that the migrations could not give to the role", () => {
+    for (const password of ["clé-de-la-base", "100%-sure"]) {
+      const APP_DATABASE_URL = `postgresql://request_agent_app:${password}@postgres:5432/x`;
+      expect(() => loadAppDatabaseEnv({ APP_DATABASE_URL })).toThrow(/APP_DATABASE_URL/);
+    }
+    const APP_DATABASE_URL = "postgresql://request_agent_app:100%25-sure@postgres:5432/x";
+    expect(loadAppDatabaseEnv({ APP_DATABASE_URL })).toEqual({ APP_DATABASE_URL });
+  });
+
   it("rejects a URL without a password", () => {
     const env = { APP_DATABASE_URL: "postgresql://request_agent_app@127.0.0.1:5433/request_agent" };
     expect(() => loadAppDatabaseEnv(env)).toThrow(/APP_DATABASE_URL/);

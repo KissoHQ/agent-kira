@@ -81,8 +81,8 @@ export function receptionDate(internalDate: Date | string | undefined): Date {
 // Wait before reading again the emails that could not be stored.
 const defaultReadRetryDelayMs = 60_000;
 
-// Waits between two connection attempts, so a mail server that is down is not flooded.
-const reconnectDelayMs = 10_000;
+// Wait before opening again a lost connection, so a mail server that restarts is not flooded.
+const defaultReconnectDelayMs = 10_000;
 
 // IDLE starts after this inactivity, instead of 15 s by default, so a new email is read about a
 // second after it arrives. The adapter's commands follow each other without pause, so the shorter
@@ -102,6 +102,8 @@ export function imapMailbox(
     retryDelaysMs?: number[];
     maxBytes?: number;
     readRetryDelayMs?: number;
+    // Wait before opening again a connection that was lost.
+    reconnectDelayMs?: number;
   } = {},
 ): Mailbox & { close: () => Promise<void> } {
   const maxBytes = options.maxBytes ?? maxEmailBytes;
@@ -220,7 +222,7 @@ export function imapMailbox(
           options.onConnection?.(false);
           setTimeout(() => {
             void open();
-          }, reconnectDelayMs);
+          }, options.reconnectDelayMs ?? defaultReconnectDelayMs);
         });
         try {
           await current.connect();

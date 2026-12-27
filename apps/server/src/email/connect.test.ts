@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
+import { Socket } from "node:net";
 import { fileURLToPath } from "node:url";
 
 import type { MailboxCursor } from "@request-agent/core";
@@ -330,6 +331,39 @@ describe("imapMailbox, while an email cannot be stored", { timeout: 30_000 }, ()
       expect(new Set(given.map((mail) => mail.uid)).size).toBe(1);
       expect(new Set(errors)).toEqual(new Set(["New emails could not be read, tried again later"]));
     } finally {
+      await mailbox.close();
+    }
+  });
+});
+
+describe("imapMailbox, when its connection is lost", { timeout: 30_000 }, () => {
+  it("opens it again, and reads the emails that arrived meanwhile", async () => {
+    await emptyTestMailbox();
+    const opened = vi.spyOn(ImapFlow.prototype, "mailboxOpen");
+    const connections: boolean[] = [];
+    const given: string[] = [];
+    const mailbox = imapMailbox(settings, { error: () => {} }, memoryCursorStore(), {
+      onConnection: (isConnected) => connections.push(isConnected),
+      reconnectDelayMs: 1000,
+    });
+
+    try {
+      await mailbox.watch(async ({ source }) => {
+        given.push((await parseEmail(source)).subject ?? "");
+      });
+      const [client] = opened.mock.contexts;
+      // As when the network is cut: the mail server says nothing.
+      z.instanceof(Socket)
+        .parse(Reflect.get(z.instanceof(ImapFlow).parse(client), "socket"))
+        .destroy();
+      await until(() => (connections.length >= 2 ? true : undefined));
+      await deliver("Pendant la coupure");
+      await until(() => (given.length === 1 ? true : undefined));
+
+      expect(given).toEqual(["Pendant la coupure"]);
+      expect(connections).toEqual([true, false, true]);
+    } finally {
+      opened.mockRestore();
       await mailbox.close();
     }
   });

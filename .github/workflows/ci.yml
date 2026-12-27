@@ -75,8 +75,9 @@ jobs:
         run: pnpm audit
       - name: Build of the agent
         run: pnpm build
-      # Waits until each service says it is healthy, then runs the daily purge and a maintenance
-      # command. No model is reached: nobody writes to the agent.
+      # Waits until each service says it is healthy, the purge once it succeeded, then checks what the
+      # server reports: everything but the model, since none is reached here. A maintenance command runs,
+      # and the services end by themselves when they are told to stop.
       - name: Start of the deployment
         env:
           COMPOSE_FILE: compose.production.yaml
@@ -95,9 +96,22 @@ jobs:
           WIDGET_IDENTITY_SECRETS: PORTAL=ci-deployment-secret-of-the-portal
           WEB_PUBLIC_ORIGIN: https://kira.example
         run: |
-          docker compose up --detach --build --wait --wait-timeout 180 server agent web
-          docker compose run --rm tools node packages/core/scripts/purge.ts
+          docker compose up --detach --build --wait --wait-timeout 180 server agent web purge
+          docker compose exec -T server node -e "
+            fetch('http://127.0.0.1:4111/ready').then(async (response) => {
+              const state = await response.json();
+              console.log(state);
+              const { database, agent, model, channels } = state;
+              const seen = [database, agent, model, channels.Widget].join(' ');
+              process.exit(seen === 'ok ok down on' ? 0 : 1);
+            });"
           docker compose run --rm tools node packages/core/scripts/remove-knowledge.ts
+          docker compose stop
+          for service in server agent web; do
+            code=$(docker inspect --format '{{.State.ExitCode}}' "$(docker compose ps --all --quiet "$service")")
+            echo "$service stopped with code $code"
+            test "$code" = 0
+          done
       - name: Logs of the deployment
         if: failure()
         env:

@@ -225,11 +225,12 @@ describe("createInbox", () => {
   });
 
   it("handles once a message received while the waiting ones are being listed", async () => {
-    let refusals = 0;
-    const db: Database = failingWhen(getAppDatabase(), "select", () => (refusals += 1) <= 4);
+    // The database cannot list the messages until this one is stored and given.
+    let isDown = true;
+    const db: Database = failingWhen(getAppDatabase(), "select", () => isDown);
     const inbox = startInbox({ db });
-    // Stored and given before the database lists it.
     await inbox.receive("paul 1");
+    isDown = false;
     expect(await inbox.resumed).toEqual([]);
     await inbox.idle();
 

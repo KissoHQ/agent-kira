@@ -11,6 +11,7 @@ import {
   getRequestRecord,
   messages,
   prepareTurn,
+  recordMessages,
   requests,
   saveStaffAccount,
   unclassifiedTurn,
@@ -632,6 +633,39 @@ describe("pages", () => {
     expect(await page()).not.toContain("E-mail trop volumineux");
     await getDatabase().update(messages).set({ isCut: true });
     expect(await page()).toContain("E-mail trop volumineux : seul son début a été lu.");
+  });
+
+  it("shows the messages of a request a page at a time, with links to the others", async () => {
+    const reference = await portalRequest("Premier message");
+    const [first] = await getDatabase().select().from(messages);
+    await getDatabase()
+      .insert(messages)
+      .values(
+        Array.from({ length: recordMessages }, (_, index) => ({
+          conversationId: first?.conversationId ?? "",
+          requestId: first?.requestId ?? null,
+          channel: "EMAIL" as const,
+          direction: "INBOUND" as const,
+          sender: bruno,
+          raw: {},
+          externalId: `more-${index}`,
+          bodyText: `Suite ${index}`,
+          sentAt: new Date(Date.UTC(2026, 11, 1) + index),
+        })),
+      );
+    const cookie = await signIn();
+    const read = async (query: string) =>
+      (await app.request(`/requests/${reference}${query}`, { headers: { cookie } })).text();
+
+    const latest = await read("");
+    const oldest = await read("?page=2");
+
+    expect(latest).toContain(`Suite ${recordMessages - 1}`);
+    expect(latest).not.toContain("<pre>Premier message</pre>");
+    expect(latest).toContain(`<a href="/requests/${reference}?page=2">Plus anciens</a>`);
+    expect(oldest).toContain("<pre>Premier message</pre>");
+    expect(oldest).toContain(`<a href="/requests/${reference}?page=1">Plus récents</a>`);
+    expect(await read("?page=abc")).toBe(latest);
   });
 
   it("answers not found for an unknown request", async () => {

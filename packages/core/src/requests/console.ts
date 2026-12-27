@@ -98,6 +98,9 @@ export interface RequestRecord extends ConsoleRequest {
       stored: boolean;
     }[];
   }[];
+  // The page shown of the messages and of the history, the latest ones first.
+  page: number;
+  pageCount: number;
   history: {
     type: (typeof events.$inferSelect)["type"];
     actorType: (typeof events.$inferSelect)["actorType"];
@@ -228,9 +231,14 @@ export async function listRequests(
   return { items: rows.map(toConsoleRequest), total: total?.value ?? 0 };
 }
 
+// A request can gather thousands of messages: its page shows a part of them at a time.
+export const recordMessages = 50;
+// Each message adds an event, and often a second one.
+export const recordEvents = 2 * recordMessages;
+
 // The messages of the request, with the answers the agent sent to them: an answer is stored in
 // the conversation and names the message it answers.
-async function requestMessages(db: Database, requestId: string) {
+async function requestMessages(db: Database, requestId: string, page: number) {
   const answered = alias(messages, "answered");
   const answers = db
     .select({ id: messages.id })
@@ -243,7 +251,9 @@ async function requestMessages(db: Database, requestId: string) {
       ),
     )
     .where(and(eq(messages.direction, "OUTBOUND"), eq(answered.requestId, requestId)));
-  const rows = await db
+  const ofRequest = or(eq(messages.requestId, requestId), inArray(messages.id, answers));
+  const total = await db.$count(messages, ofRequest);
+  const latest = await db
     .select({
       id: messages.id,
       direction: messages.direction,
@@ -257,8 +267,11 @@ async function requestMessages(db: Database, requestId: string) {
     })
     .from(messages)
     .leftJoin(contacts, eq(contacts.id, messages.authorContactId))
-    .where(or(eq(messages.requestId, requestId), inArray(messages.id, answers)))
-    .orderBy(asc(messages.sentAt), asc(messages.id));
+    .where(ofRequest)
+    .orderBy(desc(messages.sentAt), desc(messages.id))
+    .limit(recordMessages)
+    .offset((page - 1) * recordMessages);
+  const rows = latest.toReversed();
   const files =
     rows.length === 0
       ? []
@@ -279,7 +292,7 @@ async function requestMessages(db: Database, requestId: string) {
             ),
           )
           .orderBy(asc(attachments.createdAt));
-  return rows.map((row) => ({
+  const list = rows.map((row) => ({
     direction: row.direction,
     channel: row.channel,
     sender: row.sender,
@@ -298,10 +311,13 @@ async function requestMessages(db: Database, requestId: string) {
         stored: storageRef !== null,
       })),
   }));
+  return { list, pageCount: Math.ceil(total / recordMessages) };
 }
 
-async function requestHistory(db: Database, requestId: string) {
-  const rows = await db
+async function requestHistory(db: Database, requestId: string, page: number) {
+  const ofRequest = eq(events.requestId, requestId);
+  const total = await db.$count(events, ofRequest);
+  const latest = await db
     .select({
       type: events.type,
       actorType: events.actorType,
@@ -313,9 +329,11 @@ async function requestHistory(db: Database, requestId: string) {
     })
     .from(events)
     .leftJoin(contacts, eq(contacts.id, events.actorContactId))
-    .where(eq(events.requestId, requestId))
-    .orderBy(asc(events.createdAt), asc(events.id));
-  return rows.map((row) => ({
+    .where(ofRequest)
+    .orderBy(desc(events.createdAt), desc(events.id))
+    .limit(recordEvents)
+    .offset((page - 1) * recordEvents);
+  const list = latest.toReversed().map((row) => ({
     type: row.type,
     actorType: row.actorType,
     actorName: row.actorName ?? row.actorEmail,
@@ -323,13 +341,15 @@ async function requestHistory(db: Database, requestId: string) {
     data: row.data,
     at: row.at.toISOString(),
   }));
+  return { list, pageCount: Math.ceil(total / recordEvents) };
 }
 
-// Everything about one request: its fields, who asked, why it waits for a review, its messages and
-// its full history.
+// Everything about one request: its fields, who asked, why it waits for a review, and a page of its
+// messages and of its history, the latest ones by default.
 export async function getRequestRecord(
   db: Database,
   reference: string,
+  page = 1,
 ): Promise<RequestRecord | undefined> {
   const requestNumber = parseReference(reference);
   if (requestNumber === undefined) {
@@ -361,8 +381,8 @@ export async function getRequestRecord(
       .from(requests)
       .where(eq(requests.duplicateOfRequestId, row.id))
       .orderBy(asc(requests.number)),
-    requestMessages(db, row.id),
-    requestHistory(db, row.id),
+    requestMessages(db, row.id, page),
+    requestHistory(db, row.id, page),
   ]);
   return {
     ...toConsoleRequest(row),
@@ -376,8 +396,10 @@ export async function getRequestRecord(
     reviewReasons,
     duplicateOf: row.duplicateOfNumber === null ? null : formatReference(row.duplicateOfNumber),
     duplicates: duplicates.map((duplicate) => formatReference(duplicate.number)),
-    messages: requestMessageList,
-    history,
+    messages: requestMessageList.list,
+    history: history.list,
+    page,
+    pageCount: Math.max(1, requestMessageList.pageCount, history.pageCount),
   };
 }
 

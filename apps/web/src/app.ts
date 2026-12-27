@@ -133,6 +133,8 @@ const duplicateErrors = {
 
 // Files are written by the widget under random UUIDs, so a stored name is never a path.
 const storageRef = z.uuid();
+// A page that is not one is the first.
+const pageQuery = z.coerce.number().int().min(1).max(100_000).catch(1);
 
 // A file name for the download, readable by every browser (RFC 6266 and RFC 8187).
 function contentDisposition(filename: string): string {
@@ -375,14 +377,8 @@ export function createWebApp(options: WebAppOptions) {
   });
 
   app.get("/review", async (c) => {
-    const pageNumber = z.coerce
-      .number()
-      .int()
-      .min(1)
-      .max(10_000)
-      .catch(1)
-      .parse(c.req.query("page"));
-    return render(c, reviewQueuePage(view(c), await listReviewQueue(db, pageNumber)));
+    const page = pageQuery.parse(c.req.query("page"));
+    return render(c, reviewQueuePage(view(c), await listReviewQueue(db, page)));
   });
 
   const showRequest = async (
@@ -392,7 +388,7 @@ export function createWebApp(options: WebAppOptions) {
   ) => {
     const reference = c.req.param("reference") ?? "";
     const [record, projects] = await Promise.all([
-      getRequestRecord(db, reference),
+      getRequestRecord(db, reference, pageQuery.parse(c.req.query("page"))),
       listProjects(db),
     ]);
     if (record === undefined) {

@@ -162,6 +162,8 @@ export {
   changeStatusInput,
   consolePageSize,
   getRequestRecord,
+  recordEvents,
+  recordMessages,
   getStoredAttachment,
   listProjects,
   listRequests,

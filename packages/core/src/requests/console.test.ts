@@ -16,6 +16,8 @@ import {
   listProjects,
   listRequests,
   listRequestsInput,
+  recordEvents,
+  recordMessages,
 } from "./console.ts";
 import { formatReference } from "./reference.ts";
 import { markDuplicate, type Reviewer } from "./review.ts";
@@ -271,6 +273,44 @@ describe("getRequestRecord", () => {
       ["INBOUND", "Erreur 500 sur le portail"],
       ["OUTBOUND", "Votre demande est enregistrée."],
     ]);
+  });
+
+  it("gives the thousands of messages of a request a page at a time, the latest first", async () => {
+    const reference = await portalRequest("Message 0");
+    const [first] = await getDatabase().select().from(messages);
+    const total = 3000;
+    const shared = { channel: "EMAIL", direction: "INBOUND", sender: bruno, raw: {} } as const;
+    const { requestId = null, conversationId = "" } = first ?? {};
+    const later = Array.from({ length: total - 1 }, (_, index) => ({
+      ...shared,
+      requestId,
+      conversationId,
+      externalId: `flood-${index + 1}`,
+      bodyText: `Message ${index + 1}`,
+      sentAt: new Date(Date.UTC(2026, 9, 27) + index * 1000),
+    }));
+    await getDatabase().insert(messages).values(later);
+    await getDatabase()
+      .insert(events)
+      .values(
+        later.map(({ sentAt: createdAt }) => ({
+          requestId: requestId ?? "",
+          type: "MESSAGE_ADDED" as const,
+          actorType: "SYSTEM" as const,
+          createdAt: new Date(Date.now() + createdAt.getTime()),
+        })),
+      );
+
+    const latest = await getRequestRecord(getAppDatabase(), reference);
+    const pageCount = total / recordMessages;
+    const oldest = await getRequestRecord(getAppDatabase(), reference, pageCount);
+
+    expect(latest).toMatchObject({ page: 1, pageCount });
+    expect(latest?.messages).toHaveLength(recordMessages);
+    expect(latest?.messages[0]?.bodyText).toBe(`Message ${total - recordMessages}`);
+    expect(latest?.messages.at(-1)?.bodyText).toBe(`Message ${total - 1}`);
+    expect(latest?.history).toHaveLength(recordEvents);
+    expect(oldest?.messages[0]?.bodyText).toBe("Message 0");
   });
 
   it("names the person behind a human action and links duplicates both ways", async () => {

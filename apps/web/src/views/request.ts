@@ -296,6 +296,20 @@ function history(view: ViewContext, record: RequestRecord): Fragment {
   </ol>`;
 }
 
+// The rest of the messages and of the history, when there are too many for one page.
+function otherPages({ reference, page: shown, pageCount }: RequestRecord): Fragment {
+  if (pageCount === 1) {
+    return html``;
+  }
+  const link = (target: number, label: string) =>
+    html`<a href="/requests/${reference}?page=${target}">${label}</a>`;
+  return html`<nav class="pages" aria-label="Pages">
+    ${shown > 1 ? link(shown - 1, "Plus récents") : ""}
+    <span class="muted">Page ${shown} sur ${pageCount} des messages et de l'historique</span>
+    ${shown < pageCount ? link(shown + 1, "Plus anciens") : ""}
+  </nav>`;
+}
+
 export function requestPage(
   view: ViewContext,
   record: RequestRecord,
@@ -324,7 +338,7 @@ export function requestPage(
           <h2>Messages</h2>
           ${messageList(view, record)}
           <h2>Historique</h2>
-          ${history(view, record)}
+          ${history(view, record)} ${otherPages(record)}
         </div>
         <aside class="detail-side">
           <section class="card">${details(view, record)}</section>

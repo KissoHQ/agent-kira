@@ -299,7 +299,7 @@ The team consults the requests and validates the decisions of the agent in a web
 
 3. Open `http://127.0.0.1:4112` in Chrome or Firefox and sign in. Safari refuses the session cookie over plain HTTP, even on this machine.
 
-The interface lists the requests with a search and filters, shows the review queue with the reasons of each review, and shows each request with its messages, the answers of the agent and its full history. A request can be validated with corrections, changed to another status or marked as a duplicate: the history records the person who did it. When the request changed while the page was open, such as a new message, the action is refused and the page shows the request as it is now.
+The interface lists the requests with a search and filters, shows the review queue with the reasons of each review, and shows each request with its messages, the answers of the agent and its full history, the latest 50 messages first. A request can be validated with corrections, changed to another status or marked as a duplicate: the history records the person who did it. When the request changed while the page was open, such as a new message, the action is refused and the page shows the request as it is now.
 
 Two roles share the interface:
 

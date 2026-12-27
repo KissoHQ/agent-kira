@@ -1,9 +1,9 @@
 // Measures the agent with the real model, on the fictitious messages of agent-messages.json: how
 // many model calls each kind of message takes, how many tokens they send and write, and how long
-// each call to Ollama takes on the machine that runs it. The limits of the agent are set from
-// these measures, as docs/agent.md describes. It builds and starts the agent of apps/agent, with
-// Ollama, on a temporary database dropped at the end. It is slow on a CPU, so it is not part of
-// the tests. Usage: pnpm eval:agent
+// each call takes. The limits of the agent are set from these measures, as docs/agent.md describes.
+// It builds and starts the agent of apps/agent, with the model of MODEL_PROVIDER, on a temporary
+// database dropped at the end. It is slow on a CPU and paid with OpenAI, so it is not part of the
+// tests. Usage: pnpm eval:agent
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -85,6 +85,8 @@ interface Measure {
   // Each call of the agent to the model.
   stepSeconds: number[];
   totalSeconds: number;
+  // What the sender would receive, or null when no answer is needed.
+  reply: string | null;
   error?: string;
 }
 
@@ -101,6 +103,7 @@ function newMeasure(name: string): Measure {
     embeddingSeconds: [],
     stepSeconds: [],
     totalSeconds: 0,
+    reply: null,
   };
 }
 
@@ -159,6 +162,15 @@ function reportMeasures(measures: Measure[]): void {
         (m.error === undefined ? "" : ` | error: ${m.error}`),
     );
   }
+  print("\nAnswers, to read one by one:");
+  for (const m of measures) {
+    print(`\n[${m.case}]\n${m.reply ?? "(no answer)"}`);
+  }
+  const total = (pick: (m: Measure) => number[]) =>
+    measures.flatMap(pick).reduce((sum, tokens) => sum + tokens, 0);
+  print(
+    `\nTokens of the agent: ${total((m) => m.promptTokens)} sent, ${total((m) => m.answerTokens)} written.`,
+  );
 }
 
 function checkLimit(name: string, neededSeconds: number, setMs: number): void {
@@ -236,11 +248,6 @@ it("measures the agent with the real model", async () => {
   };
   const classifierEnv = loadClassifierEnv();
   const embeddingModel = loadEmbeddingModel();
-  // The measure loads and unloads the models of Ollama between its steps: it measures Ollama only.
-  if (classifierEnv.chatModel.provider !== "ollama") {
-    throw new Error("pnpm eval:agent measures the model of Ollama: set MODEL_PROVIDER=ollama");
-  }
-  const { baseUrl, apiKey, model } = classifierEnv.chatModel;
   const samples = sampleSchema.parse(
     JSON.parse(readFileSync(new URL("agent-messages.json", import.meta.url), "utf8")),
   );
@@ -262,13 +269,7 @@ it("measures the agent with the real model", async () => {
     EMBEDDING_TIMEOUT_SECONDS: String(measureTimeoutMs / 1000),
   });
   try {
-    const ollamaOptions = {
-      provider: "ollama" as const,
-      baseUrl,
-      model,
-      timeoutMs: measureTimeoutMs,
-      apiKey,
-    };
+    const chatModel = { ...classifierEnv.chatModel, timeoutMs: measureTimeoutMs };
     const embedder = createEmbedder(embeddingModel, { timeoutMs: measureTimeoutMs });
     await seedDatabase(owner.db);
     for (const article of demoArticles) {
@@ -276,14 +277,14 @@ it("measures the agent with the real model", async () => {
       // oxlint-disable-next-line no-await-in-loop
       await saveArticle(owner.db, embedder, article);
     }
-    await unloadModel(baseUrl, apiKey, model);
-    if (embeddingModel.provider === "ollama") {
-      await unloadModel(embeddingModel.baseUrl, embeddingModel.apiKey, embeddingModel.model);
-    }
+    const ofOllama = [classifierEnv.chatModel, embeddingModel].filter(
+      (m) => m.provider === "ollama",
+    );
+    await Promise.all(ofOllama.map((m) => unloadModel(m.baseUrl, m.apiKey, m.model)));
 
     let current = newMeasure("");
-    const classify = createClassifier(ollamaOptions);
-    const judge = createDuplicateJudge(ollamaOptions);
+    const classify = createClassifier(chatModel);
+    const judge = createDuplicateJudge(chatModel);
     const timedClassify: Classifier = async (input) => {
       const classification = await timed(current.classificationSeconds, () => classify(input));
       current.type = classification.type;
@@ -312,7 +313,7 @@ it("measures the agent with the real model", async () => {
         });
         const measure = current;
         // oxlint-disable-next-line no-await-in-loop
-        await handleMessage(
+        const handled = await handleMessage(
           agent,
           server.db,
           {
@@ -336,6 +337,7 @@ it("measures the agent with the real model", async () => {
             },
           },
         );
+        measure.reply = handled.reply;
         // oxlint-disable-next-line no-await-in-loop
         await timed(measure.embeddingSeconds, () => embedder.embed([sample.text], "query"));
       } catch (error) {

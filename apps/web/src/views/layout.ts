@@ -109,6 +109,16 @@ export function page(
     </html>`;
 }
 
+// A page for what cannot be shown or done, with a way to go on.
+export const problemPage = (title: string, text: string, view?: ViewContext): Fragment =>
+  page(
+    title,
+    html`<h1>${title}</h1>
+      <p>${text}</p>
+      <p><a href="/">Voir les demandes</a></p>`,
+    view,
+  );
+
 export function options<T extends string>(
   values: readonly T[],
   labels: Record<T, string>,

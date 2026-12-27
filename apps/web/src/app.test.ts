@@ -497,6 +497,7 @@ describe("sign-in", () => {
     );
 
     expect(response.status).toBe(403);
+    expect(await response.text()).toContain("<h1>Formulaire refusé</h1>");
     expect((await record(reference)).status).toBe("NEW");
   });
 
@@ -672,7 +673,12 @@ describe("pages", () => {
   it("answers not found for an unknown request", async () => {
     const cookie = await signIn();
 
-    expect((await app.request("/requests/REQ-9999", { headers: { cookie } })).status).toBe(404);
+    const unknown = await app.request("/requests/REQ-9999", { headers: { cookie } });
+    expect(unknown.status).toBe(404);
+    // In French, with the navigation, so the person can go on.
+    const page = await unknown.text();
+    expect(page).toContain("<h1>Demande introuvable</h1>");
+    expect(page).toContain('<a href="/review"');
     expect((await app.request("/requests/nothing", { headers: { cookie } })).status).toBe(404);
   });
 
@@ -1068,6 +1074,11 @@ describe("actions", () => {
       actorName: "Dana Support",
       data: { from: "NEW", to: "IN_PROGRESS" },
     });
+    const page = await (
+      await app.request(`/requests/${reference}`, { headers: { cookie } })
+    ).text();
+    expect(page).toContain("Nouvelle → En cours");
+    expect(page).toMatch(/type : (?:Bug|Support), priorité : /);
   });
 
   it("refuses an unknown status", async () => {

@@ -57,7 +57,7 @@ import {
 } from "./sign-in-limiter.ts";
 import { dateFormatter } from "./views/labels.ts";
 import { icon } from "./views/icon.ts";
-import type { Fragment, ViewContext } from "./views/layout.ts";
+import { type Fragment, problemPage, type ViewContext } from "./views/layout.ts";
 import { type Notice, notices, requestPage } from "./views/request.ts";
 import { requestListPage, reviewQueuePage } from "./views/requests.ts";
 import { script } from "./views/script.ts";
@@ -142,6 +142,45 @@ const moveErrors = {
   ONLY_MESSAGE: "C'est le seul message reçu de cette demande : il ne peut pas être déplacé.",
   OTHER_PERSON:
     "Cette demande est celle d'une autre personne : les messages de deux personnes ne sont jamais mélangés.",
+} as const;
+
+const problems = {
+  NO_PAGE: { status: 404, title: "Page introuvable", text: "Cette adresse ne mène à aucune page." },
+  NO_REQUEST: {
+    status: 404,
+    title: "Demande introuvable",
+    text: "Aucune demande ne porte cette référence.",
+  },
+  NO_FILE: {
+    status: 404,
+    title: "Fichier introuvable",
+    text: "Ce fichier a été supprimé, ou son contenu n'a pas été gardé.",
+  },
+  INVALID_FILTERS: {
+    status: 400,
+    title: "Filtres invalides",
+    text: "Un des filtres de cette adresse n'existe pas.",
+  },
+  INVALID_FORM: {
+    status: 400,
+    title: "Formulaire invalide",
+    text: "Rouvrez la page, puis recommencez.",
+  },
+  TOO_LARGE: {
+    status: 413,
+    title: "Formulaire trop long",
+    text: "Raccourcissez votre texte, puis recommencez.",
+  },
+  OTHER_SITE: {
+    status: 403,
+    title: "Formulaire refusé",
+    text: "Il ne vient pas d'une page de cette interface. Rouvrez la page à son adresse habituelle, puis recommencez.",
+  },
+  FAILURE: {
+    status: 500,
+    title: "Une erreur s'est produite",
+    text: "Réessayez dans un moment. Si l'erreur revient, prévenez la personne qui gère le serveur.",
+  },
 } as const;
 
 const duplicateErrors = {
@@ -245,8 +284,14 @@ export function createWebApp(options: WebAppOptions) {
   const render = (
     c: Context<Env>,
     fragment: Fragment,
-    status: 200 | 400 | 401 | 403 | 404 | 409 | 429 | 503 = 200,
+    status: 200 | 400 | 401 | 403 | 404 | 409 | 413 | 429 | 500 | 503 = 200,
   ) => c.html(fragment, status);
+  // With the navigation, once the person is signed in.
+  const showProblem = (c: Context<Env>, problem: keyof typeof problems) => {
+    const { status, title, text } = problems[problem];
+    const isSignedIn = (c.get("staff") as StaffMember | undefined) !== undefined;
+    return render(c, problemPage(title, text, isSignedIn ? view(c) : undefined), status);
+  };
   const audit = (event: string) => {
     options.onAudit?.(event);
   };
@@ -280,7 +325,7 @@ export function createWebApp(options: WebAppOptions) {
   // Forms are only accepted from pages of this site, checked with the Origin and Sec-Fetch-Site
   // headers that browsers send.
   app.use(csrf(options.publicOrigin === undefined ? {} : { origin: options.publicOrigin }));
-  app.use(bodyLimit({ maxSize: maxFormBytes, onError: (c) => c.text("Payload Too Large", 413) }));
+  app.use(bodyLimit({ maxSize: maxFormBytes, onError: (c) => showProblem(c, "TOO_LARGE") }));
   app.use(async (c, next) => {
     await next();
     // Pages show private data: browsers and proxies must not keep them.
@@ -406,7 +451,7 @@ export function createWebApp(options: WebAppOptions) {
   app.get("/", async (c) => {
     const filters = listRequestsInput.safeParse(c.req.query());
     if (!filters.success) {
-      return c.text("Invalid filters", 400);
+      return showProblem(c, "INVALID_FILTERS");
     }
     const [result, projects] = await Promise.all([
       listRequests(db, filters.data),
@@ -431,7 +476,7 @@ export function createWebApp(options: WebAppOptions) {
   app.post("/review/close-gathered", async (c) => {
     const form = closeGatheredForm.safeParse(await c.req.parseBody());
     if (!form.success) {
-      return c.text("Invalid form", 400);
+      return showProblem(c, "INVALID_FORM");
     }
     const { seenAt, limit } = form.data;
     const reviewer = { contactId: c.get("staff").contactId };
@@ -450,7 +495,7 @@ export function createWebApp(options: WebAppOptions) {
       listProjects(db),
     ]);
     if (record === undefined) {
-      return c.text("Request not found", 404);
+      return showProblem(c, "NO_REQUEST");
     }
     return render(c, requestPage(view(c), record, projects, feedback), status);
   };
@@ -472,7 +517,7 @@ export function createWebApp(options: WebAppOptions) {
         ? undefined
         : await readStoredFile(options.attachmentsDir, file.storageRef);
     if (file === undefined || content === undefined) {
-      return c.text("File not found", 404);
+      return showProblem(c, "NO_FILE");
     }
     return c.body(content, 200, {
       "Content-Type": file.contentType,
@@ -503,7 +548,7 @@ export function createWebApp(options: WebAppOptions) {
     const result = await reviewRequest(db, { contactId: c.get("staff").contactId }, input.data);
     if (!result.ok) {
       if (result.error === "NOT_FOUND") {
-        return c.text("Request not found", 404);
+        return showProblem(c, "NO_REQUEST");
       }
       if (result.error === "CHANGED") {
         return showRequest(c, { error: changedMeanwhile }, 409);
@@ -544,7 +589,7 @@ export function createWebApp(options: WebAppOptions) {
     const result = await rejectDuplicate(db, { contactId: c.get("staff").contactId }, input.data);
     if (!result.ok) {
       if (result.error === "NOT_FOUND") {
-        return c.text("Request not found", 404);
+        return showProblem(c, "NO_REQUEST");
       }
       return result.error === "CHANGED"
         ? showRequest(c, { error: changedMeanwhile }, 409)
@@ -567,7 +612,7 @@ export function createWebApp(options: WebAppOptions) {
     const result = await moveMessage(db, { contactId: c.get("staff").contactId }, input.data);
     if (!result.ok) {
       if (result.error === "NOT_FOUND") {
-        return c.text("Request not found", 404);
+        return showProblem(c, "NO_REQUEST");
       }
       return result.error === "CHANGED"
         ? showRequest(c, { error: changedMeanwhile }, 409)
@@ -594,7 +639,7 @@ export function createWebApp(options: WebAppOptions) {
     );
     if (!result.ok) {
       if (result.error === "NOT_FOUND") {
-        return c.text("Request not found", 404);
+        return showProblem(c, "NO_REQUEST");
       }
       return result.error === "CHANGED"
         ? showRequest(c, { error: changedMeanwhile }, 409)
@@ -613,14 +658,14 @@ export function createWebApp(options: WebAppOptions) {
     attachmentRetentionDays: options.attachmentRetentionDays ?? defaultAttachmentRetentionDays,
   });
 
-  app.notFound((c) => c.text("Not found", 404));
+  app.notFound((c) => showProblem(c, "NO_PAGE"));
   app.onError((error, c) => {
-    // Refusals of the middlewares, such as a form from another site, keep their status.
     if (error instanceof HTTPException) {
-      return error.getResponse();
+      // The refusal of a form from another site; the others keep their answer.
+      return error.status === 403 ? showProblem(c, "OTHER_SITE") : error.getResponse();
     }
     options.onError?.(error);
-    return c.text("Internal error", 500);
+    return showProblem(c, "FAILURE");
   });
 
   return app;

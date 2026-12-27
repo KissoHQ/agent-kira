@@ -31,7 +31,7 @@ export type Notice = keyof typeof notices;
 
 const referencePattern = "[Rr][Ee][Qq]-[0-9]{1,9}";
 
-const actorLabels = { AGENT: "Agent", HUMAN: "Personne", SYSTEM: "Système" } as const;
+const actorLabels = { AGENT: "Agent", HUMAN: "Personne de l'équipe", SYSTEM: "Système" } as const;
 
 // Names of the details stored with events, in the words of the team.
 const detailLabels: Record<string, string> = {
@@ -49,10 +49,20 @@ const detailLabels: Record<string, string> = {
   question: "question",
   duplicateOf: "doublon de",
   projectKey: "projet",
+  trust: "expéditeur",
+  limit: "limite atteinte",
   from: "depuis",
   to: "vers",
 };
 const percentDetails = new Set(["confidence", "threshold"]);
+// The values that the database keeps as codes.
+const valueLabels: Record<string, Record<string, string>> = {
+  type: typeLabels,
+  status: statusLabels,
+  priority: priorityLabels,
+  trust: { VERIFIED: "vérifié", UNVERIFIED: "non vérifié" },
+  limit: { SENDER: "messages d'une même personne", SHARED: "messages d'inconnus" },
+};
 
 // Event details are stored as JSON: shown as "name : value", with "from → to" for changes.
 function describeValue(value: unknown, key = ""): string {
@@ -68,27 +78,28 @@ function describeValue(value: unknown, key = ""): string {
     return items.length === 0 ? "aucune" : items.join(", ");
   }
   if (value !== null && typeof value === "object" && "from" in value && "to" in value) {
-    return `${describeValue(value.from)} → ${describeValue(value.to)}`;
+    return `${describeValue(value.from, key)} → ${describeValue(value.to, key)}`;
   }
   if (value !== null && typeof value === "object") {
-    return Object.entries(value)
-      .map(([name, item]) => `${detailLabels[name] ?? name} : ${describeValue(item, name)}`)
-      .join(", ");
+    const items = Object.entries(value).map(
+      ([name, item]) => `${detailLabels[name] ?? name} : ${describeValue(item, name)}`,
+    );
+    return items.length === 0 ? "aucun" : items.join(", ");
   }
   if (typeof value === "string" && key === "reason") {
     return reviewReasonLabel(value);
   }
   if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
-    return String(value);
+    return valueLabels[key]?.[String(value)] ?? String(value);
   }
   return "—";
 }
 
-function describeEventData(data: unknown): string {
+function describeEventData({ type, data }: RequestRecord["history"][number]): string {
   if (data === null || typeof data !== "object" || Object.keys(data).length === 0) {
     return "";
   }
-  return describeValue(data);
+  return describeValue(data, type === "STATUS_CHANGED" ? "status" : "");
 }
 
 const requestLink = (reference: string) =>
@@ -378,9 +389,9 @@ function history(view: ViewContext, record: RequestRecord): Fragment {
           }
           ${event.channel === null ? "" : ` · ${channelLabels[event.channel]}`}
           ${
-            describeEventData(event.data) === ""
+            describeEventData(event) === ""
               ? ""
-              : html`<div class="muted">${describeEventData(event.data)}</div>`
+              : html`<div class="muted">${describeEventData(event)}</div>`
           }
         </li>`,
     )}

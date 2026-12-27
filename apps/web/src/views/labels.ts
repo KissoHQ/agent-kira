@@ -69,6 +69,7 @@ const reviewReasonLabels: Record<string, string> = {
   TOO_MANY_MESSAGES: "Trop de messages reçus : celui-ci n'est pas passé par l'agent",
   UNREADABLE: "Message illisible, à ouvrir là où il est arrivé",
   QUESTION_FOR_TEAM: "Question transmise à l'équipe",
+  REPLY_AFTER_CLOSING: "Nouveau message alors que la demande était terminée",
 };
 
 // Reasons are stored as text in the history, so an unknown one is shown as it is.

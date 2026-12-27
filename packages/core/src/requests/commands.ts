@@ -113,15 +113,20 @@ const isRequester = (turn: Turn, request: RequestRow): boolean =>
   turn.actor.kind === "contact" && turn.actor.contactId === request.requesterContactId;
 
 // Files the message in an existing request. The request moves up in the lists sorted by last
-// activity, with the original it repeats, which the team works on.
+// activity, with the original it repeats, which the team works on. When it was closed, a person
+// must look at it again: the sender came back about something the team thought was over.
 async function joinRequest(
   tx: Transaction,
   message: TurnMessage,
   request: RequestRow,
   data: Record<string, unknown> = {},
 ): Promise<void> {
+  const cameBack = !isOpen(request.status);
   await tx.update(messages).set({ requestId: request.id }).where(eq(messages.id, message.id));
-  await tx.update(requests).set({ updatedAt: new Date() }).where(eq(requests.id, request.id));
+  await tx
+    .update(requests)
+    .set({ updatedAt: new Date(), ...(cameBack ? { needsReview: true } : {}) })
+    .where(eq(requests.id, request.id));
   if (request.duplicateConfirmed && request.duplicateOfRequestId !== null) {
     await tx
       .update(requests)
@@ -130,6 +135,14 @@ async function joinRequest(
   }
   const origin = { requestId: request.id, channel: message.channel, messageId: message.id };
   await tx.insert(events).values({ ...origin, type: "MESSAGE_ADDED", actorType: "AGENT", data });
+  if (cameBack) {
+    await tx.insert(events).values({
+      ...origin,
+      type: "REVIEW_REQUESTED",
+      actorType: "SYSTEM",
+      data: { reason: "REPLY_AFTER_CLOSING" },
+    });
+  }
 }
 
 // The project a new request is filed under: the one asked for, when the sender may use it, or the

@@ -19,7 +19,7 @@ import {
 } from "./commands.ts";
 import type { CreateRequestInput } from "./inputs.ts";
 import { changeRequestStatus } from "./console.ts";
-import { markDuplicate, reviewRequest } from "./review.ts";
+import { listReviewQueue, markDuplicate, reviewRequest } from "./review.ts";
 import { prepareTurn, type Trust } from "./turn.ts";
 
 const getDatabase = useTestDatabase();
@@ -766,6 +766,60 @@ describe("fileMessageBeyondLimit", () => {
 
     expect(await getDatabase().select().from(requests)).toHaveLength(1);
     expect(await getDatabase().select().from(events)).toHaveLength(2);
+  });
+});
+
+async function closedRequest(status: "RESOLVED" | "CLOSED") {
+  const created = await createRequest(getAppDatabase(), await turnFor(bruno), {});
+  await getDatabase().update(requests).set({ status });
+  return created.ok ? created.value.request.reference : "";
+}
+
+describe("a message about a request that is over", () => {
+  it.each(["RESOLVED", "CLOSED"] as const)(
+    "puts a %s request back in front of the team",
+    async (status) => {
+      const reference = await closedRequest(status);
+
+      const added = await addMessageToRequest(
+        getAppDatabase(),
+        await turnFor(bruno, { text: "C'est toujours en panne." }),
+        { reference },
+      );
+
+      // A person decides whether it starts again.
+      expect(added).toMatchObject({ ok: true, value: { status, needsReview: true } });
+      const queue = await listReviewQueue(getAppDatabase());
+      expect(queue.items[0]?.reasons).toEqual(["REPLY_AFTER_CLOSING"]);
+    },
+  );
+
+  it("still passes the question of the message to the team, once", async () => {
+    const reference = await closedRequest("CLOSED");
+    const question = "Pourquoi est-ce fermé ?";
+    const turn = await turnFor(bruno, { text: question });
+    await addMessageToRequest(getAppDatabase(), turn, { reference });
+    await forwardToTeam(getAppDatabase(), turn, { question });
+    await forwardToTeam(getAppDatabase(), turn, { question });
+
+    const asked = await getDatabase()
+      .select()
+      .from(events)
+      .where(eq(events.type, "REVIEW_REQUESTED"))
+      .orderBy(events.createdAt);
+    expect(asked.map((event) => event.data)).toEqual([
+      expect.objectContaining({ reason: "REPLY_AFTER_CLOSING" }),
+      expect.objectContaining({ question }),
+    ]);
+  });
+
+  it("asks nothing for a message about an open request", async () => {
+    await createRequest(getAppDatabase(), await turnFor(bruno), {});
+    const added = await addMessageToRequest(getAppDatabase(), await turnFor(bruno), {
+      reference: "REQ-0001",
+    });
+
+    expect(added).toMatchObject({ ok: true, value: { needsReview: false } });
   });
 });
 

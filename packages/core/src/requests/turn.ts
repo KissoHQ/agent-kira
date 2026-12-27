@@ -110,7 +110,21 @@ async function findDedicatedProject(
   return link?.projectId;
 }
 
-// Every address of a channel that is dedicated to a project, such as a forwarded email address.
+// The project each address of a channel is dedicated to, those of archived projects left out.
+export async function projectsByAddress(
+  db: Database,
+  channel: Channel,
+): Promise<Map<string, string>> {
+  const rows = await db
+    .select({ address: projectChannels.externalId, projectId: projectChannels.projectId })
+    .from(projectChannels)
+    .innerJoin(projects, eq(projects.id, projectChannels.projectId))
+    .where(and(eq(projectChannels.channel, channel), isNull(projects.archivedAt)));
+  return new Map(rows.map(({ address, projectId }) => [address, projectId]));
+}
+
+// Every address of a channel that is dedicated to a project, such as a forwarded email address, even
+// once the project is archived: the emails still arrive there.
 export async function dedicatedAddresses(db: Database, channel: Channel): Promise<string[]> {
   const rows = await db
     .select({ address: projectChannels.externalId })

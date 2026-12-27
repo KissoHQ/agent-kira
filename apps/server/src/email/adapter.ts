@@ -10,6 +10,7 @@ import {
   type MessageToResume,
   storeInboundMessage,
   storeOutboundMessage,
+  projectsByAddress,
   requestReferenceOf,
   withoutContacts,
 } from "@request-agent/core";
@@ -286,16 +287,20 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
     identify: async ({ from, sender }) => sender && identityOf(from, sender),
     checkAgain,
     isUnreadable: (email) => email.isUnreadable,
-    // An address dedicated to a project, such as one forwarded to the agent's mailbox.
+    // An address dedicated to a project, such as one forwarded to the agent's mailbox. An email sent to
+    // the addresses of several projects names none of them.
     channelAddress: async ({ recipients }) => {
-      const dedicated = new Set(
-        (await dedicatedAddresses(db, "EMAIL")).map((address) => address.toLowerCase()),
+      const projects = new Map(
+        [...(await projectsByAddress(db, "EMAIL"))].map(([address, id]) => [
+          address.toLowerCase(),
+          id,
+        ]),
       );
-      return (
-        recipients.find((address) => dedicated.has(address)) ??
-        recipients.find((address) => address !== ownAddress) ??
-        ownAddress
+      const dedicated = recipients.filter(
+        (address) => address !== ownAddress && projects.has(address),
       );
+      const [address = ownAddress] = dedicated;
+      return new Set(dedicated.map((each) => projects.get(each))).size > 1 ? null : address;
     },
     answerAs,
     answer: async ({ message: email, messageId, identity, reply }) => {

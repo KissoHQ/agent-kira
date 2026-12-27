@@ -265,8 +265,54 @@ describe("startEmailAdapter", () => {
     expect(mail.handled[0]?.channelAddress).toBe("portal-support@initech.example");
   });
 
+  it("passes over the address of an archived project, and names none of several projects", async () => {
+    const mail = await fakeMail(answered("ok"));
+    await seedDatabase(getDatabase());
+    const all = await getDatabase().select().from(projects);
+    const shop = all.find(({ key }) => key === "SHOP");
+    const [archived] = await getDatabase()
+      .insert(projects)
+      .values({
+        key: "OLD",
+        name: "Old portal",
+        organizationId: shop?.organizationId ?? "",
+        archivedAt: new Date(),
+      })
+      .returning();
+    await getDatabase()
+      .insert(projectChannels)
+      .values([
+        {
+          projectId: shop?.id ?? "",
+          channel: "EMAIL",
+          externalId: "Shop-Support@initech.example",
+        },
+        {
+          projectId: archived?.id ?? "",
+          channel: "EMAIL",
+          externalId: "old-portal@initech.example",
+        },
+      ]);
+
+    await mail.receive({
+      to: "old-portal@initech.example, shop-support@initech.example",
+      cc: address,
+    });
+    await mail.receive({
+      to: "shop-support@initech.example, portal-support@initech.example",
+      cc: address,
+      messageId: "<both@acme.example>",
+    });
+
+    expect(mail.handled.map(({ channelAddress }) => channelAddress)).toEqual([
+      "shop-support@initech.example",
+      null,
+    ]);
+  });
+
   it("uses an address dedicated to a project, such as a forwarded one", async () => {
     const mail = await fakeMail(answered("ok"));
+    await seedDatabase(getDatabase());
 
     await mail.receive({ to: "Portal-Support@initech.example", cc: address });
 
@@ -652,10 +698,11 @@ describe("startEmailAdapter", () => {
   });
 
   it("handles at startup the emails stored before a restart, without reading them again", async () => {
+    await seedDatabase(getDatabase());
     const first = await fakeMail(() => new Promise(() => {}));
     await first.deliverOnly({
       messageId: "<pending@acme.example>",
-      to: ["shop@requests.example", address],
+      to: ["portal-support@initech.example", address],
       subject: "Panier",
       references: ["<root@acme.example>", "<last@acme.example>"],
     });
@@ -669,7 +716,11 @@ describe("startEmailAdapter", () => {
     await restarted.idle();
 
     expect(restarted.handled).toEqual([
-      { messageId: expect.any(String), trust: "VERIFIED", channelAddress: "shop@requests.example" },
+      {
+        messageId: expect.any(String),
+        trust: "VERIFIED",
+        channelAddress: "portal-support@initech.example",
+      },
     ]);
     expect(restarted.sent).toEqual([
       {

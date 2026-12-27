@@ -6,7 +6,7 @@ import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
 import { contacts, messages, projectChannels, projects } from "../db/schema.ts";
 import { seedDatabase } from "../db/seed.ts";
 import { describeContact, describeProject } from "./queries.ts";
-import { dedicatedAddresses, prepareTurn, type Trust } from "./turn.ts";
+import { dedicatedAddresses, prepareTurn, projectsByAddress, type Trust } from "./turn.ts";
 
 const getDatabase = useTestDatabase();
 const getAppDatabase = useAppTestDatabase();
@@ -45,6 +45,16 @@ describe("dedicatedAddresses", () => {
       ]);
 
     expect(await dedicatedAddresses(getAppDatabase(), "EMAIL")).toEqual(["crm@initech.example"]);
+    expect(await projectsByAddress(getAppDatabase(), "EMAIL")).toEqual(
+      new Map([["crm@initech.example", projectId]]),
+    );
+
+    await getDatabase()
+      .update(projects)
+      .set({ archivedAt: new Date() })
+      .where(eq(projects.id, projectId));
+    expect(await dedicatedAddresses(getAppDatabase(), "EMAIL")).toEqual(["crm@initech.example"]);
+    expect(await projectsByAddress(getAppDatabase(), "EMAIL")).toEqual(new Map());
   });
 });
 

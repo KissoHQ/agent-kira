@@ -111,6 +111,7 @@ export {
 export { formatReference, parseReference } from "./requests/reference.ts";
 export {
   dedicatedAddresses,
+  projectsByAddress,
   prepareTurn,
   type Actor,
   type ProjectIdentification,

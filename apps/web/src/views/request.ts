@@ -304,6 +304,14 @@ function moveForm(record: RequestRecord, messageId: string): Fragment {
         Vers une autre demande de la même personne (vide : une nouvelle demande)
         <input name="to" placeholder="REQ-0042" pattern="${referencePattern}" />
       </label>
+      ${
+        record.requesterContact === null
+          ? html`<p class="muted">
+              Cette personne n'est pas dans les contacts : n'importe qui a pu écrire sous son
+              adresse. Vérifiez que les deux demandes viennent bien d'elle.
+            </p>`
+          : ""
+      }
       <button type="submit">Déplacer</button>
     </form>
   </details>`;

@@ -184,7 +184,7 @@ pnpm dev
 
 KIRA runs on one server with Docker Compose, from `compose.production.yaml`: the database, a step that applies the migrations, the server, the agent, the web interface and the daily purge. Their images are built from `Dockerfile` and run as an unprivileged user, with no right of the system, and write in their volumes only. Ollama runs apart, on a machine with enough memory, ideally with a GPU: on a CPU, an answer takes from 2 to 8 minutes.
 
-The web interface (port 4112) and the widget (port 4113) open no port of the server: a reverse proxy reaches them through the network of Docker and serves them over HTTPS. `/health` and `/ready` of the server, on port 4111, listen inside its container only. The agent, on port 4120, is reached by the server only, through the network of Docker; it needs no domain. KIRA needs, besides the server:
+The web interface (port 4112) and the widget (port 4113) open no port of the server: a reverse proxy reaches them through the network of Docker and serves them over HTTPS. `/health` and `/ready` of the server, on port 4111, listen inside its container only. The agent, on port 4120, is not reached from outside the network of Docker, and answers the messages of the server only, by its password; it needs no domain. KIRA needs, besides the server:
 
 - two domain names, such as `kira.example.com` for the web interface and `widget.example.com` for the widget, each with a DNS `A` record to the address of the server, created before the HTTPS certificates are requested;
 - ports 80 and 443 of the server open from the Internet, for the reverse proxy and its certificates;
@@ -194,16 +194,17 @@ The web interface (port 4112) and the widget (port 4113) open no port of the ser
 
 These variables differ from a local install. Everything else comes from `.env.example`:
 
-| Variable                                                                  | Value on the server                                                                                                                    |
-| ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `DATABASE_URL`, `APP_DATABASE_URL`, `SERVER_DATABASE_URL`                 | Host `postgres:5432`, the database service of the Compose file, such as `postgresql://request_agent_app:…@postgres:5432/request_agent` |
-| `OLLAMA_BASE_URL`, `OLLAMA_API_KEY`                                       | Address of Ollama as the containers reach it, and the key of the proxy in front of it, if any                                          |
-| `MODEL_PROVIDER`, `OPENAI_*`, `EMBEDDING_*`                               | `openai` and the address, model and key (if any) of the service, to run the chat or the embedding model there instead of in Ollama     |
-| `AGENT_PASSWORD`                                                          | A new random value, such as the output of `openssl rand -hex 32`, never the one of a local install                                     |
-| `WEB_PUBLIC_ORIGIN`, `WEB_TRUST_PROXY`                                    | Address of the interface, such as `https://kira.example.com`, and `true`                                                               |
-| `WIDGET_ALLOWED_ORIGINS`, `WIDGET_IDENTITY_SECRETS`, `WIDGET_TRUST_PROXY` | Origins and secrets of the applications that embed the widget, and `true`                                                              |
-| `EMAIL_*`                                                                 | The real mailbox, over TLS (see [Connecting email](#connecting-email)), or removed to run without email                                |
-| `LOCAL_MAIL_*`, `TEST_*`, `POSTGRES_PORT`                                 | Removed: they serve the local mail server, the tests and the local database only                                                       |
+| Variable                                                                  | Value on the server                                                                                                                            |
+| ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DATABASE_URL`, `APP_DATABASE_URL`, `SERVER_DATABASE_URL`                 | Host `postgres:5432`, the database service of the Compose file, such as `postgresql://request_agent_app:…@postgres:5432/request_agent`         |
+| `POSTGRES_PASSWORD`                                                       | A new random value, also written in `DATABASE_URL`. It only counts when the database is created: to change it later, see [Updating](#updating) |
+| `OLLAMA_BASE_URL`, `OLLAMA_API_KEY`                                       | Address of Ollama as the containers reach it, and the key of the proxy in front of it, if any                                                  |
+| `MODEL_PROVIDER`, `OPENAI_*`, `EMBEDDING_*`                               | `openai` and the address, model and key (if any) of the service, to run the chat or the embedding model there instead of in Ollama             |
+| `AGENT_PASSWORD`                                                          | A new random value, such as the output of `openssl rand -hex 32`, never the one of a local install                                             |
+| `WEB_PUBLIC_ORIGIN`, `WEB_TRUST_PROXY`                                    | Address of the interface, such as `https://kira.example.com`, and `true`                                                                       |
+| `WIDGET_ALLOWED_ORIGINS`, `WIDGET_IDENTITY_SECRETS`, `WIDGET_TRUST_PROXY` | Origins and secrets of the applications that embed the widget, and `true`                                                                      |
+| `EMAIL_*`                                                                 | The real mailbox, over TLS (see [Connecting email](#connecting-email)), or removed to run without email                                        |
+| `LOCAL_MAIL_*`, `TEST_*`, `POSTGRES_PORT`                                 | Removed: they serve the local mail server, the tests and the local database only                                                               |
 
 `SERVER_HOST`, `AGENT_URL`, `WIDGET_HOST`, `WEB_HOST`, the ports and `ATTACHMENTS_DIR` are set by the images and the Compose file, whatever `.env` says. Each service receives only the variables that `compose.production.yaml` names for it: the web interface gets no secret of Slack, of the mailbox or of the models, and only `migrate`, `purge` and `tools` get `DATABASE_URL`, the owner of the database. A variable left empty counts as not set. The server does not start with a mistake in its settings, such as a channel set only in part, and its logs tell every mistake at once. The passwords of the database and of the agent given in `.env.example` are refused. Both trust settings are `true` because the reverse proxy replaces any `X-Forwarded-For` the person sends with their real address: Traefik does so by default.
 
@@ -216,7 +217,7 @@ These variables differ from a local install. Everything else comes from `.env.ex
 3. Add two domains, once their DNS records point to the server:
    - service `web`, container port `4112`, host `kira.example.com`, HTTPS on, certificate `letsencrypt`;
    - service `server`, container port `4113`, host `widget.example.com`, HTTPS on, certificate `letsencrypt`.
-4. Deploy. Dokploy runs `docker compose -p <app name> -f compose.production.yaml up -d --build`: the migrations run first. Every later deployment, including one for a domain change, does the same.
+4. Deploy. Dokploy runs `docker compose -p <app name> -f compose.production.yaml up -d --build`: the migrations run first. Every later deployment, including one for a domain change, does the same: see [Updating](#updating) before the deployment of a new version.
 
 The daily purge needs no job in the **Schedules** tab: the service `purge` runs it. Delete the job of an earlier version, which ran it in `web`: this service no longer has the right to delete.
 
@@ -239,7 +240,7 @@ The commands below run in a terminal on the server, in the folder where Dokploy 
 
    It must replace the `X-Forwarded-For` the person sends with their address, or add it last.
 
-To update, [copy the database](#maintenance) first, then get the new version and run the same `up` command. The previous version does not know what the migrations changed: to go back to it, [restore this copy](#restoring-a-backup).
+To update, see [Updating](#updating).
 
 ### First administrator
 
@@ -259,14 +260,38 @@ docker compose -f compose.production.yaml exec web node -e "fetch('http://127.0.
 
 `ps` shows a service `healthy` once its process answers; the agent is `healthy` once it reaches the database. The logs are read with `docker compose -f compose.production.yaml logs -f server agent web`; `LOG_LEVEL` sets the level of the server. eve sends no usage statistics: the image of the agent sets `EVE_TELEMETRY_DISABLED`.
 
+### Updating
+
+An update stops the server first, which ends the messages in progress, then the agent. The emails received meanwhile wait in the mailbox. The widget and the web interface do not answer for a minute or so, and KIRA does not look for the messages sent on Slack during that time: choose a quiet moment.
+
+1. [Copy the database](#maintenance), and wait for the end of the copy: the migrations cannot run during one. They wait for it for about 10 minutes, then give up.
+2. When the password of the database is still the one of `.env.example`, KIRA refuses it. Set another one in the database, then write it in `POSTGRES_PASSWORD` and in `DATABASE_URL`:
+
+   ```bash
+   docker compose -f compose.production.yaml exec postgres psql -U request_agent -d request_agent -c '\password'
+   ```
+
+3. With Dokploy, press Deploy. On another server, get the new version, then:
+
+   ```bash
+   docker compose -f compose.production.yaml build
+   docker compose -f compose.production.yaml stop server agent web purge
+   docker compose -f compose.production.yaml run --rm migrate
+   docker compose -f compose.production.yaml -f compose.host-proxy.yaml up -d
+   ```
+
+When `migrate` fails, the database is as it was before, and the other services stay stopped, so no one writes to a schema they do not know. `docker compose -f compose.production.yaml logs migrate` tells why with Dokploy, and the command itself on another server: a copy still running, a wrong password, or a setting that is missing. Correct it, then deploy again. To have the previous version back meanwhile, deploy its commit with Dokploy, or run `docker compose -f compose.production.yaml start server agent web purge` on another server.
+
+Once the migrations are applied, the previous version does not know what they changed: to go back to it, [restore the copy](#restoring-a-backup).
+
 ### Maintenance
 
-The service `purge` deletes the data past its retention period (see [Personal data](#personal-data)), when it starts then every day; `docker compose -f compose.production.yaml logs purge` tells what it deleted. The logs of each service are kept up to 50 MB, the oldest lost first.
+The service `purge` deletes the data past its retention period (see [Personal data](#personal-data)), when it starts then every day; `docker compose -f compose.production.yaml logs purge` tells what it deleted, and `ps` shows it `unhealthy` after two days without a success. A file that the database does not know is kept as long as the others, then deleted. The logs of each service are kept up to 50 MB, the oldest lost first.
 
-The backups are yours to schedule, such as every day from cron, and to keep on another machine: they hold personal data, so only the people in charge may read them. One copies the database, the other the files of the widget. The volume of the files is `<project>_attachments`: `kira_attachments` on another server, `<app name>_attachments` with Dokploy:
+The backups are yours to schedule, such as every day from cron, and to keep on another machine: they hold personal data, so only the people in charge may read them. One copies the database, the other the files of the widget. The volume of the files is `<project>_attachments`: `kira_attachments` on another server, `<app name>_attachments` with Dokploy. The copy of the database takes its name once it is complete, so one that fails does not replace the last good one:
 
 ```bash
-docker compose -f compose.production.yaml exec -T postgres pg_dump -U request_agent request_agent > kira.sql
+docker compose -f compose.production.yaml exec -T postgres pg_dump -U request_agent request_agent > kira.sql.new && mv kira.sql.new kira.sql
 docker run --rm -v kira_attachments:/data:ro -v "$PWD":/backup node:26.12.1-bookworm-slim@sha256:88e480776c6149ff1d098cd304f44bf18057fb5d284a3329b78162d29821e28c tar czf /backup/attachments.tgz -C /data .
 ```
 
@@ -278,10 +303,13 @@ docker compose -f compose.production.yaml run --rm tools node packages/core/scri
 
 #### Restoring a backup
 
-On a new server, start KIRA once first: the migrations create the roles of the database, which the copy does not hold. Then stop the programs, set the current database aside and put the copy in its place:
+On a new server, first run `docker compose -f compose.production.yaml run --build --rm migrate`: it starts the database only, and creates its roles, which the copy does not hold. Do not start the rest of KIRA before the copy is in place: it would read the mailbox and answer from an empty database.
+
+Stop the programs, set the current database aside, and put the copy in its place. The files of the widget received since the copy are saved first, in `attachments-replaced.tgz`: the database put back does not know them, and the purge deletes them after their retention period.
 
 ```bash
 docker compose -f compose.production.yaml stop server agent web purge
+docker run --rm -v kira_attachments:/data:ro -v "$PWD":/backup node:26.12.1-bookworm-slim@sha256:88e480776c6149ff1d098cd304f44bf18057fb5d284a3329b78162d29821e28c tar czf /backup/attachments-replaced.tgz -C /data .
 docker compose -f compose.production.yaml exec postgres psql -U request_agent -d postgres -c "ALTER DATABASE request_agent RENAME TO request_agent_replaced"
 docker compose -f compose.production.yaml exec postgres createdb -U request_agent request_agent
 docker compose -f compose.production.yaml exec -T postgres psql -U request_agent -d request_agent -v ON_ERROR_STOP=1 --single-transaction < kira.sql
@@ -291,8 +319,9 @@ docker run --rm -v kira_attachments:/data -v "$PWD":/backup:ro node:26.12.1-book
 Get the version of the code to run, the one of the copy or a later one, and start it with the `up` command. Then:
 
 - erase again the people erased since the copy: it still holds their data;
+- expect the answers that waited to be sent at the time of the copy to go out, and the messages not handled yet then to be handled, again if they had been since;
 - expect the emails received since the copy to be read and answered again. The messages of Slack and of the widget received since then are only in the database set aside;
-- once all is checked, delete the database set aside, which holds personal data: `docker compose -f compose.production.yaml exec postgres dropdb -U request_agent request_agent_replaced`.
+- once all is checked, delete `attachments-replaced.tgz` and the database set aside, which hold personal data: `docker compose -f compose.production.yaml exec postgres dropdb -U request_agent request_agent_replaced`.
 
 ### One container each
 

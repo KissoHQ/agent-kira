@@ -10,6 +10,11 @@ describe("isPermanentSmtpError", () => {
   it("gives up when the recipient or the message is refused for good", () => {
     expect(isPermanentSmtpError(smtpError(550, "RCPT TO"))).toBe(true);
     expect(isPermanentSmtpError(smtpError(554, "DATA"))).toBe(true);
+    // The server repeats the address, which the sender chose.
+    const unknown = "550 5.1.1 <550 5.4.5@evil.example> does not exist.";
+    expect(
+      isPermanentSmtpError(Object.assign(smtpError(550, "RCPT TO"), { response: unknown })),
+    ).toBe(true);
   });
 
   it("keeps trying on a temporary refusal, a wrong order or a sign-in refused", () => {

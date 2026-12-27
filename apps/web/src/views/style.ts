@@ -316,6 +316,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .reports { margin: 0; padding: 0; list-style: none; }
 .card p { margin: 0 0 12px; font-size: 13px; }
 .card form + form { margin-top: 8px; }
+.card form + p { margin-top: 20px; }
 .message details { margin-top: 10px; font-size: 12px; }
 .message summary { color: var(--text-secondary); cursor: pointer; }
 .message details form { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; margin-top: 8px; }

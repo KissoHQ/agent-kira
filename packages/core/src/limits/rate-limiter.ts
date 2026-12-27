@@ -7,6 +7,9 @@ export interface RateLimit {
   windowMs: number;
   // Bounds the memory used when someone sends from many addresses.
   maxKeys: number;
+  // What happens to a new key when they are all in use. By default it is refused. Otherwise the oldest
+  // one is forgotten: someone with many addresses then cannot keep new people out.
+  forgetsOldest?: boolean;
 }
 
 export type Admission = { allowed: true } | { allowed: false; retryAfterMs: number };
@@ -20,8 +23,9 @@ export function createRateLimiter(limit: RateLimit, now: () => number = Date.now
   // In the order of their last request, oldest first: a Map keeps the order of insertion.
   const windows = new Map<string, Window>();
 
-  // Makes room for a new key by dropping the oldest one whose window is over. A key still limited
-  // is never dropped, so sending from many addresses cannot reset one of them.
+  // Makes room for a new key by dropping the oldest one whose window is over. A key still limited is
+  // dropped only when every key is, and only if the limit says so: sending from many addresses can
+  // hardly reset one of them.
   function makeRoom(time: number): boolean {
     if (windows.size < limit.maxKeys) {
       return true;
@@ -32,7 +36,12 @@ export function createRateLimiter(limit: RateLimit, now: () => number = Date.now
         return true;
       }
     }
-    return false;
+    if (limit.forgetsOldest !== true) {
+      return false;
+    }
+    const keys = [...windows.keys()];
+    const forgotten = keys.find((key) => (windows.get(key)?.count ?? 0) < limit.max) ?? keys[0];
+    return forgotten !== undefined && windows.delete(forgotten);
   }
 
   return {

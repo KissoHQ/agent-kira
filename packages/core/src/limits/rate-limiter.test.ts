@@ -22,6 +22,19 @@ describe("createRateLimiter", () => {
     expect(limiter.take("a").allowed).toBe(true);
   });
 
+  it("forgets the oldest key that is not limited, when the limit lets new people in", () => {
+    const limiter = createRateLimiter({ ...limit, forgetsOldest: true }, () => 0);
+    [1, 2, 3].forEach(() => limiter.take("limited"));
+    limiter.take("other");
+
+    expect(limiter.take("new").allowed).toBe(true);
+    expect(limiter.take("limited").allowed).toBe(false);
+    // Every key is limited: the oldest one gives its place.
+    [1, 2].forEach(() => limiter.take("new"));
+    expect(limiter.take("last").allowed).toBe(true);
+    expect(limiter.take("new").allowed).toBe(false);
+  });
+
   it("never drops a limited key to make room for another", () => {
     const { limiter, advance } = limiterAt(0);
     [1, 2, 3].forEach(() => limiter.take("a"));

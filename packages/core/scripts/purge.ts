@@ -3,7 +3,7 @@
 // default, and the files attached through the widget whose request has been over for more than
 // ATTACHMENT_RETENTION_DAYS, 7 by default. The texts of the messages, and the name, type and size of
 // each file, stay. Files left in the folder that no message refers to are deleted too. Meant to run
-// once a day, such as from cron.
+// once a day, as the service purge of compose.production.yaml does.
 // It connects as the owner of the database (DATABASE_URL), and deletes the files from
 // ATTACHMENTS_DIR.
 // Usage: pnpm db:purge [--source-retention-days 365]

@@ -182,7 +182,7 @@ pnpm dev
 
 ## Deployment
 
-KIRA runs on one server with Docker Compose, from `compose.production.yaml`: the database, a step that applies the migrations, the server, the agent and the web interface. Their images are built from `Dockerfile` and run as an unprivileged user. Ollama runs apart, on a machine with enough memory, ideally with a GPU: on a CPU, an answer takes from 2 to 8 minutes.
+KIRA runs on one server with Docker Compose, from `compose.production.yaml`: the database, a step that applies the migrations, the server, the agent, the web interface and the daily purge. Their images are built from `Dockerfile` and run as an unprivileged user, with no right of the system, and write in their volumes only. Ollama runs apart, on a machine with enough memory, ideally with a GPU: on a CPU, an answer takes from 2 to 8 minutes.
 
 The web interface (port 4112) and the widget (port 4113) open no port of the server: a reverse proxy reaches them through the network of Docker and serves them over HTTPS. `/health` and `/ready` of the server, on port 4111, listen inside its container only. The agent, on port 4120, is reached by the server only, through the network of Docker; it needs no domain. KIRA needs, besides the server:
 
@@ -205,7 +205,7 @@ These variables differ from a local install. Everything else comes from `.env.ex
 | `EMAIL_*`                                                                 | The real mailbox, over TLS (see [Connecting email](#connecting-email)), or removed to run without email                                |
 | `LOCAL_MAIL_*`, `TEST_*`, `POSTGRES_PORT`                                 | Removed: they serve the local mail server, the tests and the local database only                                                       |
 
-`SERVER_HOST`, `AGENT_URL`, `WIDGET_HOST`, `WEB_HOST`, the ports and `ATTACHMENTS_DIR` are set by the images and the Compose file, which take precedence over `.env`. The agent receives only the variables it needs: the settings of the models, `SERVER_DATABASE_URL` and `AGENT_PASSWORD`. Both trust settings are `true` because the reverse proxy replaces any `X-Forwarded-For` the person sends with their real address: Traefik does so by default.
+`SERVER_HOST`, `AGENT_URL`, `WIDGET_HOST`, `WEB_HOST`, the ports and `ATTACHMENTS_DIR` are set by the images and the Compose file, whatever `.env` says. Each service receives only the variables that `compose.production.yaml` names for it: the web interface gets no secret of Slack, of the mailbox or of the models, and only `migrate`, `purge` and `tools` get `DATABASE_URL`, the owner of the database. A variable left empty counts as not set. The server does not start with a mistake in its settings, those of the channels included, and its logs tell every mistake at once. The passwords of the database and of the agent given in `.env.example` are refused. Both trust settings are `true` because the reverse proxy replaces any `X-Forwarded-For` the person sends with their real address: Traefik does so by default.
 
 ### With Dokploy
 
@@ -218,7 +218,7 @@ These variables differ from a local install. Everything else comes from `.env.ex
    - service `server`, container port `4113`, host `widget.example.com`, HTTPS on, certificate `letsencrypt`.
 4. Deploy. Dokploy runs `docker compose -p <app name> -f compose.production.yaml up -d --build`: the migrations run first. Every later deployment, including one for a domain change, does the same.
 
-The daily purge (see [Personal data](#personal-data)) is scheduled in the **Schedules** tab of the service, as a job on the service `web`: cron expression `0 3 * * *`, command `node packages/core/scripts/purge.ts`. Dokploy runs the command with `docker exec` in the running container, which has the settings of `.env` and the volume of the files of the widget.
+The daily purge needs no job in the **Schedules** tab: the service `purge` runs it. Delete the job of an earlier version, which ran it in `web`: this service no longer has the right to delete.
 
 Traefik sends no one to a container whose health check fails. The health check of the server therefore reads `/health`, which says the process answers: the widget keeps receiving messages while Ollama is down, and the team answers them. `/ready` tells what is missing (see [Checking](#checking)).
 
@@ -239,7 +239,7 @@ The commands below run in a terminal on the server, in the folder where Dokploy 
 
    It must replace the `X-Forwarded-For` the person sends with their address, or add it last.
 
-To update, [copy the database](#maintenance) first, then get the new version and run the same `up` command. The previous version does not know what the migrations changed: to go back to it, restore this copy.
+To update, [copy the database](#maintenance) first, then get the new version and run the same `up` command. The previous version does not know what the migrations changed: to go back to it, [restore this copy](#restoring-a-backup).
 
 ### First administrator
 
@@ -261,19 +261,40 @@ docker compose -f compose.production.yaml exec web node -e "fetch('http://127.0.
 
 ### Maintenance
 
-The maintenance commands run in the `tools` service, which `docker compose run` starts on demand, with the files of the widget writable. Daily maintenance, such as from cron, and backups of the database and of the files of the widget. The volume of the files is `<project>_attachments`: `kira_attachments` on another server, `<app name>_attachments` with Dokploy:
+The service `purge` deletes the data past its retention period (see [Personal data](#personal-data)), when it starts then every day; `docker compose -f compose.production.yaml logs purge` tells what it deleted. The logs of each service are kept up to 50 MB, the oldest lost first.
+
+The backups are yours to schedule, such as every day from cron, and to keep on another machine: they hold personal data, so only the people in charge may read them. One copies the database, the other the files of the widget. The volume of the files is `<project>_attachments`: `kira_attachments` on another server, `<app name>_attachments` with Dokploy:
 
 ```bash
-docker compose -f compose.production.yaml run --rm tools node packages/core/scripts/purge.ts
 docker compose -f compose.production.yaml exec -T postgres pg_dump -U request_agent request_agent > kira.sql
 docker run --rm -v kira_attachments:/data:ro -v "$PWD":/backup node:26.12.1-bookworm-slim@sha256:88e480776c6149ff1d098cd304f44bf18057fb5d284a3329b78162d29821e28c tar czf /backup/attachments.tgz -C /data .
 ```
 
-To erase a person on the server (see [Personal data](#personal-data)):
+The other commands run in the `tools` service, which `docker compose run` starts on demand. To erase a person on the server (see [Personal data](#personal-data)):
 
 ```bash
 docker compose -f compose.production.yaml run --rm tools node packages/core/scripts/erase-contact.ts --email bruno.leroy@globex.example --confirm
 ```
+
+#### Restoring a backup
+
+On a new server, start KIRA once first: the migrations create the roles of the database, which the copy does not hold. Then stop the programs, set the current database aside and put the copy in its place:
+
+```bash
+docker compose -f compose.production.yaml stop server agent web purge
+docker compose -f compose.production.yaml exec postgres psql -U request_agent -d postgres -c "ALTER DATABASE request_agent RENAME TO request_agent_replaced"
+docker compose -f compose.production.yaml exec postgres createdb -U request_agent request_agent
+docker compose -f compose.production.yaml exec -T postgres psql -U request_agent -d request_agent -v ON_ERROR_STOP=1 --single-transaction < kira.sql
+docker run --rm -v kira_attachments:/data -v "$PWD":/backup:ro node:26.12.1-bookworm-slim@sha256:88e480776c6149ff1d098cd304f44bf18057fb5d284a3329b78162d29821e28c tar xzf /backup/attachments.tgz -C /data
+```
+
+Get the version of the code to run, the one of the copy or a later one, and start it with the `up` command. Then:
+
+- erase again the people erased since the copy: it still holds their data;
+- expect the emails received since the copy to be read and answered again. The messages of Slack and of the widget received since then are only in the database set aside;
+- once all is checked, delete the database set aside, which holds personal data: `docker compose -f compose.production.yaml exec postgres dropdb -U request_agent request_agent_replaced`.
+
+### One container each
 
 The server, the agent and the web interface each run as one container: the server and the web interface keep the order of the waiting messages and the limits of sign-in and of the widget in memory, and the agent keeps the session of each message in its own volume until the message is handled.
 
@@ -450,7 +471,7 @@ pnpm contact:erase --email bruno.leroy@globex.example --confirm
 
 The emails that could not be read and say they come from this address are included, and counted apart since nothing proves it. It replaces what the person wrote and the answers they got with "[effacé à la demande de la personne]", empties the original payloads of their conversations, including the emails of others that may quote them, removes the texts of their requests and the texts kept in their history, deletes their files from `ATTACHMENTS_DIR`, and replaces their name, email and Slack ID. A message of the person still waiting for the agent is closed: the agent neither files nor answers it. A file that cannot be deleted is listed with the reason, the command ends with an error, and the daily purge deletes the file later. Nothing is deleted from the history: the requests keep their type, status, project and dates. The command does not reach what a model service still keeps (see above), nor the emails in the mailbox. `--slack U012AB3CD` names a Slack person. An account of the team is disabled in the web interface instead.
 
-`pnpm db:purge` deletes the sessions of the web interface that ended more than 30 days ago, and empties the original payload of the messages handled, and of the answers sent, more than 365 days ago (`--source-retention-days` changes it). Their text stays. It also deletes the files attached through the widget 7 days after their request is resolved or closed (`ATTACHMENT_RETENTION_DAYS` changes it, for the purge and for what the interface tells), once nothing is left to review in it, or after they were received when their message belongs to no request, and the files of the folder that no message refers to any more. The name, type and size of a deleted file stay with its message. It is meant to run once a day, such as from cron.
+`pnpm db:purge` deletes the sessions of the web interface that ended more than 30 days ago, and empties the original payload of the messages handled, and of the answers sent, more than 365 days ago (`--source-retention-days` changes it). Their text stays. It also deletes the files attached through the widget 7 days after their request is resolved or closed (`ATTACHMENT_RETENTION_DAYS` changes it, for the purge and for what the interface tells), once nothing is left to review in it, or after they were received when their message belongs to no request, and the files of the folder that no message refers to any more. The name, type and size of a deleted file stay with its message. On the server, the service `purge` runs it every day; elsewhere, run it once a day, such as from cron.
 
 The files of an open request are kept as long as it is open. They take space under the quota of the widget (`WIDGET_ATTACHMENTS_QUOTA_MB`, 2 GB by default): beyond, new files are refused. An administrator frees space at once under Administration → Fichiers, which lists the stored files with their size, and deletes any of them.
 

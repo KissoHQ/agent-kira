@@ -63,7 +63,8 @@ const internalWords = [
 // Commitments that no part of the system keeps: nobody is notified when a request moves, and no
 // one is bound to answer by a date.
 const promises = [
-  /\bvous serez (tenue?s? )?(informée?s?|prévenue?s?|notifiée?s?|contactée?s?|recontactée?s?)/i,
+  /\bvous serez (tenue?s? )?(informée?s?|prévenue?s?|notifiée?s?|contactée?s?|recontactée?s?|rappelée?s?)/i,
+  /\bvous (recevrez|aurez) (une réponse|un retour|des nouvelles|une mise à jour|une notification)\b/i,
   /\bnous (allons|vous tiendrons|reviendrons|vous recontacterons|vous informerons|vous préviendrons)\b/i,
   /\bje vais\b/i,
   /\bje (vous )?(tiendrai|recontacterai|informerai|préviendrai|reviendrai)\b/i,
@@ -79,9 +80,9 @@ const promises = [
   // The same in the near future: "l'équipe technique va examiner", "ils vont corriger".
   /(?<!\p{L})(l'équipe(\s+\p{L}+)?|ils|elles|on|celle-ci|celui-ci|ceux-ci)\s+(va|vont)\s+(vous\s+|lui\s+|leur\s+|la\s+|le\s+|les\s+)?\p{L}+(er|ir|re)\b/iu,
   // What the sender will be told, whoever tells it: "et vous tiendra informé".
-  /\bvous (tiendr|informer|préviendr|recontacter|contacter|répondr)(a|ont)\b/i,
+  /\bvous (tiendr|informer|préviendr|recontacter|contacter|rappeller|répondr)(a|ont)\b/i,
   // A change announced as certain: "la priorité sera mise à jour".
-  /\b(sera|seront)\s+(\p{L}+\s+)?(mise?s?|modifiée?s?|changée?s?|fermée?s?|clôturée?s?|corrigée?s?|résolue?s?|traitée?s?|examinée?s?)\b/iu,
+  /\b(sera|seront)\s+(\p{L}+\s+)?(mise?s?|modifiée?s?|changée?s?|fermée?s?|clôturée?s?|corrigée?s?|résolue?s?|réglée?s?|réparée?s?|traitée?s?|examinée?s?|étudiée?s?|analysée?s?|prise?s? en (charge|compte))\b/iu,
 ].map(withWordEdges);
 
 const forwardClaims = [
@@ -121,7 +122,8 @@ export function answerProblems(text: string, context: AnswerContext): string[] {
     return ["The answer is empty. Write the answer to the sender."];
   }
   const problems: string[] = [];
-  if (answer.length > maxAnswerLength) {
+  // As it is sent, with its line breaks and its spaces.
+  if (text.trim().length > maxAnswerLength) {
     problems.push(`The answer is longer than ${maxAnswerLength} characters. Make it shorter.`);
   }
   const unknown = unknownReferences(answer, context.knownReferences);
@@ -181,6 +183,8 @@ export function toPlainText(text: string): string {
       .replaceAll(/<\/?sender_text>/gi, "")
       .replaceAll(/\*\*(.+?)\*\*/g, "$1")
       .replaceAll(/__(.+?)__/g, "$1")
+      // Around whole words only: "2 * 3 * 4" and a link such as "/mon_compte_client" keep theirs.
+      .replaceAll(/(?<![^\s("'«])([*_])(?=\S)([^*_\n]+)(?<=\S)\1(?![^\s.,;:!?)"'»])/g, "$2")
       .replaceAll(/`([^`]+)`/g, "$1")
       .replaceAll(/^#{1,6}\s+/gm, "")
       .trim()

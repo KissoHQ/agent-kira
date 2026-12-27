@@ -94,6 +94,11 @@ describe("answerProblems", () => {
       "Les boutons seront modifiés",
       "La demande sera corrige\u0301e.",
       "Vous serez\u00A0informé dès qu'elle avance.",
+      "Le problème sera réglé demain.",
+      "Votre demande sera étudiée.",
+      "Elle sera prise en charge.",
+      "Vous recevrez une réponse.",
+      "Une personne vous rappellera.",
       "Nous\nallons corriger cela.",
     ]) {
       expect(answerProblems(answer, context)).toHaveLength(1);
@@ -140,6 +145,7 @@ describe("answerProblems", () => {
       "Votre requête REQ-0006 a été notée.",
       "Une demande qui paraît proche existe : REQ-0006.",
       "Le problème a été corrigé.",
+      "Vous recevrez un lien par e-mail, et vous aurez besoin de votre mot de passe.",
     ]) {
       expect(answerProblems(answer, context)).toEqual([]);
     }
@@ -151,6 +157,19 @@ describe("toPlainText", () => {
     expect(toPlainText("## Statut\n- **REQ-0006** : `nouvelle`\n__fin__")).toBe(
       "Statut\n- REQ-0006 : nouvelle\nfin",
     );
+  });
+
+  it("removes a mark around a word, which would hide it from the check, and no other", () => {
+    expect(toPlainText("Le problème sera *corrigé*, puis _fermé_.")).toBe(
+      "Le problème sera corrigé, puis fermé.",
+    );
+    for (const text of [
+      "2 * 3 * 4",
+      "https://aide.example/_a_/mon_compte_client",
+      "* un\n* deux",
+    ]) {
+      expect(toPlainText(text)).toBe(text);
+    }
   });
 
   it("removes the marks of other people's text that the model copied", () => {

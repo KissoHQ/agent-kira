@@ -39,11 +39,30 @@ describe("unknownLinks", () => {
       "0 899 12 34 56",
       "800-555-0199",
       "12 34 56 78",
+      "08  99  12  34  56",
+      "08\u{2011}99\u{2011}12\u{2011}34\u{2011}56",
+      "0\u{202F}800\u{202F}123\u{202F}456",
+      "08\u{200B}99123456",
+      "０８９９１２３４５６",
       "1234567890",
       "39 49",
       "3949",
     ]) {
-      expect(unknownLinks(`Appelez le ${phone}.`, [])).toContain(phone.replaceAll(/\D/g, ""));
+      expect(unknownLinks(`Appelez le ${phone}.`, [])).toContain(
+        phone.normalize("NFKC").replaceAll(/\D/g, ""),
+      );
+    }
+  });
+
+  it("finds a phone number next to another one, even a known one", () => {
+    for (const text of [
+      "08 99 12 34 56 / 08 99 12 34 57",
+      "08 99 12 34 56 - 08 99 12 34 57",
+      "08 99 12 34 56 08 99 12 34 57",
+      "01 23 45 67 89 / 08 99 12 34 57",
+      "08 99 12 34 57 / 01 23 45 67 89",
+    ]) {
+      expect(unknownLinks(text, ["Support : 01 23 45 67 89"])).toHaveLength(1);
     }
   });
 
@@ -62,6 +81,7 @@ describe("unknownLinks", () => {
       "Appelez le +33 1 23 45 67 89 (9 h à 18 h).",
       "1. Appelez le 01 23 45 67 89. 2. Donnez votre référence.",
       "Composez le 39 49.",
+      "Appelez le 01 23 45 67 89 / +33 1 23 45 67 89 / 01.23.45.67.89.",
     ]) {
       expect({ text, unknown: unknownLinks(text, sources) }).toEqual({ text, unknown: [] });
     }
@@ -96,6 +116,8 @@ describe("unknownLinks", () => {
       "La version 2.4.1 est en ligne…",
       "Le fichier facture.pdf vient de l'outil Node.js 10.0.19.1.",
       "Appelez le support pour les 3 comptes.",
+      "La facture FAC-2026-0042 et le devis 2026/12/00451, sur le serveur 192.168.10.25.",
+      "Le catalogue 2025-2026 et le fichier export.clients.csv.",
     ]) {
       expect({ text, unknown: unknownLinks(text, []) }).toEqual({ text, unknown: [] });
     }
@@ -104,7 +126,7 @@ describe("unknownLinks", () => {
   it("reads a long text in a short time", () => {
     const start = performance.now();
     const pieces =
-      "a|a.|a@|a_|+1 |0 |http:|://|. |é.|1.1.1.1|-a:|(1)|1|1 |1-|12/|100 |100 000|appel |tel 1|1 - ";
+      "a|a.|a.pdf|a@|a_|+1 |0 |2026-|1.1.|1  /  |0  |http:|://|. |é.|1.1.1.1|-a:|(1)|1|1 |1-|12/|100 |100 000|appel |tel 1|1 - ";
     for (const piece of pieces.split("|")) {
       unknownLinks(piece.repeat(10_000), []);
     }
@@ -121,7 +143,18 @@ describe("withoutContacts", () => {
       "Écrire à [lien retiré] ou appeler le [numéro retiré]",
     );
     expect(withoutContacts("Appelez le 3949 !")).toBe("Appelez le [numéro retiré] !");
+    expect(withoutContacts("Support : 08 99 12 34 56 / 08 99 12 34 57 — urgent")).toBe(
+      "Support : [numéro retiré] - urgent",
+    );
+    expect(withoutContacts("Facture 2026-0042 : 0\u{A0}800\u{A0}123\u{A0}456 le 27/12/2026")).toBe(
+      "Facture 2026-0042 : [numéro retiré] le 27/12/2026",
+    );
     for (const title of [
+      "Facture FAC-2026-0042 en double — l’export du catalogue 2025-2026…",
+      "Serveur 192.168.10.25 injoignable, fichier export.clients.csv",
+      "Appel API : erreur 500",
+      "Appel d'offres 2026, suite à REQ-0006",
+      "Appel du 27-12-2026",
       "Erreur 500 sur l'export facture.pdf du 27/12/2026",
       "Commande 2026001234 : 12 500 000 € au lieu de 1 250 €",
       "Suite de REQ-0006",

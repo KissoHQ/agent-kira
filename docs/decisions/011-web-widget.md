@@ -30,7 +30,7 @@ The P2 bonus of the brief asks for a widget that the client applications embed a
 
 - **Origins.** The routes answer the browsers of the allowed applications only, `WIDGET_ALLOWED_ORIGINS`.
 - **Files** ([OWASP File Upload Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html)): at most 3 files of 5 MB. The type is read from the first bytes of the file, never from what the browser declares: PNG, JPEG, PDF or UTF-8 text without null bytes. Files are written under random names in `ATTACHMENTS_DIR`, outside the code. The team downloads them from the web interface, behind its sign-in, always as a download and never shown in a page.
-- **Load.** Beyond 20 messages waiting for the agent, the widget asks people to come back later, since the model takes minutes for each one on a CPU.
+- **Load.** Beyond 100 messages waiting for the agent, the widget asks people to come back later, since the model takes minutes for each one on a CPU. The people signed in have places of their own (see [the revision of December 2026](#revision-places-of-their-own-december-2026)).
 - **Text.** The widget sets every text with `textContent`, so nothing the server returns can run in the page.
 
 ## Consequences
@@ -42,7 +42,7 @@ The P2 bonus of the brief asks for a widget that the client applications embed a
 
 ## Revision: its own port (November 2026)
 
-The widget first ran as routes of the Mastra server (`registerApiRoute`). Mastra 1.83 hands such a route a new request built from the URL, headers and body, without the connection (`handleCustomRouteRequest` in `@mastra/deployer/dist/server`): every person had the same address, so the limits per address of the widget were shared by everyone, and one busy sender blocked the others. Mastra also reads every JSON body whole before any route (`createContextMiddleware`), so the size limit of the widget came too late. The widget now listens on its own port with `@hono/node-server`, in the same process: it sees the address of each person, and applies its size limit before reading a body. Checked by a test that sends from `127.0.0.1` until the limit, then from `::1`, which is still accepted.
+The widget first ran as routes of the Mastra server (`registerApiRoute`). Mastra 1.83 hands such a route a new request built from the URL, headers and body, without the connection (`handleCustomRouteRequest` in `@mastra/deployer/dist/server`): every person had the same address, so the limits per address of the widget were shared by everyone, and one busy sender blocked the others. Mastra also reads every JSON body whole before any route (`createContextMiddleware`), so the size limit of the widget came too late. The widget now listens on its own port with `@hono/node-server`, in the same process: it sees the address of each person, and applies its limits before reading a body. Checked by a test that sends from `127.0.0.1` until the limit, then from `::1`, which is still accepted.
 
 ## Measures
 
@@ -61,3 +61,15 @@ The whole path was run in headless Chrome on the demo page (`pnpm demo:widget`),
 - [RFC 2104, HMAC](https://www.rfc-editor.org/rfc/rfc2104)
 - [OWASP File Upload Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html)
 - [RFC 6266, `Content-Disposition`](https://www.rfc-editor.org/rfc/rfc6266)
+
+## Revision: places of their own (December 2026)
+
+Seven addresses could fill the 20 waiting places, and four slow clients the 4 places for files: everyone else, clients included, was then told to come back later. A body without an announced size was also read whole, up to 15 MB, before any limit. The options compared:
+
+| Question                                       | Options compared                                                                                                                                                                           | Chosen                                                                                                            |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------- |
+| How a client is let in when strangers are many | More places for everyone, which only asks for more addresses; or places of their own for the people signed in, known before the message is read, from their signed identity in a header    | **Places of their own.** The header only gives a place: a message is verified by its own signed fields, as before |
+| How long a client may take to send             | The 5 minutes of Node.js for any request, which four clients could use to block the files; a fixed shorter time, which cuts a real upload from a phone; or a time that grows with the size | **10 seconds, and 1 more for each 64 KB**, about 500 kbit/s                                                       |
+| What a full table of addresses does            | Refuse new addresses, which locks everyone out when someone sends from 10,000 of them; or forget the oldest one                                                                            | **Forget the oldest one**, first among those that are not limited                                                 |
+
+Strangers can still slow each other down, since nothing tells them apart but their address. The body is now read by the widget itself (`body.ts`) after the limits: the middleware of Hono reads one without an announced size before the route.

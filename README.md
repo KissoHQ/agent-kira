@@ -502,6 +502,7 @@ agent-kira/
 │           │   ├── identity.ts     Identity of the person, signed by the application
 │           │   ├── files.ts        Attached files: count, size and type read from the content
 │           │   ├── admission.ts    Limits of the public widget: rate, waiting messages, uploads
+│           │   ├── body.ts         Receives a message within a size and a time
 │           │   └── start.ts        Starts the widget on its own port when it is configured
 │           ├── slack/
 │           │   ├── events.ts       Which Slack events reach the agent

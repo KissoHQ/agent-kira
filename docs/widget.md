@@ -90,16 +90,18 @@ The token is the only key to a conversation: the widget keeps it in the storage 
 
 ## Limits of use
 
-The routes are public, so each network address gets a share of the server. An IPv6 client is counted by its `/64` network, which one person usually holds whole, and an IPv4 address written as IPv6 as the IPv4 address:
+The routes are public, so each sender gets a share of the server. A person signed in is counted by their email, since a whole company can share one address, and has places that strangers never take: the script sends their signed identity in the `X-Widget-Identity` header, checked before the message is read. Anyone else is counted by their network address. An IPv6 client is counted by its `/64` network, which one person usually holds whole, and an IPv4 address written as IPv6 as the IPv4 address:
 
-| Limit                                         | Value                                                                                                      | Answer beyond it                                                |
-| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| Messages sent by one address                  | 10 every 10 minutes                                                                                        | `429`, with `Retry-After`                                       |
-| Messages of one address waiting for the agent | 3                                                                                                          | `429`: "Vos messages précédents sont en cours de traitement…"   |
-| Messages waiting for the agent, in total      | 20                                                                                                         | `503`: "Le service reçoit beaucoup de demandes…"                |
-| Messages read in their files at the same time | 4, then 50 waiting                                                                                         | `503`                                                           |
-| Reads of conversations by one address         | 300 every 5 minutes (one every second)                                                                     | `429`, with `Retry-After`                                       |
-| Space taken by the files                      | `WIDGET_ATTACHMENTS_QUOTA_MB`, files deleted after `ATTACHMENT_RETENTION_DAYS` (40) or by an administrator | `503`: "Les fichiers ne peuvent pas être reçus pour le moment…" |
+| Limit                                         | Value                                                                                                                             | Answer beyond it                                                |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| Messages sent by one sender                   | 10 every 10 minutes                                                                                                               | `429`, with `Retry-After`                                       |
+| Messages of one sender waiting for the agent  | 3                                                                                                                                 | `429`: "Vos messages précédents sont en cours de traitement…"   |
+| Messages waiting for the agent, in total      | 100 of people signed in, 100 of strangers                                                                                         | `503`: "Le service reçoit beaucoup de demandes…"                |
+| Size of a message with its files              | 3 files of 5 MB. The script refuses a larger file when it is chosen, and the server reads the announced size before anything else | `413`: "Les fichiers sont trop volumineux…"                     |
+| Messages with files received at the same time | 4 of people signed in, 4 of strangers, then 50 waiting for each. A message without files does not wait for them                   | `503`                                                           |
+| Time to send a message                        | 10 seconds, and 1 more for each 64 KB                                                                                             | `408`: "L'envoi a été interrompu…"                              |
+| Reads of conversations by one address         | 1,500 every 5 minutes (25 open conversations)                                                                                     | `429`, with `Retry-After`                                       |
+| Space taken by the files                      | `WIDGET_ATTACHMENTS_QUOTA_MB`, files deleted after `ATTACHMENT_RETENTION_DAYS` (40) or by an administrator                        | `503`: "Les fichiers ne peuvent pas être reçus pour le moment…" |
 
 These counts are kept in memory: the server runs as one process.
 

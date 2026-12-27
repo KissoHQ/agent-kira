@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 
 import { requestPriority, requestType } from "../db/schema.ts";
+import { cutText } from "../messages/inbox.ts";
 import { wrapUntrusted } from "../untrusted.ts";
 import { askModel, type ChatModelOptions } from "./model.ts";
 import { valueProbability } from "./ollama.ts";
@@ -84,8 +85,8 @@ export function createClassifier(options: ClassifierOptions): Classifier {
     return {
       type: answer.type,
       priority: answer.priority,
-      title: answer.title.trim().slice(0, titleLength) || "(no title)",
-      summary: answer.summary.trim().slice(0, summaryLength),
+      title: cutText(answer.title.trim(), titleLength) || "(no title)",
+      summary: cutText(answer.summary.trim(), summaryLength),
       confidence,
       model: options.model,
       promptVersion: classificationPromptVersion,

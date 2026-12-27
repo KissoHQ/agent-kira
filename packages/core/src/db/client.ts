@@ -29,8 +29,10 @@ const defaultStatementTimeoutMs = 30_000;
 // No transaction waits on the model or on the network: one left open is a bug, and its locks are
 // released after this delay.
 const idleInTransactionTimeoutMs = 60_000;
-// A silent connection is probed after this delay: when the machine of the database vanished without
-// closing it, the statement waiting for an answer fails instead of waiting forever.
+// Time left to the database to stop a statement itself. Beyond, its machine vanished without closing
+// the connection: the system would take about 15 minutes to notice it (tcp_retries2 of Linux).
+const queryTimeoutMarginMs = 5000;
+// A silent connection is probed after this delay, so one whose other end vanished does not stay open.
 const keepAliveDelayMs = 10_000;
 // Time left to the holder of a failed connection to give it back to the pool.
 const releaseDelayMs = 1000;
@@ -54,10 +56,12 @@ export function connectDatabase(
     ((error) => {
       console.error(`Database connection lost: ${describeError(error)}`);
     });
+  const statementTimeoutMs = options.statementTimeoutMs ?? defaultStatementTimeoutMs;
   const pool = new Pool({
     connectionString: databaseUrl,
     connectionTimeoutMillis: connectionTimeoutMs,
-    statement_timeout: options.statementTimeoutMs ?? defaultStatementTimeoutMs,
+    statement_timeout: statementTimeoutMs,
+    ...(statementTimeoutMs > 0 && { query_timeout: statementTimeoutMs + queryTimeoutMarginMs }),
     idle_in_transaction_session_timeout: idleInTransactionTimeoutMs,
     keepAlive: true,
     keepAliveInitialDelayMillis: keepAliveDelayMs,
@@ -84,6 +88,20 @@ export function connectDatabase(
     db: drizzle({ client: pool, schema }),
     close: () => pool.end(),
   };
+}
+
+// The classes of errors by which PostgreSQL refuses a value itself: a character or a number it cannot
+// hold (22), or a value beyond its limits, such as too long for an index (54).
+const refusedDataCode = /^(?:22|54)/;
+
+// Whether the database refused what was written, so trying again would fail the same way.
+export function isRefusedData(error: unknown): boolean {
+  for (let cause = error; cause instanceof Error; cause = cause.cause) {
+    if ("code" in cause && typeof cause.code === "string" && refusedDataCode.test(cause.code)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // Whether the database answers, for the readiness checks of the servers.

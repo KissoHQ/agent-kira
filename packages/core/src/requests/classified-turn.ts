@@ -1,8 +1,10 @@
-import { and, desc, eq, lt } from "drizzle-orm";
+import { and, type AnyColumn, desc, eq, inArray, isNull, lt, or, type SQL } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 
 import type { Classification, Classifier } from "../classification/classifier.ts";
 import type { Database } from "../db/client.ts";
 import { messages, requests } from "../db/schema.ts";
+import { cutText } from "../messages/inbox.ts";
 import { visibleRequests } from "./access.ts";
 import { formatReference } from "./reference.ts";
 import type { Turn } from "./turn.ts";
@@ -30,11 +32,41 @@ export interface ClassifiedTurn extends Turn {
   duplicate: PossibleDuplicate | null;
 }
 
+// The messages of a conversation that its sender knows for sure: what they wrote, and what was answered
+// to them. Someone who joins the email thread of a colleague did not get the rest of it. On Slack, a
+// thread is read by everyone, and this does not apply.
+function knownToSender(
+  db: Database,
+  turn: Turn,
+  current: { sender: string; conversationId: string },
+): SQL | undefined {
+  const { actor } = turn;
+  // The address of an unknown sender can be forged: it gives nothing a contact wrote.
+  const isTheirs = (table: { sender: AnyColumn; authorContactId: AnyColumn }) =>
+    actor.kind === "contact"
+      ? eq(table.authorContactId, actor.contactId)
+      : and(eq(table.sender, current.sender), isNull(table.authorContactId));
+  const asked = alias(messages, "asked");
+  const theirMessages = db
+    .select({ externalId: asked.externalId })
+    .from(asked)
+    .where(and(eq(asked.conversationId, current.conversationId), isTheirs(asked)));
+  return or(
+    and(eq(messages.direction, "INBOUND"), isTheirs(messages)),
+    and(eq(messages.direction, "OUTBOUND"), inArray(messages.inReplyTo, theirMessages)),
+  );
+}
+
 // Earlier messages of the conversation, oldest first, and the request it is linked to, when the
-// sender can reach it.
+// sender can reach them.
 export async function conversationContext(db: Database, turn: Turn): Promise<string> {
   const [current] = await db
-    .select({ conversationId: messages.conversationId, sentAt: messages.sentAt })
+    .select({
+      channel: messages.channel,
+      sender: messages.sender,
+      conversationId: messages.conversationId,
+      sentAt: messages.sentAt,
+    })
     .from(messages)
     .where(eq(messages.id, turn.messageId));
   if (current === undefined) {
@@ -48,13 +80,17 @@ export async function conversationContext(db: Database, turn: Turn): Promise<str
     })
     .from(messages)
     .where(
-      and(eq(messages.conversationId, current.conversationId), lt(messages.sentAt, current.sentAt)),
+      and(
+        eq(messages.conversationId, current.conversationId),
+        lt(messages.sentAt, current.sentAt),
+        current.channel === "SLACK" ? undefined : knownToSender(db, turn, current),
+      ),
     )
     .orderBy(desc(messages.sentAt))
     .limit(contextMessageCount);
   const lines = earlier.toReversed().map((message) => {
     const author = message.direction === "INBOUND" ? "Sender" : "Agent";
-    return `${author}: ${message.bodyText.slice(0, contextMessageLength)}`;
+    return `${author}: ${cutText(message.bodyText, contextMessageLength)}`;
   });
 
   const linkedRequestId = earlier.find((message) => message.requestId !== null)?.requestId;
@@ -112,17 +148,26 @@ export async function unclassifiedTurn(db: Database, turn: Turn): Promise<Classi
   }
   const text =
     message.subject === null ? message.bodyText : `${message.subject}\n\n${message.bodyText}`;
+  const title = cutText((message.subject ?? message.bodyText).trim(), unclassifiedTitleLength);
+  return withoutClassification(turn, text, title || "(no title)");
+}
+
+// The same without any text of the message, for one whose texts could not be filed: the team reads
+// them in the message itself, which the request shows.
+export function textlessTurn(turn: Turn): ClassifiedTurn {
+  return withoutClassification(turn, "", "Message à lire dans sa conversation");
+}
+
+function withoutClassification(turn: Turn, messageText: string, title: string): ClassifiedTurn {
   return {
     ...turn,
-    messageText: text,
+    messageText,
     reviewThreshold: 1,
     duplicate: null,
     classification: {
       type: "OTHER",
       priority: null,
-      title:
-        (message.subject ?? message.bodyText).slice(0, unclassifiedTitleLength).trim() ||
-        "(no title)",
+      title,
       summary: "",
       confidence: 0,
       model: "none",

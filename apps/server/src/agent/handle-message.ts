@@ -1,4 +1,5 @@
 import {
+  cutText,
   addMessageToRequest,
   type AgentLimit,
   type AgentTurnRequest,
@@ -170,7 +171,7 @@ async function forwardUnanswered(
   if (!asksAQuestion(turn.messageText) || askedForDetails(outcomes) || wasForwarded(outcomes)) {
     return;
   }
-  const question = turn.messageText.slice(0, forwardedQuestionLength);
+  const question = cutText(turn.messageText, forwardedQuestionLength);
   outcomes.push({ tool: "forward_to_team", result: await forwardToTeam(db, turn, { question }) });
 }
 

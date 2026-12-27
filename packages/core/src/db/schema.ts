@@ -7,7 +7,6 @@ import {
   foreignKey,
   index,
   integer,
-  jsonb,
   pgEnum,
   pgTable,
   primaryKey,
@@ -18,6 +17,8 @@ import {
   uuid,
   vector,
 } from "drizzle-orm/pg-core";
+
+import { storable } from "../messages/storable.ts";
 
 // Every table uses UUIDv7 identifiers: unique and ordered by creation time, which keeps indexes compact.
 const id = () =>
@@ -31,6 +32,12 @@ const updatedAt = () =>
     .defaultNow()
     .$onUpdate(() => new Date());
 
+// JSON whose texts can come from a message or from the model: one character that PostgreSQL refuses must
+// not stop the whole write.
+const storedJson = customType<{ data: unknown; driverData: string }>({
+  dataType: () => "jsonb",
+  toDriver: (value) => JSON.stringify(storable(value)),
+});
 const tsvector = customType<{ data: string }>({ dataType: () => "tsvector" });
 
 export const channel = pgEnum("channel", ["SLACK", "EMAIL", "WIDGET"]);
@@ -247,7 +254,7 @@ export const messages = pgTable(
     subject: text("subject"),
     bodyText: text("body_text").notNull(),
     // Original payload received from the channel, kept to always be able to go back to the source.
-    raw: jsonb("raw").notNull(),
+    raw: storedJson("raw").notNull(),
     // Only the beginning of the message was read, because of its size: files are missing from it.
     isCut: boolean("is_cut").notNull().default(false),
     inReplyTo: text("in_reply_to"),
@@ -256,7 +263,8 @@ export const messages = pgTable(
     // When the system finished with an inbound message, whatever the outcome. A message still
     // empty after a restart was never handled, and is handled again.
     handledAt: timestamp("handled_at", { withTimezone: true }),
-    // Failed attempts to handle the message, so a message that keeps failing is not retried forever.
+    // Attempts to handle the message, counted when they start, so a message that keeps failing, or
+    // that stops the process, is not retried forever.
     handlingAttempts: integer("handling_attempts").notNull().default(0),
     // The answer to an inbound message, kept from the moment it is handled until the channel has
     // sent it, so a channel that is down, or a restart, does not lose it.
@@ -317,7 +325,7 @@ export const events = pgTable(
     channel: channel("channel"),
     messageId: uuid("message_id").references(() => messages.id),
     // Details of the event: changed values, classification, confidence, reason.
-    data: jsonb("data").notNull().default({}),
+    data: storedJson("data").notNull().default({}),
     createdAt: createdAt(),
   },
   (t) => [

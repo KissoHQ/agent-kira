@@ -2,7 +2,7 @@ import { and, eq, sql } from "drizzle-orm";
 
 import type { Database } from "../db/client.ts";
 import { attachments, conversations, messages } from "../db/schema.ts";
-import { storable, storableText } from "./storable.ts";
+import { storableText } from "./storable.ts";
 
 type Channel = (typeof messages.$inferSelect)["channel"];
 
@@ -37,6 +37,9 @@ export interface ChannelMessage {
 export const maxBodyTextLength = 10_000;
 export const maxSubjectLength = 500;
 const cutMark = " […]";
+
+// The sender of an email that could not be read. Its text gives the address it says it comes from.
+export const unreadableSender = "expéditeur inconnu";
 
 // The text, or its beginning followed by a mark when it is longer than the limit.
 export function cutText(text: string, maxLength: number): string {
@@ -93,7 +96,7 @@ async function storeMessage(
         sender: message.sender,
         subject,
         bodyText,
-        raw: storable(message.raw ?? {}),
+        raw: message.raw ?? {},
         isCut: message.isCut ?? false,
         inReplyTo: message.inReplyTo ?? null,
         sentAt: message.sentAt,

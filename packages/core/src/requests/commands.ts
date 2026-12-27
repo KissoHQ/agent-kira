@@ -2,6 +2,7 @@ import { and, count, eq } from "drizzle-orm";
 
 import type { Database, Transaction } from "../db/client.ts";
 import { events, messages, projects, requests } from "../db/schema.ts";
+import { cutText } from "../messages/inbox.ts";
 import { visibleRequests, worksOnProject } from "./access.ts";
 import {
   type ClassifiedTurn,
@@ -144,7 +145,7 @@ async function insertRequest(
       summary: classification.summary || null,
       // The message itself describes the request best: rewriting it would cost time and could
       // change its meaning, so the description keeps the sender's words.
-      description: turn.messageText.slice(0, descriptionLength),
+      description: cutText(turn.messageText, descriptionLength),
       sourceChannel: message.channel,
       confidence: classification.confidence,
       needsReview: reasons.length > 0 || status === "WAITING_FOR_INFO",

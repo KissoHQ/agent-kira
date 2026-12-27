@@ -1,12 +1,15 @@
+import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { alice, bruno, classified, storeMessage } from "../../test/fixtures.ts";
 import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
 import type { ClassificationInput } from "../classification/classifier.ts";
+import { events, messages, requests } from "../db/schema.ts";
 import { seedDatabase } from "../db/seed.ts";
-import { classifyTurn, conversationContext } from "./classified-turn.ts";
-import { createRequest } from "./commands.ts";
-import { prepareTurn } from "./turn.ts";
+import { storeOutboundMessage } from "../messages/inbox.ts";
+import { classifyTurn, conversationContext, unclassifiedTurn } from "./classified-turn.ts";
+import { createRequest, fileUnhandledMessage } from "./commands.ts";
+import { prepareTurn, type Trust } from "./turn.ts";
 
 const getDatabase = useTestDatabase();
 const getAppDatabase = useAppTestDatabase();
@@ -42,7 +45,68 @@ describe("conversationContext", () => {
     await createRequest(getAppDatabase(), classified(first), {});
     const other = await turnFor(bruno, "Chez nous aussi.", "shared");
 
-    expect(await conversationContext(getAppDatabase(), other)).toBe("Sender: Le panier se vide.");
+    expect(await conversationContext(getAppDatabase(), other)).toBe("");
+  });
+});
+
+const inCopiedThread = (sender: string, bodyText: string) =>
+  storeMessage(getDatabase(), { channel: "EMAIL", sender, bodyText, thread: "copied" });
+
+const turnOf = (messageId: string, trust: Trust = "VERIFIED") =>
+  prepareTurn(getAppDatabase(), { messageId, trust, channelAddress: null });
+
+async function answer(messageId: string, bodyText: string) {
+  const [asked] = await getDatabase().select().from(messages).where(eq(messages.id, messageId));
+  await storeOutboundMessage(getDatabase(), {
+    channel: "EMAIL",
+    conversationExternalId: "copied",
+    externalId: `answer to ${messageId}`,
+    sender: "agent",
+    bodyText,
+    raw: {},
+    sentAt: new Date((asked?.sentAt.getTime() ?? 0) + 1),
+    inReplyTo: asked?.externalId ?? "",
+  });
+}
+
+describe("conversationContext by email", () => {
+  it("gives someone who joins the thread of a colleague only what they know of it", async () => {
+    const ofAlice = await inCopiedThread(alice, "Mon code client est 1234.");
+    await turnOf(ofAlice);
+    await answer(ofAlice, "Bonjour Alice, c'est noté.");
+    const ofBruno = await inCopiedThread(bruno, "Chez nous aussi.");
+    await turnOf(ofBruno);
+    await answer(ofBruno, "Bonjour Bruno, c'est noté.");
+
+    const next = await turnOf(await inCopiedThread(bruno, "Et maintenant ?"));
+    // Someone who only writes under the name of Alice.
+    const forged = await turnOf(await inCopiedThread(alice, "Et moi ?"), "UNVERIFIED");
+
+    expect(await conversationContext(getAppDatabase(), next)).toBe(
+      "Sender: Chez nous aussi.\nAgent: Bonjour Bruno, c'est noté.",
+    );
+    expect(await conversationContext(getAppDatabase(), forged)).toBe("");
+  });
+});
+
+describe("unclassifiedTurn", () => {
+  it("files a message whose title is cut inside an emoji", async () => {
+    const turn = await turnFor(bruno, "Bonjour", "emoji", `${"a".repeat(79)}😀 et la suite`);
+
+    await fileUnhandledMessage(getAppDatabase(), await unclassifiedTurn(getAppDatabase(), turn));
+
+    const [request] = await getDatabase().select().from(requests);
+    expect(request?.title).toBe(`${"a".repeat(76)} […]`);
+  });
+
+  it("stores in the history a text cut in the middle of an emoji", async () => {
+    const turn = await turnFor(bruno, "Bonjour", "emoji");
+    const half = classified(turn, { title: "😀".slice(0, 1) });
+
+    await fileUnhandledMessage(getAppDatabase(), half);
+
+    const [created] = await getDatabase().select().from(events).where(eq(events.type, "CREATED"));
+    expect(created?.data).toMatchObject({ title: "\u{FFFD}" });
   });
 });
 

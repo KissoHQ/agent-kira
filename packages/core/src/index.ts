@@ -2,6 +2,7 @@ export {
   connectDatabase,
   type Database,
   type DatabaseConnection,
+  isRefusedData,
   pingDatabase,
   type Transaction,
 } from "./db/client.ts";
@@ -60,6 +61,7 @@ export {
   conversationContext,
   isNotARequest,
   reviewReasons,
+  textlessTurn,
   unclassifiedTurn,
   type ClassifiedTurn,
   type PossibleDuplicate,
@@ -105,6 +107,8 @@ export {
 export type { RequestView, Result } from "./requests/views.ts";
 export { wrapUntrusted } from "./untrusted.ts";
 export {
+  cutText,
+  unreadableSender,
   conversationOfMessage,
   storeInboundMessage,
   storeOutboundMessage,

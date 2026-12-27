@@ -298,7 +298,7 @@ it("measures the agent with the real model", async () => {
       current = newMeasure(sample.case);
       const started = performance.now();
       try {
-        // Messages are handled one at a time, like in a channel, to measure the real latency.
+        // Messages are handled one at a time, to measure the latency of one message.
         // oxlint-disable-next-line no-await-in-loop
         const stored = await storeInboundMessage(server.db, {
           channel: sample.channel,

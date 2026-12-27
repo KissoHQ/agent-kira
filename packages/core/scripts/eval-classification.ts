@@ -94,7 +94,7 @@ for (const set of sets) {
   const outcomes: Outcome[] = [];
   for (const sample of samples) {
     const started = performance.now();
-    // Messages are classified one at a time, like in production, to measure the real latency.
+    // Messages are classified one at a time, to measure the latency of one call.
     // oxlint-disable-next-line no-await-in-loop
     const result = await classify({ text: sample.text, context: sample.context ?? "" });
     outcomes.push({

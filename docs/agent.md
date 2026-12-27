@@ -29,6 +29,8 @@ An answer that a limit cut is never sent. The server logs a warning, with the li
 - the time limits: `CLASSIFICATION_TIMEOUT_SECONDS` from the slowest classification, `EMBEDDING_TIMEOUT_SECONDS` from the slowest turn of a message into a vector, and `AGENT_TIMEOUT_SECONDS` from 9 calls (8 steps and a rewrite) as slow as the slowest one;
 - the context window: the largest first prompt, grown 8 times by the largest growth measured between two calls, plus the longest answer.
 
+These measures handle one message at a time. In use, a model on this machine can also have the message of a stranger next to the one of a known person ([decision 007](decisions/007-duplicates-and-reliability.md#order-of-the-messages)): their calls then wait for each other, and a run of 9 slow calls can be cut by the time limit. Raise the limits when the log shows such cuts.
+
 It takes about 50 minutes on a CPU, so it is not part of `pnpm test`. Measured on the development machine, with `ornith:9b` and the agent built with eve:
 
 - all 12 messages were handled, no run was cut, and no message needed more than 4 steps;

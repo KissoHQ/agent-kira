@@ -420,7 +420,7 @@ pnpm contact:erase --email bruno.leroy@globex.example
 pnpm contact:erase --email bruno.leroy@globex.example --confirm
 ```
 
-It replaces what the person wrote and the answers they got with "[effacé à la demande de la personne]", empties the original payloads of their conversations, including the emails of others that may quote them, removes the texts of their requests and the texts kept in their history, deletes their files from `ATTACHMENTS_DIR`, and replaces their name, email and Slack ID. A message of the person still waiting for the agent is closed: the agent neither files nor answers it. A file that cannot be deleted is listed with the reason, the command ends with an error, and the daily purge deletes the file later. Nothing is deleted from the history: the requests keep their type, status, project and dates. `--slack U012AB3CD` names a Slack person. An account of the team is disabled in the web interface instead.
+The emails that could not be read and say they come from this address are included, and counted apart since nothing proves it. It replaces what the person wrote and the answers they got with "[effacé à la demande de la personne]", empties the original payloads of their conversations, including the emails of others that may quote them, removes the texts of their requests and the texts kept in their history, deletes their files from `ATTACHMENTS_DIR`, and replaces their name, email and Slack ID. A message of the person still waiting for the agent is closed: the agent neither files nor answers it. A file that cannot be deleted is listed with the reason, the command ends with an error, and the daily purge deletes the file later. Nothing is deleted from the history: the requests keep their type, status, project and dates. `--slack U012AB3CD` names a Slack person. An account of the team is disabled in the web interface instead.
 
 `pnpm db:purge` deletes the sessions of the web interface that ended more than 30 days ago, and empties the original payload of the messages handled, and of the answers sent, more than 365 days ago (`--source-retention-days` changes it). Their text stays. It also deletes the files attached through the widget 40 days after they were received (`ATTACHMENT_RETENTION_DAYS` changes it, for the purge and for what the interface tells), and the files of the folder that no message refers to any more. The name, type and size of a deleted file stay with its message. It is meant to run once a day, such as from cron.
 
@@ -474,6 +474,8 @@ agent-kira/
 │           ├── logger.ts           One line per event on the standard output
 │           ├── channel-handler.ts  Database and agent shared by the channel adapters
 │           ├── inbox.ts            Waiting messages of a channel, taken up again after a restart
+│           ├── agent-turns.ts      Messages given at once to a model on this machine
+│           ├── lasting-failure.ts  Tells when trying again is useless
 │           ├── fair-queue.ts       Lanes that move at the same time, and turns between senders
 │           ├── reliable-handling.ts  Retries, and filing for a person after the last failure
 │           ├── retry.ts            Waits before reaching again a service that is down

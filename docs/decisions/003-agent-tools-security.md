@@ -30,7 +30,7 @@ The access rule is applied in a single place of the business core, to every read
   | Email   | The requests they made                                               | A client writes for their own request: those of a colleague may hold what they did not mean to share |
   | Widget  | The requests they made about the project of the site they write from | The person is there for this site: its page must not show what they do elsewhere                     |
 
-  So a colleague who answers in the email thread of a request gets a request of their own, which the team can link to the first one. Being in the Slack workspace gives no right by itself, since it can include external guests.
+  So a colleague who answers in the email thread of a request gets a request of their own, which the team can link to the first one. The model that classifies their message reads only what they wrote in that thread, and what was answered to them. Being in the Slack workspace gives no right by itself, since it can include external guests.
 
 - A request the sender cannot reach answers "not found", like a request that does not exist. References such as `REQ-0042` are sequential and could otherwise be tried one by one.
 - Moving a request to another project requires working on that project.

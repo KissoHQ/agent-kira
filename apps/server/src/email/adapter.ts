@@ -3,7 +3,6 @@ import type { Readable } from "node:stream";
 import {
   conversationOfMessage,
   conversationSenderDomains,
-  createRateLimiter,
   dedicatedAddresses,
   type Database,
   emailSourceOf,
@@ -11,7 +10,6 @@ import {
   type MessageToResume,
   storeInboundMessage,
   storeOutboundMessage,
-  type RateLimit,
   requestReferenceOf,
 } from "@request-agent/core";
 import { z } from "zod";
@@ -21,6 +19,7 @@ import { createFailureCheck } from "../lasting-failure.ts";
 import { isPermanentSmtpError } from "./errors.ts";
 import { messageIds, type ParsedEmail, parseEmail, UnreadableEmailError } from "./parse.ts";
 import { checkSender, isAutomatic, type SenderCheck, type TrustSettings } from "./policy.ts";
+import { createReplyQuota } from "./reply-quota.ts";
 import { standInFor } from "./unreadable.ts";
 
 export interface ReceivedEmail {
@@ -132,20 +131,6 @@ export function acknowledgementOf(reference: string | undefined): string {
   return reference === undefined ? notice : `${notice}\n\nRéférence : ${reference}`;
 }
 
-// Answers sent to one address. A verified sender may write often; a sender who is not verified,
-// whose address may be someone else's, gets at most one notice a day, so the agent cannot be used to
-// send many emails to a victim. These counts also stop a loop with another automatic system.
-export const verifiedReplyRate: RateLimit = {
-  max: 30,
-  windowMs: 60 * 60 * 1000,
-  maxKeys: 10_000,
-};
-export const unverifiedReplyRate: RateLimit = {
-  max: 1,
-  windowMs: 24 * 60 * 60 * 1000,
-  maxKeys: 100_000,
-};
-
 // The thread an email belongs to, named after its first message. A reply that lost its References
 // header is still attached through the message it answers. The sender chooses these headers: an
 // email that names a known thread where nobody of its domain wrote starts its own thread instead.
@@ -178,8 +163,7 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
   idle: () => Promise<void>;
 }> {
   const { db, logger } = options;
-  const verifiedReplies = createRateLimiter(verifiedReplyRate);
-  const unverifiedReplies = createRateLimiter(unverifiedReplyRate);
+  const replies = createReplyQuota();
 
   interface SentEmail {
     messageId: string;
@@ -227,8 +211,7 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
       logger.info(`No answer to message ${messageId}: DMARC failed for the domain of its sender`);
       return undefined;
     }
-    const replies = trust === "VERIFIED" ? verifiedReplies : unverifiedReplies;
-    if (!replies.take(email.from).allowed) {
+    if (!replies.take(email.from, trust)) {
       logger.info(`No answer to message ${messageId}: its sender reached the limit of answers`);
       return undefined;
     }

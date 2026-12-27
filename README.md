@@ -399,6 +399,8 @@ The From address of an unverified email can be forged, to make the agent write t
 | Unverified                                          | A fixed notice, "Nous avons bien reçu votre message…", with the reference, at most one a day |
 | DMARC failed for its domain at the receiving server | Nothing: the request is filed for a review                                                   |
 
+At most 100 notices a day go to the addresses of one domain.
+
 `EMAIL_SECURE=false` is refused for a mail server on another machine: real servers are reached on their TLS ports, such as 993 for IMAP and 465 for SMTP.
 
 An address dedicated to a project, such as one forwarded to the agent's mailbox, is declared in `project_channels`.
@@ -487,6 +489,7 @@ agent-kira/
 │           │   ├── address.ts      The usual form of an address, so a disguised domain is recognized
 │           │   ├── process.ts      Starts such a process, without the secrets of the server
 │           │   ├── unreadable.ts   What the team sees of an email that cannot be read
+│           │   ├── reply-quota.ts  How many answers each address gets
 │           │   ├── policy.ts       Verified senders and automatic emails
 │           │   ├── signature.ts    Checks the signature of the company of the sender (DKIM)
 │           │   ├── signature-process.ts  The process that checks it

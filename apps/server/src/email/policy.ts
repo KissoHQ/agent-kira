@@ -2,7 +2,7 @@ import type { Readable } from "node:stream";
 
 import type { Trust } from "@request-agent/core";
 
-import { usualDomain } from "./address.ts";
+import { mailboxOf, usualDomain } from "./address.ts";
 import type { ParsedEmail } from "./parse.ts";
 import { checkSignature } from "./signature.ts";
 
@@ -92,15 +92,6 @@ export interface SenderOutcome {
   sender: SenderCheck | undefined;
   // Why the sender is not verified, for the log. Nothing of the email but the domain of the sender.
   because?: string;
-}
-
-// One way to write the addresses that lead to the same mailbox: without what follows a "+" and, at
-// Gmail, without dots.
-function mailboxOf(address: string): string {
-  const untagged = address.toLowerCase().replace(/\+[^@]*(?=@)/, "");
-  return /@g(?:oogle)?mail\.com$/.test(untagged)
-    ? `${untagged.slice(0, untagged.indexOf("@")).replaceAll(".", "")}@gmail.com`
-    : untagged;
 }
 
 // How mail programs start the subject of the answer they send while a person is away. It repeats the

@@ -35,10 +35,10 @@ import {
   type OutgoingEmail,
   type ReceivedEmail,
   startEmailAdapter,
-  verifiedReplyRate,
 } from "./adapter.ts";
 import { parseEmail } from "./parse.ts";
 import type { TrustSettings } from "./policy.ts";
+import { replyRates } from "./reply-quota.ts";
 
 const getDatabase = useTestDatabase();
 const getAppDatabase = useServerTestDatabase();
@@ -545,14 +545,14 @@ describe("startEmailAdapter", () => {
   it("limits the answers to one verified address, which stops a loop with another robot", async () => {
     const mail = await fakeMail(answered("Votre demande REQ-0001."));
     // Each email is read in a process of its own.
-    for (let index = 0; index <= verifiedReplyRate.max; index += 1) {
+    for (let index = 0; index <= replyRates.verified.max; index += 1) {
       // One after the other, as the mailbox delivers them.
       // oxlint-disable-next-line no-await-in-loop
       await mail.receive({ messageId: `<loop-${index}@acme.example>` });
     }
 
-    expect(mail.handled).toHaveLength(verifiedReplyRate.max + 1);
-    expect(mail.sent).toHaveLength(verifiedReplyRate.max);
+    expect(mail.handled).toHaveLength(replyRates.verified.max + 1);
+    expect(mail.sent).toHaveLength(replyRates.verified.max);
   }, 30_000);
 
   it("sends the answer again when the mail server refuses it, and sends it once", async () => {

@@ -36,3 +36,12 @@ const nameThenAddress = /^[^<>,;:()"\\]*<([^\s<>,;:()"\\@]+@[^\s<>,;:()"\\@]+)>\
 export function addressIn(mailbox: { address?: string }, text: string | undefined): string {
   return usualAddress(mailbox.address || nameThenAddress.exec(text ?? "")?.[1] || "");
 }
+
+// One way to write the addresses that lead to the same mailbox: without what follows a "+" and, at
+// Gmail, without dots.
+export function mailboxOf(address: string): string {
+  const untagged = address.toLowerCase().replace(/\+[^@]*(?=@)/, "");
+  return /@g(?:oogle)?mail\.com$/.test(untagged)
+    ? `${untagged.slice(0, untagged.indexOf("@")).replaceAll(".", "")}@gmail.com`
+    : untagged;
+}

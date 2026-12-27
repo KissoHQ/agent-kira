@@ -53,7 +53,12 @@ function slackThatAnswers(answers: Record<string, unknown>[]) {
       return Response.json(answers.shift() ?? { ok: true });
     },
   });
-  return { client, history: slackHistory(client), web: slackWebApi(client, "UBOT"), calls };
+  return {
+    client,
+    history: slackHistory(client),
+    web: slackWebApi({ client, reader: client }, "UBOT"),
+    calls,
+  };
 }
 
 const mark = (messageId: string) => ({
@@ -67,6 +72,14 @@ const reply = (user: string, ts: string, messageId?: string) => ({
   text: "Bien reçu",
   ...(messageId !== undefined && { metadata: mark(messageId) }),
 });
+
+async function allOf(pages: AsyncIterable<unknown[]>): Promise<unknown[]> {
+  const all: unknown[] = [];
+  for await (const page of pages) {
+    all.push(...page);
+  }
+  return all;
+}
 
 describe("slackWebApi", () => {
   const answer = { channel: "C1", threadTs: "1793000000.000100", messageId: "m1" };
@@ -111,8 +124,8 @@ describe("slackHistory", () => {
     ]);
     const since = new Date("2026-12-20T10:00:00.250Z");
 
-    expect(await history.messages("C1", since)).toEqual([{ ts: "2" }, { ts: "1" }]);
-    expect(await history.replies("C1", "1793000000.000100", since)).toEqual([{ ts: "3" }]);
+    expect(await allOf(history.messages("C1", since))).toEqual([{ ts: "2" }, { ts: "1" }]);
+    expect(await allOf(history.replies("C1", "1793000000.000100", since))).toEqual([{ ts: "3" }]);
 
     expect(calls).toEqual([
       "/api/conversations.history?channel=C1&oldest=1797760800.250000&limit=200",
@@ -121,12 +134,28 @@ describe("slackHistory", () => {
     ]);
   });
 
+  it("stops at the page where its caller has enough", async () => {
+    const { history, calls } = slackThatAnswers([
+      { ok: true, messages: [{ ts: "2" }], response_metadata: { next_cursor: "next=" } },
+    ]);
+
+    for await (const page of history.messages("C1", new Date())) {
+      expect(page).toEqual([{ ts: "2" }]);
+      break;
+    }
+
+    expect(calls).toHaveLength(1);
+  });
+
   it("lists the channels, and tells when the app has no right to", async () => {
-    const { history } = slackThatAnswers([
+    const { history, calls } = slackThatAnswers([
       {
         ok: true,
         channels: [
-          { id: "C1", is_ext_shared: true },
+          { id: "C1", is_shared: false, is_ext_shared: false },
+          { id: "C2", is_shared: true, is_ext_shared: true },
+          // Slack does not say that it is internal.
+          { id: "C3" },
           { id: "D1", is_im: true },
         ],
       },
@@ -135,8 +164,13 @@ describe("slackHistory", () => {
     ]);
 
     expect(await history.channels()).toEqual([
-      { id: "C1", isDirect: false, isShared: true },
-      { id: "D1", isDirect: true, isShared: false },
+      { id: "C1", isDirect: false, isInternal: true },
+      { id: "C2", isDirect: false, isInternal: false },
+      { id: "C3", isDirect: false, isInternal: false },
+      { id: "D1", isDirect: true, isInternal: false },
+    ]);
+    expect(calls).toEqual([
+      "/api/users.conversations?types=public_channel%2Cprivate_channel%2Cim&exclude_archived=true&limit=200",
     ]);
     expect(await history.channels()).toBeUndefined();
     await expect(history.channels()).rejects.toThrow("invalid_auth");

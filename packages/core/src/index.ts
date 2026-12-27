@@ -163,6 +163,7 @@ export {
 } from "./messages/mailbox-cursor.ts";
 export {
   getSlackCursor,
+  isKnownSlackMember,
   listSlackThreads,
   saveSlackCursor,
   type SlackThread,

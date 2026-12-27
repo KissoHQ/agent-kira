@@ -29,6 +29,10 @@ const unreadableErrors = new Set([
   "is_archived",
   "thread_not_found",
   "missing_scope",
+  "access_denied",
+  "no_permission",
+  "channel_is_limited_access",
+  "method_not_supported_for_channel_type",
 ]);
 
 // The code of @slack/web-api for an error that Slack itself returned.

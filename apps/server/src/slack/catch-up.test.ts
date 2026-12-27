@@ -2,6 +2,7 @@ import {
   conversations,
   getSlackCursor,
   messages,
+  requests,
   saveSlackCursor,
   storeInboundMessage,
 } from "@request-agent/core";
@@ -27,8 +28,23 @@ const cutAt = new Date("2026-12-20T10:00:00Z");
 const at = (time: string) => `${Date.parse(time) / 1000}.000100`;
 const today = (time: string) => at(`2026-12-20T${time}:00Z`);
 
-const support = { id: "C1", isDirect: false, isShared: false };
-const direct = { id: "D1", isDirect: true, isShared: false };
+const support = { id: "C1", isDirect: false, isInternal: true };
+// Slack does not say that a direct conversation is internal.
+const direct = { id: "D1", isDirect: true, isInternal: false };
+
+// An error as @slack/web-api throws it when Slack refuses a call.
+const refusal = (error: string) =>
+  Object.assign(new Error(`An API error occurred: ${error}`), {
+    code: "slack_webapi_platform_error",
+    data: { ok: false, error },
+  });
+
+// A list that Slack does not give.
+// oxlint-disable-next-line require-yield
+async function* failing(reason: Error): AsyncGenerator<unknown[]> {
+  await Promise.resolve();
+  throw reason;
+}
 
 const slackAfterCut = (history: SlackHistory, db = getServerDatabase()) =>
   fakeSlack(db, answered("Bien reçu."), { history, now: () => now });
@@ -40,14 +56,14 @@ const handledTexts = async () =>
     .map(({ bodyText }) => bodyText);
 
 // A message of Alice to the agent that the server received before the cut.
-const receivedBefore = (ts: string, thread = ts) =>
+const receivedBefore = (ts: string, thread = ts, raw = {}) =>
   storeInboundMessage(getServerDatabase(), {
     channel: "SLACK",
     conversationExternalId: `C1:${thread}`,
     externalId: `C1:${ts}`,
     sender: "UALICE",
     bodyText: "déjà reçu",
-    raw: {},
+    raw,
     sentAt: new Date(Number(ts) * 1000),
   });
 
@@ -158,11 +174,11 @@ describe("the messages sent on Slack while the server is off", () => {
     const goOn = Promise.withResolvers<void>();
     const slack = await slackAfterCut({
       ...history,
-      messages: async (channel, since) => {
-        const found = await history.messages(channel, since);
+      messages: async function* messagesOf(channel, since) {
+        const found = history.messages(channel, since);
         isRead.resolve();
         await goOn.promise;
-        return found;
+        yield* found;
       },
     });
 
@@ -179,19 +195,135 @@ describe("the messages sent on Slack while the server is off", () => {
     expect(await handledTexts()).toEqual(["le panier se vide", "c'est urgent"]);
   });
 
-  it("does not verify a sender in a channel shared with another organization", async () => {
+  it("verifies a sender elsewhere only when an event already showed their workspace", async () => {
     await saveSlackCursor(getServerDatabase(), teamId, cutAt);
+    // Alice is known as a member, Bob as a person of another organization, Carl not at all.
+    await receivedBefore(today("09:00"), undefined, { user_team: teamId });
+    await storeInboundMessage(getServerDatabase(), {
+      channel: "SLACK",
+      conversationExternalId: "C2:1",
+      externalId: "C2:1",
+      sender: "UBOB",
+      bodyText: "déjà reçu",
+      raw: { user_team: "T2", team: teamId },
+      sentAt: cutAt,
+    });
+    const from = (user: string, time: string) => ({
+      ts: today(time),
+      user,
+      // The team Slack can add to a message read again, which it does not document.
+      team: teamId,
+      text: `<@UBOT> ici ${user}`,
+    });
     const { history } = writtenInSlack([
       {
-        channel: { ...support, isShared: true },
-        messages: [{ ts: today("10:30"), text: "<@UBOT> bonjour" }],
+        channel: { ...support, id: "C2", isInternal: false },
+        messages: [from("UALICE", "10:30"), from("UBOB", "10:31"), from("UCARL", "10:32")],
+      },
+      { channel: direct, messages: [from("UALICE", "10:33"), from("UCARL", "10:34")] },
+    ]);
+    const slack = await slackAfterCut(history);
+
+    await slack.connect();
+
+    const trustOf = new Map(slack.handled.map(({ messageId, trust }) => [messageId, trust]));
+    const found = await getDatabase().select().from(messages).orderBy(messages.sentAt);
+    expect(
+      found.flatMap(({ id, bodyText }) => (trustOf.has(id) ? [[bodyText, trustOf.get(id)]] : [])),
+    ).toEqual([
+      ["ici UALICE", "VERIFIED"],
+      ["ici UBOB", "UNVERIFIED"],
+      ["ici UCARL", "UNVERIFIED"],
+      ["ici UALICE", "VERIFIED"],
+      ["ici UCARL", "UNVERIFIED"],
+    ]);
+  });
+
+  it("keeps of a message read again only what the agent needs", async () => {
+    await saveSlackCursor(getServerDatabase(), teamId, cutAt);
+    const text = "<@UBOT> bonjour";
+    const { history } = writtenInSlack([
+      {
+        channel: support,
+        messages: [{ ts: today("10:30"), text, reactions: [{ name: "eyes", users: ["UBOB"] }] }],
       },
     ]);
     const slack = await slackAfterCut(history);
 
     await slack.connect();
 
-    expect(slack.handled.map(({ trust }) => trust)).toEqual(["UNVERIFIED"]);
+    const [message] = await getDatabase().select().from(messages);
+    expect(message?.raw).toEqual({
+      type: "message",
+      user: "UALICE",
+      text,
+      ts: today("10:30"),
+      channel: "C1",
+      user_team: teamId,
+    });
+  });
+
+  it("reads an old thread while its request is open, even beyond what it reads of the channel", async () => {
+    await saveSlackCursor(getServerDatabase(), teamId, cutAt);
+    const start = Date.parse("2026-12-10T10:00:00Z") / 1000;
+    // One page more than what is read of a channel.
+    const chat = Array.from({ length: 51 }, (_, index) => ({
+      ts: `${start + index}.000100`,
+      text: "pause café ?",
+    }));
+    const dormant = { open: at("2026-10-01T09:00:00Z"), closed: at("2026-10-02T09:00:00Z") };
+    const beforeTheChat = at("2026-12-05T09:00:00Z");
+    await receivedBefore(dormant.open);
+    const [request] = await getDatabase()
+      .insert(requests)
+      .values({ title: "Panier", type: "BUG", sourceChannel: "SLACK" })
+      .returning({ id: requests.id });
+    await getDatabase()
+      .update(messages)
+      .set({ requestId: request?.id ?? null });
+    // These have no open request.
+    await receivedBefore(dormant.closed);
+    await receivedBefore(beforeTheChat);
+    const { history, reads } = writtenInSlack(
+      [
+        {
+          channel: support,
+          messages: [
+            { ts: today("10:40"), thread_ts: dormant.open, text: "et là ?" },
+            { ts: today("10:41"), thread_ts: beforeTheChat, text: "toujours cassé" },
+            ...chat,
+          ],
+        },
+      ],
+      1,
+    );
+    const slack = await slackAfterCut(history);
+
+    await slack.connect();
+
+    expect((await handledTexts()).slice(3)).toEqual(["et là ?", "toujours cassé"]);
+    expect(reads).not.toContain(`C1:${dormant.closed}`);
+  });
+
+  it("reads the new messages of every channel before the threads", async () => {
+    await saveSlackCursor(getServerDatabase(), teamId, cutAt);
+    const mention = today("10:30");
+    const { history, reads } = writtenInSlack([
+      {
+        channel: support,
+        messages: [
+          { ts: mention, text: "<@UBOT> bonjour" },
+          { ts: today("10:35"), thread_ts: mention, text: "c'est urgent" },
+        ],
+      },
+      { channel: direct, messages: [{ ts: today("11:00"), text: "bonjour" }] },
+    ]);
+    const slack = await slackAfterCut(history);
+
+    await slack.connect();
+
+    expect(reads.slice(0, 2)).toEqual(["C1", "D1"]);
+    expect(reads.indexOf(`C1:${mention}`)).toBeGreaterThan(1);
   });
 
   it("reads the channels it knows when the app has no right to list them, and says it once", async () => {
@@ -226,15 +358,11 @@ describe("the messages sent on Slack while the server is off", () => {
       ...history,
       messages: (channel, since) => {
         if (channel === "C0") {
-          const error = Object.assign(new Error("An API error occurred"), {
-            code: "slack_webapi_platform_error",
-            data: { ok: false, error: "not_in_channel" },
-          });
-          return Promise.reject(error);
+          return failing(refusal("not_in_channel"));
         }
         if (channel === "C1" && failures < 2) {
           failures += 1;
-          return Promise.reject(new Error("fetch failed"));
+          return failing(new Error("fetch failed"));
         }
         return history.messages(channel, since);
       },
@@ -243,10 +371,70 @@ describe("the messages sent on Slack while the server is off", () => {
     await slack.connect();
 
     expect(failures).toBe(2);
+    expect(slack.failures).toEqual([new Error("Slack channels not read: C1: fetch failed")]);
+    expect(slack.logged.filter((line) => line.includes("read C0"))).toEqual([
+      expect.stringContaining("not_in_channel"),
+    ]);
     expect(await handledTexts()).toEqual(["bonjour", "et ici"]);
     expect(await getSlackCursor(getServerDatabase(), teamId)).toEqual(
       new Date("2026-12-20T11:55:00Z"),
     );
+  });
+
+  it("goes on with the next thread when one is gone", async () => {
+    await saveSlackCursor(getServerDatabase(), teamId, cutAt);
+    const [gone, kept] = [today("09:10"), today("09:00")];
+    await receivedBefore(gone);
+    await receivedBefore(kept);
+    const { history } = writtenInSlack([
+      {
+        channel: support,
+        messages: [
+          { ts: kept, text: "<@UBOT> déjà reçu" },
+          { ts: gone, text: "<@UBOT> déjà reçu" },
+          { ts: today("10:40"), thread_ts: gone, text: "perdu" },
+          { ts: today("10:41"), thread_ts: kept, text: "toujours cassé" },
+        ],
+      },
+    ]);
+    const slack = await slackAfterCut({
+      ...history,
+      replies: (channel, thread, since) =>
+        thread === gone
+          ? failing(refusal("thread_not_found"))
+          : history.replies(channel, thread, since),
+    });
+
+    await slack.connect();
+
+    expect((await handledTexts()).slice(2)).toEqual(["toujours cassé"]);
+    expect(slack.failures).toEqual([]);
+  });
+
+  it("keeps its place when the server stops while it reads", async () => {
+    await saveSlackCursor(getServerDatabase(), teamId, cutAt);
+    const { history } = writtenInSlack([
+      { channel: support, messages: [{ ts: today("10:30"), text: "<@UBOT> bonjour" }] },
+    ]);
+    const isRead = Promise.withResolvers<void>();
+    const goOn = Promise.withResolvers<void>();
+    const slack = await slackAfterCut({
+      ...history,
+      messages: async function* messagesOf(channel, since) {
+        isRead.resolve();
+        await goOn.promise;
+        yield* history.messages(channel, since);
+      },
+    });
+
+    const reading = slack.connect();
+    await isRead.promise;
+    const stopping = slack.stop();
+    goOn.resolve();
+    await Promise.all([reading, stopping]);
+
+    expect(await handledTexts()).toEqual([]);
+    expect(await getSlackCursor(getServerDatabase(), teamId)).toEqual(cutAt);
   });
 
   it("keeps its place until the database has everything", async () => {

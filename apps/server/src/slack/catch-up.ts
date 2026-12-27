@@ -1,6 +1,8 @@
 import {
   type Database,
+  describeError,
   getSlackCursor,
+  isKnownSlackMember,
   listSlackThreads,
   saveSlackCursor,
   type SlackThread,
@@ -19,23 +21,29 @@ export interface SlackChannel {
   id: string;
   // A conversation with the agent alone, where every message is for it.
   isDirect: boolean;
-  // Another organization takes part in it (Slack Connect), or nothing tells that none does.
-  isShared: boolean;
+  // Slack says that only this workspace takes part in it. False when nothing tells it.
+  isInternal: boolean;
 }
 
+// Each list comes page by page, so a busy channel never fills the memory. Leaving a loop on it stops
+// the reading.
 export interface SlackHistory {
   // The channels the agent is in, or undefined when the app has no right to list them.
   channels: () => Promise<SlackChannel[] | undefined>;
-  // What was written in the channel since that time, without the replies of its threads.
-  messages: (channel: string, since: Date) => Promise<unknown[]>;
+  // What was written in the channel since that time, the newest first, without the replies of its
+  // threads.
+  messages: (channel: string, since: Date) => AsyncIterable<unknown[]>;
   // What was written in the thread since that time. Slack can add the message that started it.
-  replies: (channel: string, threadTs: string, since: Date) => Promise<unknown[]>;
+  replies: (channel: string, threadTs: string, since: Date) => AsyncIterable<unknown[]>;
 }
 
 export interface CatchUpOptions {
   history: SlackHistory;
   db: Database;
-  workspace: string;
+  // The workspace of the agent.
+  teamId: string;
+  // Whether a person wrote this message, and not a program or Slack itself.
+  isFromPerson: (event: unknown) => boolean;
   // Stores the message of an event when it is one for the agent, as if Slack delivered it now. Tells
   // whether it is a new one.
   take: (event: unknown) => Promise<boolean>;
@@ -49,40 +57,36 @@ export interface CatchUpOptions {
 const dayMs = 24 * 60 * 60 * 1000;
 // Beyond, a message is too old to be answered as if it had just been written.
 const longestCutMs = 30 * dayMs;
-// Slack finds a message by its own date, not by the one of its replies: the threads started in these
-// days are looked at for new replies, and the older ones when the agent takes part in them.
-const recentThreadsMs = 7 * dayMs;
+// Slack finds a message by its own date, not by the one of its replies: the threads are found by
+// reading this many pages of each channel, 10,000 messages, or as far as the longest cut.
+const maxThreadPages = 50;
 // The clocks of Slack and of this server can differ.
 const overlapMs = 5 * 60 * 1000;
 
-const historyMessage = z.looseObject({
+// What the agent needs of a message read again. Slack adds what others did since, such as who replied
+// and who reacted: it is not kept.
+const historyMessage = z.object({
+  type: z.string(),
+  subtype: z.string().optional(),
+  bot_id: z.string().optional(),
+  user: z.string().optional(),
+  text: z.string().optional(),
   ts: z.string(),
   thread_ts: z.string().optional(),
-  latest_reply: z.string().optional(),
+  files: z.array(z.unknown()).optional(),
 });
 type HistoryMessage = z.infer<typeof historyMessage>;
 
+const startOfThread = z.object({ ts: z.string(), latest_reply: z.string().optional() });
+
 const timeOf = (ts: string) => Number(ts) * 1000;
 
-function inOrder(messages: unknown[]): HistoryMessage[] {
-  return messages
-    .flatMap((message) => {
-      const parsed = historyMessage.safeParse(message);
-      return parsed.success ? [parsed.data] : [];
-    })
-    .toSorted((a, b) => timeOf(a.ts) - timeOf(b.ts));
-}
-
-// A conversation that is gone, or that the agent left, has nothing more for it.
-async function skipWhenGone(task: () => Promise<void>): Promise<void> {
-  try {
-    await task();
-  } catch (error) {
-    if (!isUnreadableHere(error)) {
-      throw error;
-    }
-  }
-}
+// Those of the page that have the expected form.
+const readable = <T>(schema: z.ZodType<T>, page: unknown[]): T[] =>
+  page.flatMap((message) => {
+    const parsed = schema.safeParse(message);
+    return parsed.success ? [parsed.data] : [];
+  });
 
 export interface CatchUp {
   // To call each time the connection opens.
@@ -93,53 +97,75 @@ export interface CatchUp {
 }
 
 export function createCatchUp(options: CatchUpOptions): CatchUp {
-  const { history, db, workspace, logger } = options;
+  const { history, db, teamId, logger } = options;
   const now = options.now ?? (() => new Date());
   const stopping = new AbortController();
-  let wasTold = false;
+  const told = new Set<string>();
+
+  function tellOnce(message: string): void {
+    if (!told.has(message)) {
+      told.add(message);
+      logger.info(message);
+    }
+  }
 
   // Without the right to list them, the channels where the agent already received a message.
-  async function channelsToRead(threads: SlackThread[]): Promise<SlackChannel[]> {
+  async function channelsToRead(): Promise<SlackChannel[]> {
     const listed = await history.channels();
     if (listed !== undefined) {
       return listed;
     }
-    if (!wasTold) {
-      wasTold = true;
-      logger.info(
-        "The Slack app cannot list its channels: a message sent while the server is off is only found where the agent already received one, and waits for a person. Install the app again with slack-app-manifest.yaml",
-      );
-    }
+    tellOnce(
+      "The Slack app cannot list its channels: a message sent while the server is off is only found where the agent already received one. Install the app again with slack-app-manifest.yaml",
+    );
+    const known = new Set((await listSlackThreads(db)).map(({ channel }) => channel));
     // The ID of a direct conversation starts with D.
-    return [...new Set(threads.map(({ channel }) => channel))].map((id) => ({
-      id,
-      isDirect: id.startsWith("D"),
-      isShared: true,
-    }));
+    return [...known].map((id) => ({ id, isDirect: id.startsWith("D"), isInternal: false }));
   }
 
-  // Takes the messages written since that time, the oldest first. Tells which ones are new.
+  // The event Slack would have sent for this message. It documents the team of the sender in an event,
+  // not in a message read again: the sender is of this workspace when no one else can write there, or
+  // when an event already said so.
+  async function eventOf(channel: SlackChannel, message: HistoryMessage): Promise<unknown> {
+    const isMember =
+      message.user !== undefined &&
+      ((channel.isInternal && !channel.isDirect) ||
+        (await isKnownSlackMember(db, message.user, teamId)));
+    return {
+      ...message,
+      channel: channel.id,
+      ...(channel.isDirect && { channel_type: "im" }),
+      ...(isMember ? { user_team: teamId } : { is_team_unproved: true }),
+    };
+  }
+
+  // Takes the messages written since that time, the oldest first. Returns how many are new.
   async function takeSince(
     channel: SlackChannel,
-    messages: HistoryMessage[],
+    pages: AsyncIterable<unknown[]>,
     since: number,
-  ): Promise<HistoryMessage[]> {
-    const taken: HistoryMessage[] = [];
-    for (const message of messages) {
+  ): Promise<number> {
+    const found: HistoryMessage[] = [];
+    for await (const page of pages) {
+      if (stopping.signal.aborted) {
+        return 0;
+      }
+      found.push(
+        ...readable(historyMessage, page).filter(
+          (message) =>
+            timeOf(message.ts) > since && options.isFromPerson({ ...message, channel: channel.id }),
+        ),
+      );
+    }
+    let taken = 0;
+    // In their order: a reply is only recognized once the message before it is stored.
+    for (const message of found.toSorted((a, b) => timeOf(a.ts) - timeOf(b.ts))) {
       if (stopping.signal.aborted) {
         break;
       }
-      // Slack tells the channel in an event, and not in a message read again.
-      const event = {
-        ...message,
-        channel: channel.id,
-        ...(channel.isDirect && { channel_type: "im" }),
-        ...(channel.isShared && { is_team_unproved: true }),
-      };
-      // In their order: a reply is only recognized once the message before it is stored.
       // oxlint-disable-next-line no-await-in-loop
-      if (timeOf(message.ts) > since && (await options.take(event))) {
-        taken.push(message);
+      if (await options.take(await eventOf(channel, message))) {
+        taken += 1;
       }
     }
     return taken;
@@ -148,41 +174,55 @@ export function createCatchUp(options: CatchUpOptions): CatchUp {
   // Read again as long as a message was found: a reply that Slack delivered just before was not
   // recognized as one to the agent.
   async function readThread(channel: SlackChannel, threadTs: string, since: number): Promise<void> {
-    let taken: HistoryMessage[];
+    let taken: number;
     do {
+      const replies = history.replies(channel.id, threadTs, new Date(since));
       // oxlint-disable-next-line no-await-in-loop
-      const replies = await history.replies(channel.id, threadTs, new Date(since));
-      // oxlint-disable-next-line no-await-in-loop
-      taken = await takeSince(channel, inOrder(replies), since);
-    } while (taken.length > 0 && !stopping.signal.aborted);
+      taken = await takeSince(channel, replies, since);
+    } while (taken > 0 && !stopping.signal.aborted);
   }
 
-  async function readChannel(
+  // The threads of the channel with a reply since that time.
+  async function threadsToRead(
     channel: SlackChannel,
-    followed: string[],
-    { since, recent }: { since: number; recent: number },
-  ): Promise<void> {
-    const found = inOrder(await history.messages(channel.id, new Date(Math.min(since, recent))));
-    const taken = await takeSince(channel, found, since);
-    const threads = new Set([
-      ...followed,
-      ...taken.map((message) => message.thread_ts ?? message.ts),
-      ...found.filter((m) => timeOf(m.latest_reply ?? "0") > since).map((message) => message.ts),
-    ]);
-    for (const threadTs of threads) {
+    known: SlackThread[],
+    { since, oldest }: { since: number; oldest: number },
+  ): Promise<string[]> {
+    const active: string[] = [];
+    let readUntil = oldest;
+    let pages = 0;
+    for await (const page of history.messages(channel.id, new Date(oldest))) {
+      const starts = readable(startOfThread, page);
+      active.push(
+        ...starts
+          .filter((message) => timeOf(message.latest_reply ?? "0") > since)
+          .map(({ ts }) => ts),
+      );
+      pages += 1;
       if (stopping.signal.aborted) {
-        return;
+        break;
       }
-      // oxlint-disable-next-line no-await-in-loop
-      await skipWhenGone(() => readThread(channel, threadTs, since));
+      if (pages === maxThreadPages) {
+        readUntil = Math.min(...starts.map(({ ts }) => timeOf(ts)));
+        break;
+      }
     }
+    // The threads started before are not in what was read: one call for each, so only for those that
+    // someone can still go on with.
+    const older = known.filter(
+      ({ channel: id, threadTs, lastMessageAt, isOpen }) =>
+        id === channel.id &&
+        timeOf(threadTs) <= readUntil &&
+        (isOpen || lastMessageAt.getTime() > oldest),
+    );
+    return [...new Set([...active, ...older.map(({ threadTs }) => threadTs)])];
   }
 
   async function readMissed(connectedAt: Date): Promise<void> {
-    const cursor = await getSlackCursor(db, workspace);
+    const cursor = await getSlackCursor(db, teamId);
     if (cursor === undefined) {
       // The first connection: what was written before was not for this server.
-      await saveSlackCursor(db, workspace, connectedAt);
+      await saveSlackCursor(db, teamId, connectedAt);
       return;
     }
     const oldest = connectedAt.getTime() - longestCutMs;
@@ -192,34 +232,55 @@ export function createCatchUp(options: CatchUpOptions): CatchUp {
       );
     }
     const since = Math.max(cursor.getTime(), oldest);
-    const recent = connectedAt.getTime() - recentThreadsMs;
-    const threads = await listSlackThreads(db);
-    const failures: unknown[] = [];
-    for (const channel of await channelsToRead(threads)) {
+    const failures = new Map<string, unknown>();
+
+    // A conversation that cannot be read does not keep the others waiting. One that is gone, or closed
+    // to the agent, has nothing more for it.
+    async function attempt(channel: SlackChannel, read: () => Promise<void>): Promise<void> {
       if (stopping.signal.aborted) {
         return;
       }
-      const followed = threads.filter(
-        (thread) =>
-          thread.channel === channel.id &&
-          timeOf(thread.threadTs) <= Math.min(since, recent) &&
-          thread.lastMessageAt.getTime() > oldest,
-      );
-      const older = followed.map(({ threadTs }) => threadTs);
-      // A channel that cannot be read does not keep the others waiting.
-      // oxlint-disable-next-line no-await-in-loop
-      await skipWhenGone(() => readChannel(channel, older, { since, recent })).catch(
-        (error: unknown) => {
-          failures.push(error);
-        },
-      );
+      try {
+        await read();
+      } catch (error) {
+        if (isUnreadableHere(error)) {
+          tellOnce(
+            `Slack does not let the agent read ${channel.id} or one of its threads: ${describeError(error)}`,
+          );
+        } else {
+          failures.set(channel.id, error);
+        }
+      }
     }
-    if (failures.length > 0) {
-      throw new AggregateError(failures, `${failures.length} Slack channels could not be read`);
+
+    const channels = await channelsToRead();
+    // The new messages of every channel come first: looking for the replies in all the threads can take
+    // minutes.
+    for (const channel of channels) {
+      // oxlint-disable-next-line no-await-in-loop
+      await attempt(channel, async () => {
+        await takeSince(channel, history.messages(channel.id, new Date(since)), since);
+      });
+    }
+    const known = await listSlackThreads(db);
+    for (const channel of channels) {
+      let threads: string[] = [];
+      // oxlint-disable-next-line no-await-in-loop
+      await attempt(channel, async () => {
+        threads = await threadsToRead(channel, known, { since, oldest });
+      });
+      for (const threadTs of threads) {
+        // oxlint-disable-next-line no-await-in-loop
+        await attempt(channel, () => readThread(channel, threadTs, since));
+      }
+    }
+    if (failures.size > 0) {
+      const reasons = [...failures].map(([id, error]) => `${id}: ${describeError(error)}`);
+      throw new Error(`Slack channels not read: ${reasons.join("; ")}`);
     }
     // Those that still wait are only in memory: the next connection reads them again.
     if (!stopping.signal.aborted && !options.isWaiting()) {
-      await saveSlackCursor(db, workspace, new Date(connectedAt.getTime() - overlapMs));
+      await saveSlackCursor(db, teamId, new Date(connectedAt.getTime() - overlapMs));
     }
   }
 

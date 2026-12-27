@@ -11,10 +11,17 @@ import type { SlackChannel, SlackHistory } from "../src/slack/catch-up.ts";
 export const botUserId = "UBOT";
 export const teamId = "T1";
 
+// A list as Slack gives it, page after page.
+export async function* pagesOf(messages: unknown[], size = 200): AsyncGenerator<unknown[]> {
+  yield* Array.from({ length: Math.max(1, Math.ceil(messages.length / size)) }, (_, page) =>
+    Promise.resolve(messages.slice(page * size, (page + 1) * size)),
+  );
+}
+
 export const nothingWritten: SlackHistory = {
   channels: () => Promise.resolve([]),
-  messages: () => Promise.resolve([]),
-  replies: () => Promise.resolve([]),
+  messages: () => pagesOf([]),
+  replies: () => pagesOf([]),
 };
 
 export interface WrittenMessage {
@@ -29,11 +36,14 @@ const after = (since: Date, ts: string) => Number(ts) * 1000 > since.getTime();
 
 // What people wrote in Slack, read again as its methods do: `conversations.history` finds a message by
 // its own date and leaves out the replies of the threads, and `conversations.replies` always gives the
-// message that started the thread.
-export function writtenInSlack(channels: { channel: SlackChannel; messages: WrittenMessage[] }[]) {
+// message that started the thread. Neither documents the team of a sender.
+export function writtenInSlack(
+  channels: { channel: SlackChannel; messages: WrittenMessage[] }[],
+  pageSize?: number,
+) {
   const written = (id: string) =>
     (channels.find(({ channel }) => channel.id === id)?.messages ?? []).map((message) =>
-      Object.assign({ type: "message", user: "UALICE", team: teamId }, message),
+      Object.assign({ type: "message", user: "UALICE" }, message),
     );
   const reads: string[] = [];
   const history: SlackHistory = {
@@ -44,16 +54,17 @@ export function writtenInSlack(channels: { channel: SlackChannel; messages: Writ
       const found = all.filter(
         ({ ts, thread_ts: thread }) => after(since, ts) && (thread === undefined || thread === ts),
       );
-      return Promise.resolve(
+      return pagesOf(
         found.toReversed().map((message) => {
           const replies = all.filter(({ ts, thread_ts: t }) => t === message.ts && ts !== t);
           return Object.assign({ latest_reply: replies.at(-1)?.ts }, message);
         }),
+        pageSize,
       );
     },
     replies: (id, threadTs, since) => {
       reads.push(`${id}:${threadTs}`);
-      return Promise.resolve(
+      return pagesOf(
         written(id).filter(
           ({ ts, thread_ts: thread }) =>
             ts === threadTs || (thread === threadTs && after(since, ts)),
@@ -90,6 +101,8 @@ export async function fakeSlack(
   const reactions: string[] = [];
   const handled: TurnInput[] = [];
   const logged: string[] = [];
+  const failures: unknown[] = [];
+  const stops: (() => Promise<void>)[] = [];
   let next = 0;
   let acknowledged = 0;
   const adapter = await startSlackAdapter({
@@ -103,13 +116,14 @@ export async function fakeSlack(
           ? Promise.reject(new Error("The operation was aborted due to timeout"))
           : Promise.resolve({ ts });
       },
-      findInThread: ({ channel, threadTs, messageId }) =>
+      findInThread: ({ channel, threadTs, messageId, since }) =>
         Promise.resolve(
           posted.find(
             (answer) =>
               answer.channel === channel &&
               answer.threadTs === threadTs &&
-              answer.messageId === messageId,
+              answer.messageId === messageId &&
+              Number(answer.ts) >= Number(since),
           ),
         ),
       addReaction: ({ name }) => {
@@ -129,7 +143,12 @@ export async function fakeSlack(
       info: (message) => {
         logged.push(message);
       },
-      error: () => {},
+      error: (_message, error) => {
+        failures.push(error);
+      },
+    },
+    onStop: (stop) => {
+      stops.push(stop);
     },
     ...(now && { now }),
     // Retries come at once, so the tests do not wait.
@@ -177,6 +196,8 @@ export async function fakeSlack(
     reactions,
     handled,
     logged,
+    failures,
+    stop: () => Promise.all(stops.map((stop) => stop())),
     acknowledged: () => acknowledged,
     idle: adapter.idle,
   };

@@ -1,7 +1,7 @@
-import { eq, max, sql } from "drizzle-orm";
+import { and, eq, max, sql } from "drizzle-orm";
 
 import type { Database } from "../db/client.ts";
-import { conversations, messages, slackCursors } from "../db/schema.ts";
+import { conversations, messages, requests, slackCursors } from "../db/schema.ts";
 
 // Until when every message sent to the agent in this workspace was received, or undefined before the
 // first connection.
@@ -35,21 +35,51 @@ export interface SlackThread {
   channel: string;
   threadTs: string;
   lastMessageAt: Date;
+  // Whether a request it is about still waits for the team.
+  isOpen: boolean;
 }
 
 // The threads the agent takes part in, with the time of their last message. A conversation of Slack is
 // stored as the ID of its channel and the timestamp of its thread.
 export async function listSlackThreads(db: Database): Promise<SlackThread[]> {
   const rows = await db
-    .select({ externalId: conversations.externalId, lastMessageAt: max(messages.sentAt) })
+    .select({
+      externalId: conversations.externalId,
+      lastMessageAt: max(messages.sentAt),
+      isOpen: sql<boolean>`coalesce(bool_or(${requests.status} not in ('RESOLVED', 'CLOSED')), false)`,
+    })
     .from(conversations)
     .innerJoin(messages, eq(messages.conversationId, conversations.id))
+    .leftJoin(requests, eq(requests.id, messages.requestId))
     .where(eq(conversations.channel, "SLACK"))
     .groupBy(conversations.id);
-  return rows.flatMap(({ externalId, lastMessageAt }) => {
+  return rows.flatMap(({ externalId, lastMessageAt, isOpen }) => {
     const [channel, threadTs] = externalId.split(":");
     return channel === undefined || threadTs === undefined || lastMessageAt === null
       ? []
-      : [{ channel, threadTs, lastMessageAt }];
+      : [{ channel, threadTs, lastMessageAt, isOpen }];
   });
+}
+
+// Whether an event of Slack, which gives the team of its sender, already showed this person as a member
+// of the workspace. The ID of a person is their own in all of Slack.
+export async function isKnownSlackMember(
+  db: Database,
+  user: string,
+  teamId: string,
+): Promise<boolean> {
+  const [row] = await db
+    .select({ id: messages.id })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.channel, "SLACK"),
+        eq(messages.direction, "INBOUND"),
+        eq(messages.sender, user),
+        sql`coalesce(${messages.raw}->>'user_team', ${messages.raw}->>'team') = ${teamId}`,
+        sql`not ${messages.raw} ? 'is_team_unproved'`,
+      ),
+    )
+    .limit(1);
+  return row !== undefined;
 }

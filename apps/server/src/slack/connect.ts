@@ -103,41 +103,49 @@ interface Page {
   response_metadata?: { next_cursor?: string };
 }
 
-// Reads a list to its end, one page after the other.
-async function everyPage<Answer extends Page, Item>(
+// Reads a list page after page, to its end or until the caller stops.
+async function* everyPage<Answer extends Page, Item>(
   read: (cursor: { cursor?: string }) => Promise<Answer>,
   itemsOf: (answer: Answer) => Item[] | undefined,
-): Promise<Item[]> {
-  const items: Item[] = [];
+): AsyncGenerator<Item[]> {
   let cursor: string | undefined;
   do {
     // oxlint-disable-next-line no-await-in-loop
     const answer = await read(cursor === undefined ? {} : { cursor });
-    items.push(...(itemsOf(answer) ?? []));
+    yield itemsOf(answer) ?? [];
     // Empty on the last page.
     cursor = answer.response_metadata?.next_cursor || undefined;
   } while (cursor !== undefined);
-  return items;
 }
 
 // Reads again what was written in Slack.
 export function slackHistory(client: WebClient): SlackHistory {
   return {
     channels: async () => {
+      const channels: SlackChannel[] = [];
+      const pages = everyPage(
+        (page) =>
+          client.users.conversations({
+            types: "public_channel,private_channel,im",
+            exclude_archived: true,
+            limit: pageSize,
+            ...page,
+          }),
+        (answer) => answer.channels,
+      );
       try {
-        const channels = await everyPage(
-          (page) =>
-            client.users.conversations({
-              types: "public_channel,private_channel,im",
-              exclude_archived: true,
-              limit: pageSize,
-              ...page,
-            }),
-          (answer) => answer.channels,
-        );
-        return channels.flatMap(({ id, is_im: isIm, is_ext_shared: isShared }): SlackChannel[] =>
-          id === undefined ? [] : [{ id, isDirect: isIm === true, isShared: isShared === true }],
-        );
+        for await (const page of pages) {
+          for (const channel of page) {
+            if (channel.id !== undefined) {
+              channels.push({
+                id: channel.id,
+                isDirect: channel.is_im === true,
+                isInternal: channel.is_shared === false && channel.is_ext_shared === false,
+              });
+            }
+          }
+        }
+        return channels;
       } catch (error) {
         if (isMissingRight(error)) {
           return undefined;
@@ -184,8 +192,11 @@ const answerOf = z.object({
   }),
 });
 
-// Posts the answers, and finds them again.
-export function slackWebApi(client: WebClient, botUserId: string): SlackWebApi {
+// Posts the answers with one client, and finds them again with the one that reads.
+export function slackWebApi(
+  { client, reader }: { client: WebClient; reader: WebClient },
+  botUserId: string,
+): SlackWebApi {
   return {
     postInThread: async ({ channel, threadTs, messageId, text }) => {
       const message = {
@@ -206,32 +217,32 @@ export function slackWebApi(client: WebClient, botUserId: string): SlackWebApi {
       await client.reactions.add({ channel, timestamp: ts, name });
     },
     findInThread: async ({ channel, threadTs, messageId, since }) => {
-      let replies: unknown[];
+      const pages = everyPage(
+        (page) =>
+          reader.conversations.replies({
+            channel,
+            ts: threadTs,
+            oldest: since,
+            include_all_metadata: true,
+            limit: pageSize,
+            ...page,
+          }),
+        (answer) => answer.messages,
+      );
       try {
-        replies = await everyPage(
-          (page) =>
-            client.conversations.replies({
-              channel,
-              ts: threadTs,
-              oldest: since,
-              include_all_metadata: true,
-              limit: pageSize,
-              ...page,
-            }),
-          (answer) => answer.messages,
-        );
+        for await (const replies of pages) {
+          for (const reply of replies) {
+            const { data } = answerOf.safeParse(reply);
+            // Another app could write the same metadata.
+            if (data?.user === botUserId && data.metadata.event_payload.message_id === messageId) {
+              return { ts: data.ts };
+            }
+          }
+        }
       } catch (error) {
         // Nothing can be found there. Posting tells whether the answer can still go out.
-        if (isUnreadableHere(error)) {
-          return undefined;
-        }
-        throw error;
-      }
-      for (const reply of replies) {
-        const { data } = answerOf.safeParse(reply);
-        // Another app could write the same metadata.
-        if (data?.user === botUserId && data.metadata.event_payload.message_id === messageId) {
-          return { ts: data.ts };
+        if (!isUnreadableHere(error)) {
+          throw error;
         }
       }
       return undefined;
@@ -267,7 +278,7 @@ export async function connectSlack(
         socket.on(type, listener);
       },
     },
-    web: slackWebApi(client, identity.user_id),
+    web: slackWebApi({ client, reader }, identity.user_id),
     ...keepConnected(socket, events),
   };
 }

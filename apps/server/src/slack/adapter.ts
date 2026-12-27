@@ -255,7 +255,8 @@ export async function startSlackAdapter(options: SlackAdapterOptions): Promise<S
   const catchUp = createCatchUp({
     history: options.history,
     db,
-    workspace: options.teamId,
+    teamId: options.teamId,
+    isFromPerson: (event) => parseSlackEvent(event, context) !== undefined,
     take: async (event) => {
       const message = parseSlackEvent(event, context);
       if (message === undefined) {

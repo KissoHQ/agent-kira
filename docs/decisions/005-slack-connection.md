@@ -16,11 +16,11 @@ Collaborators must be able to drive the system from Slack: create a request, add
 
 ## Library
 
-| Option                                                | Assessment                                                                                                                                                                                                                                  |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Mastra channels with `@chat-adapter/slack` 4.43       | Webhook by default, and the agent posts its own text, which [decision 003](003-agent-tools-security.md) and the classification stage rule out. Built on older major versions of the Slack SDKs (`@slack/web-api` 7, `@slack/socket-mode` 2) |
-| `@slack/bolt` 5.1                                     | The official framework. It includes Express and OAuth for the HTTP mode, which is not used                                                                                                                                                  |
-| **`@slack/socket-mode` 3.1 and `@slack/web-api` 8.2** | **Chosen.** The official building blocks Bolt is made of, MIT, released on 2026-09-30. The adapter only needs three event types and two Web API methods                                                                                     |
+| Option                                                 | Assessment                                                                                                                                                                                                                                  |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Mastra channels with `@chat-adapter/slack` 4.43        | Webhook by default, and the agent posts its own text, which [decision 003](003-agent-tools-security.md) and the classification stage rule out. Built on older major versions of the Slack SDKs (`@slack/web-api` 7, `@slack/socket-mode` 2) |
+| `@slack/bolt` 5.1                                      | The official framework. It includes Express and OAuth for the HTTP mode, which is not used                                                                                                                                                  |
+| **`@slack/socket-mode` 3.2 and `@slack/web-api` 8.10** | **Chosen.** The official building blocks Bolt is made of, MIT. The adapter only needs two event types and six Web API methods                                                                                                               |
 
 ## Behavior
 
@@ -36,7 +36,7 @@ Collaborators must be able to drive the system from Slack: create a request, add
 - No public address, no tunnel, and no signature secret to manage.
 - The bot receives every message of the channels it is invited to, but only stores those addressed to it or continuing its threads.
 - A message whose handling is interrupted by a restart is taken up at the next start: its answer is sent when it was already written, otherwise the message is handled again.
-- Slack closes each connection after some hours. The server opens the next one itself at once and, while Slack refuses it, tries again after 10 seconds, then waits longer each time, up to 5 minutes. The client of Slack can do it (`autoReconnectEnabled`), but in version 3.1 an attempt that Slack refuses fails without anyone to catch it, which stops the whole server. While the connection is lost, `/ready` says that Slack is in error.
+- Slack closes each connection after some hours. The server opens the next one itself at once and, while Slack refuses it, tries again after 10 seconds, then waits longer each time, up to 5 minutes. The client of Slack can do it (`autoReconnectEnabled`), but in version 3.2 an attempt that Slack refuses fails without anyone to catch it, which stops the whole server. While the connection is lost, `/ready` says that Slack is in error.
 
 ## Revision: messages sent while the server is off (December 2026)
 
@@ -50,13 +50,15 @@ Slack delivers an event again [three times over about six minutes](https://docs.
 
 - The time moves forward only once everything was read and stored. After a failure, the reading starts again; at the first connection, nothing earlier is read.
 - A message found this way follows the same path as an event, in the order it was written. Someone who wrote in a thread before they first wrote to the agent there is still not handled.
-- `conversations.history` finds a message by its own date: a thread started in the last 7 days is read again when it has new replies, and an older one when the agent takes part in it. A mention written during a cut, in an older thread where the agent never was, is not found.
-- Slack documents the team of a sender for an event, not for a message read again. In a channel shared with another organization, a message found this way is therefore not verified, and waits for a person. Neither is any of them while the app has no right to list the channels, since the server then cannot tell which ones are shared.
+- The new messages of every channel are read first, then the replies in the threads, which can take minutes. A conversation that cannot be read does not hold the others.
+- `conversations.history` finds a message by its own date, and tells when a thread got its last reply. The server therefore reads the last 30 days of each channel, or its last 10,000 messages, and reads again the threads with new replies. A thread started before is read when the agent takes part in it and either it had a message in the last 30 days or its request is still open: each one costs a call, and Slack limits them. Two things are therefore not found: a mention written during a cut in an older thread where the agent never was, and a reply in a thread silent for 30 days whose request is over.
+- Slack documents the team of a sender for an event, not for a message read again. A message found this way is verified in two cases: Slack says that its channel belongs to this workspace only, or an event already showed that its sender is a member. Any other, such as the first message ever of a person sent directly to the agent during a cut, waits for a person.
+- Of a message read again, only the fields the agent uses are kept: Slack adds who replied and who reacted.
 
 ## Sources
 
 - [Slack Socket Mode](https://docs.slack.dev/apis/events-api/using-socket-mode/)
-- [`conversations.history`](https://docs.slack.dev/reference/methods/conversations.history/), [`conversations.replies`](https://docs.slack.dev/reference/methods/conversations.replies/) and [`users.conversations`](https://docs.slack.dev/reference/methods/users.conversations/), read on 2026-12-27
+- [`conversations.history`](https://docs.slack.dev/reference/methods/conversations.history/), [`conversations.replies`](https://docs.slack.dev/reference/methods/conversations.replies/), [`users.conversations`](https://docs.slack.dev/reference/methods/users.conversations/) and the scope [`metadata.message:read`](https://docs.slack.dev/reference/scopes/metadata.message.read), read on 2026-12-27
 - [`@slack/socket-mode`](https://www.npmjs.com/package/@slack/socket-mode) and [`@slack/web-api`](https://www.npmjs.com/package/@slack/web-api)
 - [Mastra Slack channel](https://mastra.ai/docs/channels)
 - [Slack `app_mention` event](https://docs.slack.dev/reference/events/app_mention/) and [`message` event](https://docs.slack.dev/reference/events/message/)

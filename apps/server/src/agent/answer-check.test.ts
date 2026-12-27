@@ -42,6 +42,9 @@ describe("answerProblems", () => {
       expect.stringContaining("aide.example/compte"),
     ]);
     expect(answerProblems(answer, { ...context, linkSources: [answer] })).toEqual([]);
+    // Its words are not those of the answer: this one looks like the name of a tool.
+    const link = "Voir https://aide.example/mon_compte.";
+    expect(answerProblems(link, { ...context, linkSources: [link] })).toEqual([]);
   });
 
   it("refuses codes, tool names and the words of the instructions", () => {

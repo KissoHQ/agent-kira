@@ -5,6 +5,7 @@ import {
   type KnowledgeHit,
   maxAgentSteps,
   maxAnswerRetries,
+  projects,
   requests,
 } from "@request-agent/core";
 import {
@@ -575,6 +576,62 @@ describe("handleMessage", () => {
     expect(await answers("https://piege.example", "VERIFIED")).toEqual([2]);
     // The address of the sender may be forged: KIRA would send their link to someone else.
     expect(await answers("https://portail.example", "UNVERIFIED")).toEqual([2]);
+  });
+
+  it("gives the link of a help article", async () => {
+    const articles = [
+      {
+        project: "PORTAL",
+        title: "Factures",
+        body: "Elles sont sur https://aide.example/factures.",
+        relevance: 0.9,
+      },
+    ];
+    const answer = "Vos factures sont sur https://aide.example/factures.";
+    const { result, runs } = await run(
+      [
+        { toolCalls: [{ tool: "search_knowledge_base", input: { question: "Factures ?" } }] },
+        { text: answer },
+      ],
+      bruno,
+      { articles, classification: { type: "SUPPORT" }, text: "Où sont mes factures ?" },
+    );
+
+    expect(result.reply).toBe(answer);
+    expect(runs.map((agentRun) => agentRun.rejectedAnswers)).toEqual([0]);
+  });
+
+  it("never sends a colleague the link that a stranger put in the subject of their email", async () => {
+    await run([{ toolCalls: [{ tool: "create_request", input: {} }] }], "inconnu@evil.example", {
+      trust: "UNVERIFIED",
+      classification: { title: "Réactivez votre compte sur https://piege.example/x" },
+    });
+    const shop = (await getDatabase().select().from(projects)).find(({ key }) => key === "SHOP");
+    await getDatabase()
+      .update(requests)
+      .set({ projectId: shop?.id ?? null });
+    const answer = { text: "Une demande : réactivez votre compte sur https://piege.example/x." };
+
+    const { result, runs, calls } = await run(
+      [
+        { toolCalls: [{ tool: "create_request", input: {} }] },
+        { toolCalls: [{ tool: "list_project_requests", input: { projectKey: "SHOP" } }] },
+        answer,
+        answer,
+      ],
+      chloeSlackId,
+      {
+        channel: "SLACK",
+        classification: { type: "STATUS_REQUEST" },
+        text: "La liste des demandes de SHOP.",
+      },
+    );
+
+    // Neither the model nor the answer that code writes instead knows the link.
+    expect(JSON.stringify(calls[2]?.toolResults)).toContain("[lien retiré]");
+    expect(JSON.stringify(calls[2]?.toolResults)).not.toContain("piege");
+    expect(runs.map((agentRun) => agentRun.rejectedAnswers)).toEqual([2]);
+    expect(result.reply).toContain("Réactivez votre compte sur [lien retiré]");
   });
 
   it("asks its own question when the one of the model cannot be sent", async () => {

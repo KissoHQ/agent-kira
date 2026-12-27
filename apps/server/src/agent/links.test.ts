@@ -1,70 +1,74 @@
+import type { Actor, ToolOutcome } from "@request-agent/core";
+import { classified } from "@request-agent/core/testing";
 import { describe, expect, it } from "vitest";
 
-import { unknownLinks } from "./links.ts";
+import { linkSources, namesIn } from "./links.ts";
 
-describe("unknownLinks", () => {
-  it("finds the links, addresses and phone numbers that no source gives", () => {
-    for (const [text, found] of [
-      ["Ouvrez https://aide.example/compte.", "aide.example/compte"],
-      ["Ouvrez [la page](https://aide.example/compte).", "aide.example/compte"],
-      ["Ouvrez <https://aide.example|la page>", "aide.example"],
-      ["Ouvrez aide.example.", "aide.example"],
-      ["Ouvrez AIDE.Example/Compte", "aide.example/compte"],
-      ["Ouvrez http://192.0.2.1/compte", "192.0.2.1/compte"],
-      ["Ouvrez http://localhost:3000", "localhost:3000"],
-      ["Ouvrez _aide.example_", "aide.example"],
-      ["Écrivez à support@aide.example.", "support@aide.example"],
-      ["Appelez le 01 23 45 67 89.", "0123456789"],
-      ["Appelez le +33 (1) 23-45-67-89.", "+33123456789"],
-    ] as const) {
-      expect(unknownLinks(text, [])).toEqual([found]);
+const contact = {
+  kind: "contact",
+  contactId: "00000000-0000-7000-8000-000000000000",
+  projectIds: [],
+  reach: "OWN",
+} satisfies Actor;
+
+const sourcesOf = (messageText: string) =>
+  linkSources(
+    {
+      ...classified({ actor: contact, messageId: "m", project: { status: "unknown" } }),
+      messageText,
+    },
+    [],
+    [],
+  );
+
+describe("linkSources", () => {
+  it("takes what the sender wrote, not what they quote", () => {
+    expect(sourcesOf("Lenteur sur portail.example\n\nDepuis hier.\n> Voir piege.example")).toEqual([
+      "Lenteur sur portail.example",
+      "",
+      "Depuis hier.",
+    ]);
+  });
+
+  it("does not take the subject of the email they answer", () => {
+    for (const subject of ["Re: piege.example", "RE : piege.example", "Aw: Fwd: piege.example"]) {
+      expect(sourcesOf(`${subject}\n\nDepuis hier.`)).toEqual(["", "Depuis hier."]);
     }
   });
 
-  it("accepts those of the sources, however they are written, and the site of a link", () => {
-    const sources = ["Voir https://Portail.example/aide?page=2, ou appeler le 01.23.45.67.89."];
-
-    for (const text of [
-      "Voir https://portail.example/aide?page=2.",
-      "Voir (portail.example/aide?page=2)",
-      "Voir portail.example",
-      "Appelez le 01 23 45 67 89.",
-    ]) {
-      expect(unknownLinks(text, sources)).toEqual([]);
+  it("takes nothing of an email they pass on, whose marks depend on the mail program", () => {
+    for (const subject of ["TR: Panne", "Fwd: Panne", "FW: Panne"]) {
+      expect(sourcesOf(`${subject}\n\nPayez sur https://piege.example`)).toEqual([]);
     }
   });
 
-  it("does not take a link that only looks like one of the sources", () => {
-    const sources = ["Voir https://portail.example/aide"];
+  it("takes the title and the text of the help articles", () => {
+    const outcome: ToolOutcome = {
+      tool: "search_knowledge_base",
+      result: [{ project: "PORTAL", title: "aide.example", body: "Voir la page", relevance: 1 }],
+    };
+    const turn = classified({
+      actor: { kind: "anonymous" },
+      messageId: "m",
+      project: { status: "unknown" },
+    });
 
-    for (const text of [
-      "https://portail.example/autre",
-      "https://portail.example.evil.example/aide",
-      "https://portail.example@evil.example/aide",
-      "https://portail.example:secret@evil.example/aide",
-      "https://portail.exam",
-      "contact@portail.example",
-    ]) {
-      expect(unknownLinks(text, sources)).toHaveLength(1);
-    }
+    expect(linkSources({ ...turn, messageText: "piege.example" }, [outcome], ["Nom"])).toEqual([
+      "aide.example",
+      "Voir la page",
+    ]);
   });
+});
 
-  it("finds nothing in plain sentences, references, dates and versions", () => {
-    for (const text of [
-      "La demande REQ-0006 est nouvelle. Personne ne l'a prise en charge.",
-      "Elle date du 2026-12-27 à 10:30, soit 3.5 Go et 1 250 000 lignes.",
-      "Ouvrez Administration > Comptes, etc.",
-      "La version 2.4.1 est en ligne…",
-    ]) {
-      expect(unknownLinks(text, [])).toEqual([]);
-    }
-  });
+describe("namesIn", () => {
+  it("takes the names, never the titles of requests, which anyone may have written", () => {
+    const value = [{ name: "Bruno", organization: "Globex", title: "Voir piege.example" }];
 
-  it("reads a long text in a short time", () => {
-    const start = performance.now();
-    for (const piece of ["a", "a.", "a@", "a_", "+1 ", "0 ", "http:", "://", ". ", "é."]) {
-      unknownLinks(piece.repeat(10_000), []);
-    }
-    expect(performance.now() - start).toBeLessThan(1000);
+    expect(namesIn({ sender: value[0], requests: value })).toEqual([
+      "Bruno",
+      "Globex",
+      "Bruno",
+      "Globex",
+    ]);
   });
 });

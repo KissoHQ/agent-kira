@@ -1,6 +1,11 @@
-import { parseReference, requestPriority, requestStatus, requestType } from "@request-agent/core";
-
-import { unknownLinks } from "./links.ts";
+import {
+  parseReference,
+  replaceLinks,
+  requestPriority,
+  requestStatus,
+  requestType,
+  unknownLinks,
+} from "@request-agent/core";
 
 // The model writes the answer to the sender, and code checks it before it is sent: a small local
 // model can name a request it never looked up, promise what nobody will do, or leak the words of
@@ -131,8 +136,10 @@ export function answerProblems(text: string, context: AnswerContext): string[] {
       `It gives ${[...new Set(links)].join(", ")}, which no help article gives. Remove it.`,
     );
   }
+  // The words of a link are not those of the answer: "/mon_compte" is not the name of a tool.
+  const words = replaceLinks(answer, " ");
   const internal = internalWords
-    .map((pattern) => pattern.exec(answer)?.[0])
+    .map((pattern) => pattern.exec(words)?.[0])
     .filter((word) => word !== undefined);
   if (internal.length > 0) {
     problems.push(

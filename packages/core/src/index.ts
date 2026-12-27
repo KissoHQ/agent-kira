@@ -25,6 +25,7 @@ export {
   contextTokensOf,
   type ModelProvider,
 } from "./classification/model.ts";
+export { replaceLinks, unknownLinks } from "./links.ts";
 export { defaultOpenAIBaseUrl, reasoningEffortOf } from "./classification/openai.ts";
 export { requestPriorityDefinitions, requestTypeDefinitions } from "./classification/taxonomy.ts";
 export {

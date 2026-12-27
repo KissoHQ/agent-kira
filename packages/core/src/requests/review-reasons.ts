@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import type { Database, Transaction } from "../db/client.ts";
 import { events, requests } from "../db/schema.ts";
+import { withoutContacts } from "../links.ts";
 import { type RequestView, type RequestViewRow, toRequestView } from "./views.ts";
 
 // Whether a request only holds messages beyond the limit: nothing happened to it since, neither a
@@ -160,6 +161,11 @@ export async function toSenderViews(
     const { classified = [], asked = [] } = collected.get(row.id) ?? {};
     const isOnlyLinked =
       classified.length === 0 && asked.length > 0 && !asked.some(isNotDuplicateReason);
-    return { ...toRequestView(row), needsReview: row.needsReview && !isOnlyLinked };
+    const view = toRequestView(row);
+    return {
+      ...view,
+      title: withoutContacts(view.title),
+      needsReview: row.needsReview && !isOnlyLinked,
+    };
   });
 }

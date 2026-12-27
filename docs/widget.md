@@ -88,7 +88,7 @@ The script uses these routes of the widget server. They need no session, and onl
 
 `id` is a secret of 64 hexadecimal digits that the browser draws for each message. When the connection is lost before the answer, the widget sends the same message with the same `id`: the server recognizes it, keeps one message and gives the same token.
 
-The token is the only key to a conversation: the widget keeps it in the storage of the browser, and sends it in the `X-Widget-Conversation` header, never in an address, which the logs of a proxy keep. A conversation without a message for 90 days is closed to its token: the routes answer `404`, and its requests stay in the web interface of the team.
+The token is the only key to a conversation: the widget keeps it in the storage of the browser, and sends it in the `X-Widget-Conversation` header, never in an address, which the logs of a proxy keep. A conversation without a message for 90 days is closed to its token: the routes answer `404`, and its requests stay in the web interface of the team. The former addresses, `/widget/conversations/<token>` and `/widget/conversations/<token>/messages`, still answer the pages that were open during the update: the next version removes them.
 
 ## Limits of use
 

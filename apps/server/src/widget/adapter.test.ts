@@ -445,6 +445,30 @@ describe("the widget channel", () => {
     expect(reply.status).toBe(404);
   });
 
+  it("still answers a page open since before the update, whose script puts the token in the address", async () => {
+    const widget = await widgetFor();
+    const token = await conversationOf(
+      await widget.app.request(
+        "/widget/messages",
+        newMessage({ kind: "BUG", text: "Panne", ...signed() }),
+      ),
+    );
+    await widget.idle();
+    const earlier = `/widget/conversations/${token}`;
+
+    const reply = await widget.app.request(
+      `${earlier}/messages`,
+      newMessage({ text: "Encore en panne", ...signed() }),
+    );
+    await widget.idle();
+    const read = await widget.app.request(earlier);
+
+    expect(reply.status).toBe(202);
+    expect(read.headers.get("cache-control")).toBe("no-store");
+    expect(JSON.stringify(await read.json())).toContain("Encore en panne");
+    expect((await widget.app.request("/widget/conversations/unknown")).status).toBe(404);
+  });
+
   it("treats a reply without the signature of the person as unverified", async () => {
     const widget = await widgetFor();
     const token = await conversationOf(

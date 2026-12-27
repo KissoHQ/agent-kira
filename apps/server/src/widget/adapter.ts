@@ -108,6 +108,11 @@ const identityFields = z.object({
 // a header: an address is written in the logs of the proxies.
 export const conversationHeader = "X-Widget-Conversation";
 const conversationToken = z.string().regex(/^[\w-]{43}$/);
+// The script of the version before kept the token in the address. A page open during the update keeps
+// this script until it is loaded again: these routes answer it, and the next version removes them.
+const earlierConversation = "/widget/conversations/:token";
+const tokenFrom = (c: Context) =>
+  conversationToken.safeParse(c.req.header(conversationHeader) ?? c.req.param("token"));
 // A conversation without a message for this long is closed to its token, so a token left in a
 // browser or copied somewhere stops working. The requests themselves stay, for the team.
 export const conversationLifetimeMs = 90 * 24 * 60 * 60 * 1000;
@@ -558,10 +563,12 @@ export async function createWidgetApp(options: WidgetOptions) {
     );
   }
 
-  app.post("/widget/conversation/messages", (c) => admit(c, (ticket) => receiveReply(c, ticket)));
+  app.on("POST", ["/widget/conversation/messages", `${earlierConversation}/messages`], (c) =>
+    admit(c, (ticket) => receiveReply(c, ticket)),
+  );
 
   async function receiveReply(c: Context<Env>, ticket: Ticket): Promise<Response> {
-    const token = conversationToken.safeParse(c.req.header(conversationHeader));
+    const token = tokenFrom(c);
     const origin = token.success
       ? await conversationOrigin(db, "WIDGET", externalIdOf(token.data))
       : undefined;
@@ -604,12 +611,12 @@ export async function createWidgetApp(options: WidgetOptions) {
     );
   }
 
-  app.get("/widget/conversation", async (c) => {
+  app.on("GET", ["/widget/conversation", earlierConversation], async (c) => {
     const rate = readLimiter.take(clientAddress(c, trustProxy));
     if (!rate.allowed) {
       return tooMany(c, rate, busy);
     }
-    const token = conversationToken.safeParse(c.req.header(conversationHeader));
+    const token = tokenFrom(c);
     const thread = token.success
       ? await readConversation(db, "WIDGET", externalIdOf(token.data))
       : undefined;

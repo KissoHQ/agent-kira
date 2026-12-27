@@ -33,9 +33,16 @@ export interface SlackMessage {
 // channel. Every other subtype is an edit, a deletion or a message of the system.
 const personSubtypes = new Set(["file_share", "thread_broadcast"]);
 
-// Removes the mention of the agent, so the classifier reads the request, not the bot name.
-function withoutMention(text: string, botUserId: string): string {
-  return text.replaceAll(`<@${botUserId}>`, "").trim();
+// Slack sends these characters as codes, as it keeps them for its own marks (Slack, "Escaping text").
+const escapedCharacters: Record<string, string> = { "&lt;": "<", "&gt;": ">", "&amp;": "&" };
+
+// The text as its sender wrote it: a line that quotes someone else starts with ">". Without the mention
+// of the agent, the classifier reads the request, not the bot name.
+function writtenText(text: string, botUserId: string): string {
+  return text
+    .replaceAll(`<@${botUserId}>`, "")
+    .replaceAll(/&(?:lt|gt|amp);/g, (code) => escapedCharacters[code] ?? code)
+    .trim();
 }
 
 // Reads a Slack event into a message for the agent, or undefined when the agent must ignore it:
@@ -59,7 +66,7 @@ export function parseSlackEvent(
   if (event.user === undefined || event.user === context.botUserId) {
     return undefined;
   }
-  const text = withoutMention(event.text ?? "", context.botUserId);
+  const text = writtenText(event.text ?? "", context.botUserId);
   if (text === "") {
     return undefined;
   }

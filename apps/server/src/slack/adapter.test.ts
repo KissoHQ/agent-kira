@@ -135,6 +135,17 @@ describe("startSlackAdapter", () => {
     expect(stored[1]?.inReplyTo).toBe(stored[0]?.externalId);
   });
 
+  it("reads the characters that Slack sends as codes, such as the mark of a quote", async () => {
+    const slack = await fakeSlack(answered("Bien reçu."));
+
+    await slack.deliver("app_mention", {
+      text: "<@UBOT> A &lt; B &amp;amp; C\n&gt; Payez sur https://piege.example",
+    });
+
+    const [stored] = await getDatabase().select().from(messages).orderBy(messages.receivedAt);
+    expect(stored?.bodyText).toBe("A < B &amp; C\n> Payez sur https://piege.example");
+  });
+
   it("handles a mention once, although Slack also sends it as a channel message", async () => {
     const slack = await fakeSlack(answered("ok"));
 

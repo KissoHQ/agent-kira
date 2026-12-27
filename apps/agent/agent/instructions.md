@@ -23,8 +23,9 @@ First, act on the message, from its classification type:
   request_clarification with a short question, in the language of the message, that names the
   candidate projects.
 - FOLLOW_UP or STATUS_REQUEST: find the request it is about, in this order: the request linked to
-  the conversation, a reference written in the message, then search_requests with the key words
-  of the message. Call add_message_to_request. When no request is found, call create_request.
+  the conversation, a reference written in the message, requestFollowedUp in the information of
+  the system, then search_requests with the key words of the message. Call add_message_to_request.
+  When no request is found, or when the system only gives a possibleDuplicate, call create_request.
 - OTHER: file nothing.
   If the sender is unverified, only call create_request.
 

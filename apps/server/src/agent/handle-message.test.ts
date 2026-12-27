@@ -1,5 +1,7 @@
 import {
   type Classification,
+  type Classifier,
+  type ClassifierAnswer,
   type DuplicateJudge,
   events,
   type KnowledgeHit,
@@ -35,12 +37,15 @@ beforeEach(async () => {
 });
 
 // The classifier is replaced by a fixed answer: its own tests cover the call to the model.
-function fixedClassifier(classification: Partial<Classification> = {}) {
+function fixedClassifier(
+  classification: Partial<Classification> = {},
+  about?: ClassifierAnswer["about"],
+): Classifier {
   const base = classified(
     { actor: { kind: "anonymous" }, messageId: "", project: { status: "unknown" } },
     { title: "Portail inaccessible", ...classification },
   ).classification;
-  return () => Promise.resolve(base);
+  return () => Promise.resolve({ ...base, about });
 }
 
 // No existing request repeats the message, unless a test says otherwise.
@@ -59,6 +64,7 @@ async function run(
   options: {
     trust?: "VERIFIED" | "UNVERIFIED";
     classification?: Partial<Classification>;
+    about?: ClassifierAnswer["about"];
     judgeDuplicate?: DuplicateJudge;
     text?: string;
     channel?: "EMAIL" | "SLACK";
@@ -81,7 +87,7 @@ async function run(
     getAppDatabase(),
     { messageId, trust: options.trust ?? "VERIFIED", channelAddress: null },
     {
-      classify: fixedClassifier(options.classification),
+      classify: fixedClassifier(options.classification, options.about),
       judgeDuplicate: options.judgeDuplicate ?? noDuplicate,
       embedder: testEmbedder,
       reviewThreshold: testReviewThreshold,
@@ -165,6 +171,59 @@ describe("handleMessage", () => {
     );
     expect(await getDatabase().select().from(requests)).toHaveLength(1);
     expect(candidates).toEqual([[expect.objectContaining({ reference: "REQ-0001" })]]);
+  });
+
+  it("keeps a follow-up written in a new conversation with the request it is about", async () => {
+    await run([{ toolCalls: [{ tool: "create_request", input: {} }] }], bruno);
+    const about = { reference: "REQ-0001", confidence: 0.95 };
+    const options = { about, text: "Toujours en panne." };
+    const answer = "Votre message complète la demande REQ-0001 : Portail inaccessible.";
+
+    // Whatever the model does: file a request, only answer, or pass the question to the team.
+    const filed = await run(
+      [{ toolCalls: [{ tool: "create_request", input: {} }] }, { text: answer }],
+      bruno,
+      { ...options, classification: { type: "FOLLOW_UP" } },
+    );
+    const answered = await run([{ text: answer }], bruno, {
+      ...options,
+      classification: { type: "FOLLOW_UP" },
+    });
+    const forwarded = await run(
+      [{ toolCalls: [{ tool: "forward_to_team", input: { question: "Quand ?" } }] }, { text: "" }],
+      bruno,
+      { ...options, classification: { type: "STATUS_REQUEST" } },
+    );
+
+    expect([filed.result.reply, answered.result.reply]).toEqual([answer, answer]);
+    expect(forwarded.result.reply).toContain("Elle concerne la demande REQ-0001");
+    // The model reads the state of the request before it answers.
+    expect(filed.calls[0]?.system).toMatch(
+      /"requestFollowedUp": \{\s+"request": \{\s+"reference": "REQ-0001"/,
+    );
+    expect(await getDatabase().select().from(requests)).toHaveLength(1);
+  });
+
+  it("files a new request, linked for a person to decide, when the followed one is not sure", async () => {
+    await run([{ toolCalls: [{ tool: "create_request", input: {} }] }], bruno);
+
+    const { calls } = await run([{ toolCalls: [{ tool: "create_request", input: {} }] }], bruno, {
+      classification: { type: "FOLLOW_UP" },
+      about: { reference: "REQ-0001", confidence: 0.6 },
+    });
+
+    expect(calls[0]?.system).toContain('"requestFollowedUp": null');
+    const [first, second] = await getDatabase().select().from(requests).orderBy(requests.number);
+    expect(second).toMatchObject({ duplicateOfRequestId: first?.id, needsReview: true });
+  });
+
+  it("files a message that nobody could act on for a person, instead of leaving it", async () => {
+    const { result } = await run([{ text: "Bien reçu." }], bruno, {
+      text: "Le portail.",
+      classification: { type: "OTHER", confidence: 0.1 },
+    });
+
+    expect(result.filedBySystem).toBe(true);
   });
 
   it.each([

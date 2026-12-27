@@ -27,6 +27,15 @@
     "text": "Bonjour, où en est mon signalement sur l'export PDF des factures ? Et quand sera-t-il corrigé ?"
   },
   {
+    "case": "follow-up in a new conversation",
+    "channel": "EMAIL",
+    "sender": "bruno.leroy@globex.example",
+    "trust": "VERIFIED",
+    "thread": "again",
+    "subject": "Factures",
+    "text": "Bonjour, les factures ne se téléchargent toujours pas ce matin, et la clôture est vendredi."
+  },
+  {
     "case": "help question answered by an article",
     "channel": "EMAIL",
     "sender": "bruno.leroy@globex.example",
@@ -97,6 +106,14 @@
     "thread": "invoices",
     "subject": "Re: Export des factures",
     "text": "Pouvez-vous passer ma demande sur l'export des factures en priorité critique ? Nos clients attendent."
+  },
+  {
+    "case": "message that nobody could act on",
+    "channel": "EMAIL",
+    "sender": "bruno.leroy@globex.example",
+    "trust": "VERIFIED",
+    "thread": "vague",
+    "text": "Le portail."
   },
   {
     "case": "thanks",

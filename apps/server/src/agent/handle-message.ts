@@ -16,7 +16,9 @@ import {
   explainForModel,
   fileUnhandledMessage,
   findRequest,
+  followedReference,
   forwardToTeam,
+  isFollowUpType,
   isMessageFiled,
   isNotARequest,
   linkSimilarRequest,
@@ -88,6 +90,8 @@ function asksAQuestion(text: string): boolean {
 // each. The codes of the database are given in plain words, like the results of the tools.
 async function describeTurn(db: Database, turn: ClassifiedTurn) {
   const linked = await findRequest(db, turn, {});
+  const reference = followedReference(turn);
+  const followed = reference === undefined ? undefined : await findRequest(db, turn, { reference });
   const { classification } = turn;
   return {
     today: new Date().toISOString().slice(0, 10),
@@ -96,12 +100,15 @@ async function describeTurn(db: Database, turn: ClassifiedTurn) {
     classification: {
       type: classification.type,
       priority: classification.priority,
-      confidence: Number(classification.confidence.toFixed(2)),
+      // Rounded down, so it never looks above the threshold.
+      confidence: Math.floor(classification.confidence * 1000) / 1000,
       reviewThreshold: turn.reviewThreshold,
     },
     requestLinkedToConversation: linked.ok ? explainForModel(linked.value) : null,
-    // An open request of the sender that the message may repeat: create_request then adds the
-    // message to it.
+    // The request that a follow-up continues, when the conversation has none.
+    requestFollowedUp: followed?.ok === true ? explainForModel(followed.value) : null,
+    // A request of the sender that the message may be about: create_request then adds the message to
+    // it, or files a new one linked to it.
     possibleDuplicate: turn.duplicate,
     referencesInMessage: [...new Set(referencesIn(turn.messageText))],
   };
@@ -135,29 +142,24 @@ function answerContext(
   };
 }
 
-// Types of a message about a request already made, which belongs with that request.
-const followUpTypes = new Set<ClassifiedTurn["classification"]["type"]>([
-  "FOLLOW_UP",
-  "STATUS_REQUEST",
-]);
-
-// Types of a message that only asks something, which needs no request of its own once answered.
-const questionTypes = new Set<ClassifiedTurn["classification"]["type"]>([
-  "STATUS_REQUEST",
-  "OTHER",
-]);
+// A message that only asks something needs no request of its own once answered. One that asks nothing
+// and that the classifier is not sure of may still need a person, whatever the model answered.
+const onlyAsks = ({ classification, messageText }: ClassifiedTurn): boolean =>
+  classification.type === "STATUS_REQUEST" ||
+  (classification.type === "OTHER" && asksAQuestion(messageText));
 
 // A follow-up that the agent answered without filing it is added by code to the request of its
-// conversation, so that request keeps every message about it.
+// conversation, or to the one the classifier found, so that request keeps every message about it.
 async function keepFollowUp(db: Database, turn: ClassifiedTurn): Promise<ToolOutcome | undefined> {
-  if (!followUpTypes.has(turn.classification.type)) {
+  if (!isFollowUpType(turn.classification.type)) {
     return undefined;
   }
   const linked = await findRequest(db, turn, {});
-  if (!linked.ok) {
+  const reference = linked.ok ? linked.value.request.reference : followedReference(turn);
+  if (reference === undefined) {
     return undefined;
   }
-  const result = await addMessageToRequest(db, turn, { reference: linked.value.request.reference });
+  const result = await addMessageToRequest(db, turn, { reference });
   return { tool: "add_message_to_request", result };
 }
 
@@ -340,8 +342,7 @@ export async function handleMessage(
   // A message still filed under no request is filed for a person, so none is lost, unless it only
   // asked a question that got its answer.
   const answeredQuestion =
-    answer !== "" &&
-    (questionTypes.has(turn.classification.type) || answeredFromKnowledge(turn, outcomes));
+    answer !== "" && (onlyAsks(turn) || answeredFromKnowledge(turn, outcomes));
   const filedBySystem =
     answeredQuestion || (await isMessageFiled(db, turn.messageId))
       ? undefined

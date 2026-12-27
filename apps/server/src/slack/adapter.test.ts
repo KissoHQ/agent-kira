@@ -102,6 +102,20 @@ describe("startSlackAdapter", () => {
     expect(slack.handled).toHaveLength(1);
   });
 
+  it("handles a mention in a group conversation, and leaves the rest of it", async () => {
+    const slack = await slackWith(answered("ok"));
+    const group = { channel: "G1", channel_type: "mpim" };
+
+    await slack.deliver("message", { ...group, text: "on mange où ?" });
+    await slack.deliver("message", {
+      ...group,
+      ts: "1793000200.000100",
+      text: "<@UBOT> le panier",
+    });
+
+    expect(slack.handled).toHaveLength(1);
+  });
+
   it("ignores channel messages outside the threads it follows, without storing them", async () => {
     const slack = await slackWith(answered("ok"));
 

@@ -129,7 +129,7 @@ export function slackHistory(client: WebClient): SlackHistory {
       const pages = everyPage(
         (page) =>
           client.users.conversations({
-            types: "public_channel,private_channel,im",
+            types: "public_channel,private_channel,mpim,im",
             exclude_archived: true,
             limit: pageSize,
             ...page,

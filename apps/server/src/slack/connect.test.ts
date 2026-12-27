@@ -176,7 +176,7 @@ describe("slackHistory", () => {
       { id: "D1", isDirect: true, isInternal: false },
     ]);
     expect(calls).toEqual([
-      "/api/users.conversations?types=public_channel%2Cprivate_channel%2Cim&exclude_archived=true&limit=200",
+      "/api/users.conversations?types=public_channel%2Cprivate_channel%2Cmpim%2Cim&exclude_archived=true&limit=200",
     ]);
     expect(await history.channels()).toBeUndefined();
     await expect(history.channels()).rejects.toThrow("invalid_auth");

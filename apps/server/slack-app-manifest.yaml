@@ -21,12 +21,14 @@ oauth_config:
       # invited to. Other messages of these channels are ignored and not stored.
       - channels:history
       - groups:history
-      # Direct messages to the agent.
+      # Direct messages to the agent, and those of a group it was added to.
       - im:history
+      - mpim:history
       # The list of the conversations above, to read the messages sent while the server was off.
       - channels:read
       - groups:read
       - im:read
+      - mpim:read
       # Answers in threads, and the mark on each of them that keeps it from being sent twice.
       - chat:write
       - metadata.message:read
@@ -39,6 +41,7 @@ settings:
       - message.channels
       - message.groups
       - message.im
+      - message.mpim
   interactivity:
     is_enabled: false
   org_deploy_enabled: false

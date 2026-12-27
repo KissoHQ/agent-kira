@@ -21,6 +21,7 @@ const tables = [
   schema.attachments,
   schema.events,
   schema.messages,
+  schema.requestEmbeddings,
   schema.conversations,
   schema.requests,
   schema.projectChannels,

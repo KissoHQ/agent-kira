@@ -143,16 +143,19 @@ export {
   type MailboxCursor,
   saveMailboxCursor,
 } from "./messages/mailbox-cursor.ts";
-export { assessDuplicate, findDuplicateCandidates } from "./requests/duplicates.ts";
+export { assessDuplicate, linkSimilarRequest } from "./requests/duplicates.ts";
 export {
   listReviewQueue,
   reviewPageSize,
   type ReviewQueuePage,
   markDuplicate,
   markDuplicateInput,
+  rejectDuplicate,
+  rejectDuplicateInput,
   reviewRequest,
   reviewRequestInput,
   type MarkDuplicateInput,
+  type RejectDuplicateInput,
   type ReviewItem,
   type Reviewer,
   type ReviewRequestInput,

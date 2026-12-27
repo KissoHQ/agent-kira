@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { alice, bruno, chloeSlackId, classified, storeMessage } from "../../test/fixtures.ts";
 import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
+import { explainForModel } from "../agent/explain.ts";
 import { seedDatabase } from "../db/seed.ts";
 import {
   addMessageToRequest,
@@ -10,7 +11,7 @@ import {
   updateRequest,
 } from "./commands.ts";
 import type { Classification } from "../classification/classifier.ts";
-import { findDuplicateCandidates } from "./duplicates.ts";
+import { findOwnCandidates } from "./duplicates.ts";
 import {
   describeContact,
   findRequest,
@@ -20,7 +21,7 @@ import {
   listProjectRequests,
   searchRequests,
 } from "./queries.ts";
-import { reviewRequest } from "./review.ts";
+import { markDuplicate, reviewRequest } from "./review.ts";
 import { prepareTurn, type Trust, type Turn } from "./turn.ts";
 
 const getDatabase = useTestDatabase();
@@ -181,7 +182,7 @@ async function reached(turn: Turn, references: string[]) {
   const searched = await searchRequests(db, turn, { query: "panier", limit: 10 });
   const own = await listContactRequests(db, turn, { limit: 10 });
   const listed = await listProjectRequests(db, turn, { projectKey: "SHOP", limit: 10 });
-  const candidates = await findDuplicateCandidates(
+  const candidates = await findOwnCandidates(
     db,
     classified(turn, { title: "Panier vidé", summary: "" }, "Panier vidé"),
   );
@@ -212,7 +213,8 @@ describe("the requests a person reaches, by the channel they write from", () => 
       searched: all,
       own: all,
       listedOfShop: [ofAlice, own],
-      candidatesOfShop: [ofAlice, own],
+      // The request of Alice is hers: a message of Chloé never joins it by itself.
+      candidatesOfShop: [own],
     });
     expect(await reached(await turnFor(chloeEmail, { text }), all)).toEqual({
       found: [own, ownElsewhere],
@@ -265,6 +267,28 @@ describe("the requests a person reaches, by the channel they write from", () => 
       ok: false,
       error: "NOT_FOUND",
     });
+  });
+});
+
+describe("a request that repeats the one of someone else", () => {
+  it("tells its sender nothing of the other one", async () => {
+    const original = await file(alice, { type: "BUG", title: "Panier vidé", projectKey: "SHOP" });
+    const own = await file(chloeEmail, { type: "BUG", title: "Panier", projectKey: "SHOP" });
+    const team = { contactId: null };
+    await markDuplicate(getAppDatabase(), team, { reference: own, duplicateOf: original });
+    const turn = await turnFor(chloeEmail);
+
+    const told = JSON.stringify(
+      explainForModel([
+        await findRequest(getAppDatabase(), turn, { reference: own }),
+        await getRequestStatus(getAppDatabase(), turn, { reference: own }),
+        await listContactRequests(getAppDatabase(), turn, { limit: 10 }),
+      ]),
+    );
+
+    expect(told).toContain(own);
+    expect(told).not.toContain(original);
+    expect(told).not.toMatch(/duplicate/i);
   });
 });
 

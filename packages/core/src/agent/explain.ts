@@ -51,7 +51,10 @@ const eventWords: Words<typeof eventType> = {
   CLARIFICATION_REQUESTED: "a question was asked to the sender",
   REVIEW_REQUESTED: "the team was asked to look at the request",
   REVIEWED: "checked by a person of the team",
-  MARKED_DUPLICATE: "marked as a duplicate of another request",
+  // The history given to the model leaves these out (see teamEvents).
+  MARKED_DUPLICATE: "checked by a person of the team",
+  DUPLICATE_REJECTED: "checked by a person of the team",
+  MESSAGE_MOVED: "checked by a person of the team",
 };
 
 const actorWords: Words<typeof actorType> = {

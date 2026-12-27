@@ -55,6 +55,8 @@ export const eventLabels: Labels<typeof eventType> = {
   REVIEW_REQUESTED: "Revue demandée",
   REVIEWED: "Revue faite",
   MARKED_DUPLICATE: "Marquée comme doublon",
+  DUPLICATE_REJECTED: "Doublon écarté",
+  MESSAGE_MOVED: "Message déplacé",
 };
 
 const reviewReasonLabels: Record<string, string> = {

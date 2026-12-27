@@ -769,6 +769,53 @@ describe("fileMessageBeyondLimit", () => {
   });
 });
 
+const allRequests = () => getDatabase().select().from(requests).orderBy(requests.number);
+
+// The request of Bruno repeats the one of Alice, which the team works on.
+async function confirmedDuplicate() {
+  await createRequest(getAppDatabase(), await turnFor(alice, { text: "SHOP" }), {
+    projectKey: "SHOP",
+  });
+  await createRequest(getAppDatabase(), await turnFor(bruno), {});
+  const team = { contactId: null };
+  const pair = { reference: "REQ-0002", duplicateOf: "REQ-0001" };
+  await markDuplicate(getAppDatabase(), team, pair);
+  const started = { reference: "REQ-0001", status: "IN_PROGRESS" } as const;
+  await changeRequestStatus(getAppDatabase(), team, started);
+}
+
+describe("a message in a confirmed duplicate", () => {
+  it("moves its original up in the list of the team", async () => {
+    await confirmedDuplicate();
+    const [before] = await allRequests();
+
+    await addMessageToRequest(getAppDatabase(), await turnFor(bruno), { reference: "REQ-0002" });
+
+    const [original, repeated] = await allRequests();
+    expect(original?.updatedAt.getTime()).toBeGreaterThan(before?.updatedAt.getTime() ?? Infinity);
+    expect(original?.needsReview).toBe(false);
+    expect(repeated?.status).toBe("IN_PROGRESS");
+  });
+
+  it("follows the original again once its own sender answered a question", async () => {
+    await confirmedDuplicate();
+    const turn = await turnFor(bruno);
+    await getDatabase()
+      .update(messages)
+      .set({ requestId: sql`(select id from requests where number = 2)` })
+      .where(eq(messages.id, turn.messageId));
+    await requestClarification(getAppDatabase(), turn, { question: "Quel navigateur ?" });
+    expect((await allRequests()).map((row) => row.status)).toEqual([
+      "IN_PROGRESS",
+      "WAITING_FOR_INFO",
+    ]);
+
+    await addMessageToRequest(getAppDatabase(), await turnFor(bruno), { reference: "REQ-0002" });
+
+    expect((await allRequests()).map((row) => row.status)).toEqual(["IN_PROGRESS", "IN_PROGRESS"]);
+  });
+});
+
 describe("fileUnhandledMessage", () => {
   it("files a message the agent left unhandled, for a person to look at", async () => {
     const turn = await turnFor(alice);

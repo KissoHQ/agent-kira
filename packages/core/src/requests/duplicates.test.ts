@@ -1,17 +1,29 @@
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
-import { alice, bruno, classified, storeMessage } from "../../test/fixtures.ts";
+import { useAppTestDatabase, useServerTestDatabase, useTestDatabase } from "../../test/database.ts";
+import {
+  alice,
+  bruno,
+  chloeSlackId,
+  classified,
+  storeMessage,
+  testEmbedder,
+} from "../../test/fixtures.ts";
 import type { Classification } from "../classification/classifier.ts";
-import { events, messages, requests } from "../db/schema.ts";
+import type { DuplicateJudge } from "../classification/duplicate-judge.ts";
+import { events, messages, requestEmbeddings, requests } from "../db/schema.ts";
 import { seedDatabase } from "../db/seed.ts";
+import type { ClassifiedTurn } from "./classified-turn.ts";
 import { createRequest } from "./commands.ts";
-import { assessDuplicate, findDuplicateCandidates } from "./duplicates.ts";
+import { assessDuplicate, findOwnCandidates, linkSimilarRequest } from "./duplicates.ts";
+import { markDuplicate } from "./review.ts";
 import { prepareTurn, type Trust } from "./turn.ts";
 
 const getDatabase = useTestDatabase();
 const getAppDatabase = useAppTestDatabase();
+const getServerDatabase = useServerTestDatabase();
+const chloe = "chloe.durand@initech.example";
 
 beforeEach(async () => {
   await seedDatabase(getDatabase());
@@ -22,8 +34,9 @@ async function turnFor(
   text: string,
   classification: Partial<Classification> = {},
   trust: Trust = "VERIFIED",
+  channel: "EMAIL" | "SLACK" = "EMAIL",
 ) {
-  const messageId = await storeMessage(getDatabase(), { sender, bodyText: text });
+  const messageId = await storeMessage(getDatabase(), { sender, channel, bodyText: text });
   const turn = await prepareTurn(getAppDatabase(), { messageId, trust, channelAddress: null });
   return classified(turn, classification, text);
 }
@@ -37,7 +50,10 @@ async function file(sender: string, title: string, summary: string): Promise<str
   return result.value.request.reference;
 }
 
-describe("findDuplicateCandidates", () => {
+const ownReferences = async (turn: ClassifiedTurn) =>
+  (await findOwnCandidates(getAppDatabase(), turn)).map((candidate) => candidate.reference);
+
+describe("findOwnCandidates", () => {
   it("proposes the open requests of the project about the same words, most similar first", async () => {
     const cart = await file(alice, "Panier vidé après ajout d'un produit", "Le panier se vide.");
     await file(alice, "Photos floues sur mobile", "Les photos des produits sont floues.");
@@ -46,7 +62,7 @@ describe("findDuplicateCandidates", () => {
       title: "Le panier se vide",
       summary: "Le panier se vide à l'ajout d'un article.",
     });
-    const candidates = await findDuplicateCandidates(getAppDatabase(), turn);
+    const candidates = await findOwnCandidates(getAppDatabase(), turn);
 
     expect(candidates[0]).toMatchObject({
       reference: cart,
@@ -61,39 +77,43 @@ describe("findDuplicateCandidates", () => {
     const turn = await turnFor(alice, "Sur le SHOP, le panier se vide.", { title: "Panier vidé" });
     const own = await createRequest(getAppDatabase(), turn, { projectKey: "SHOP" });
 
-    const candidates = await findDuplicateCandidates(getAppDatabase(), turn);
+    const candidates = await findOwnCandidates(getAppDatabase(), turn);
 
     expect(own.ok).toBe(true);
     expect(candidates.map((c) => c.reference)).not.toContain(closed);
     expect(candidates).toEqual([]);
   });
 
-  it("leaves out an open request that is itself a duplicate, so no chain can form", async () => {
-    const original = await file(alice, "Panier vidé", "Le panier se vide.");
-    const repeated = await file(alice, "Panier vidé encore", "Le panier se vide encore.");
-    const [first] = await getDatabase().select().from(requests).where(eq(requests.number, 1));
+  it("proposes a request of the sender that repeats the one of someone else", async () => {
+    await file(alice, "Panier vidé", "Le panier se vide.");
+    const own = await file(chloe, "Panier vidé encore", "Le panier se vide encore.");
     await getDatabase()
       .update(requests)
-      .set({ duplicateOfRequestId: first?.id ?? null })
+      .set({ duplicateOfRequestId: sql`(select id from requests where number = 1)` })
       .where(eq(requests.number, 2));
 
-    const turn = await turnFor(alice, "Sur le SHOP, le panier se vide.", { title: "Panier vidé" });
-    const candidates = await findDuplicateCandidates(getAppDatabase(), turn);
+    const turn = await turnFor(chloe, "Sur le SHOP, le panier se vide.", { title: "Panier vidé" });
 
-    expect(candidates.map((c) => c.reference)).toContain(original);
-    expect(candidates.map((c) => c.reference)).not.toContain(repeated);
+    expect(await ownReferences(turn)).toEqual([own]);
   });
 
-  it("proposes nothing without an identified project, or to a sender who cannot reach the requests", async () => {
+  it("never proposes the request of someone else, on any channel", async () => {
     await file(alice, "Panier vidé", "Le panier se vide.");
 
-    const ambiguous = await turnFor(alice, "Le panier se vide.");
-    const unverified = await turnFor(alice, "Sur le SHOP, le panier se vide.", {}, "UNVERIFIED");
-    const otherOrganization = await turnFor(bruno, "Le portail plante.");
+    const text = "Sur le SHOP, le panier se vide.";
+    const byEmail = await turnFor(chloe, text);
+    const unverified = await turnFor(alice, text, {}, "UNVERIFIED");
+    const onSlack = await turnFor(chloeSlackId, text, {}, "VERIFIED", "SLACK");
 
-    expect(await findDuplicateCandidates(getAppDatabase(), ambiguous)).toEqual([]);
-    expect(await findDuplicateCandidates(getAppDatabase(), unverified)).toEqual([]);
-    expect(await findDuplicateCandidates(getAppDatabase(), otherOrganization)).toEqual([]);
+    expect(await ownReferences(byEmail)).toEqual([]);
+    expect(await ownReferences(unverified)).toEqual([]);
+    expect(await ownReferences(onSlack)).toEqual([]);
+  });
+
+  it("compares with all the requests of the sender when the project is not known", async () => {
+    const cart = await file(alice, "Panier vidé", "Le panier se vide.");
+
+    expect(await ownReferences(await turnFor(alice, "Le panier se vide."))).toEqual([cart]);
   });
 });
 
@@ -131,7 +151,196 @@ describe("assessDuplicate", () => {
   });
 });
 
+// Someone reports a problem, which is filed, then compared with the requests of everyone.
+async function reportedBy(
+  sender: string,
+  title: string,
+  options: { trust?: Trust; judge?: DuplicateJudge; text?: string; projectKey?: string } = {},
+) {
+  const { text = title, projectKey, judge = firstCandidate } = options;
+  const turn = await turnFor(sender, text, { title, summary: "" }, options.trust);
+  const filed = await createRequest(
+    getServerDatabase(),
+    turn,
+    projectKey === undefined ? {} : { projectKey },
+  );
+  expect(filed).toMatchObject({ ok: true, value: { created: true } });
+  return { turn, link: () => compare(turn, judge) };
+}
+const firstCandidate: DuplicateJudge = ({ candidates }) =>
+  Promise.resolve({ reference: candidates[0]?.reference ?? null, confidence: 0.97 });
+const embedderErrors: unknown[] = [];
+const compare = (turn: ClassifiedTurn, judge: DuplicateJudge, embedder = testEmbedder) =>
+  linkSimilarRequest(getServerDatabase(), turn, {
+    judge,
+    embedder,
+    onEmbedderError: (error) => embedderErrors.push(error),
+  });
+const linksOf = async () =>
+  (await getDatabase().select().from(requests).orderBy(requests.number)).map(
+    ({ number, duplicateOfRequestId, duplicateConfirmed, needsReview }, _, all) => ({
+      number,
+      duplicateOf: all.find((row) => row.id === duplicateOfRequestId)?.number ?? null,
+      duplicateConfirmed,
+      needsReview,
+    }),
+  );
+const unlinked = { duplicateOf: null, duplicateConfirmed: false, needsReview: false };
+
+const none: DuplicateJudge = () => Promise.resolve({ reference: null, confidence: 1 });
+
+describe("linkSimilarRequest", () => {
+  it("links the request of someone to the one of someone else, for the team to decide", async () => {
+    await reportedBy(alice, "Panier vidé", { projectKey: "SHOP", text: "SHOP" });
+    const { link } = await reportedBy(chloe, "Panier vidé", { projectKey: "SHOP", text: "SHOP" });
+
+    expect(await link()).toBe("REQ-0001");
+
+    expect(await linksOf()).toEqual([
+      { number: 1, ...unlinked },
+      { number: 2, duplicateOf: 1, duplicateConfirmed: false, needsReview: true },
+    ]);
+    const asked = await getDatabase()
+      .select()
+      .from(events)
+      .where(eq(events.type, "REVIEW_REQUESTED"));
+    expect(asked.map((event) => event.data)).toEqual([
+      { reason: "POSSIBLE_DUPLICATE", duplicateOf: "REQ-0001", confidence: 0.97 },
+    ]);
+  });
+
+  it("finds the same problem written without any common word", async () => {
+    await file(alice, "Paiement refusé", "La carte bancaire est refusée.");
+    for (const title of ["Photos floues", "Police illisible", "Menu cassé", "Bouton gris"]) {
+      // Filed one after the other, more recent than the right one.
+      // oxlint-disable-next-line no-await-in-loop
+      await file(alice, title, "impossible de régler ça, transaction de test");
+    }
+    const { link } = await reportedBy(chloe, "Impossible de régler par CB sur le SHOP");
+
+    expect(await link()).toBe("REQ-0001");
+  });
+
+  it("compares by words when the meaning cannot be computed, and tells it", async () => {
+    await reportedBy(alice, "Panier vidé", { projectKey: "SHOP", text: "SHOP" });
+    const { turn } = await reportedBy(chloe, "Panier vidé", { text: "SHOP" });
+    const down = { ...testEmbedder, embed: () => Promise.reject(new Error("Ollama is down")) };
+    embedderErrors.length = 0;
+
+    expect(await compare(turn, firstCandidate, down)).toBe("REQ-0001");
+    expect(embedderErrors).toEqual([new Error("Ollama is down")]);
+  });
+
+  it("compares the request of a stranger, whose project is not known, with those of every project", async () => {
+    await reportedBy(bruno, "Le portail plante");
+    await file(alice, "Panier vidé", "Le panier se vide.");
+    const projects: unknown[] = [];
+    const judge: DuplicateJudge = ({ candidates }) => {
+      projects.push(...candidates.map(({ project }) => project));
+      return firstCandidate({ text: "", candidates });
+    };
+    const { link } = await reportedBy("eve@evil.example", "Le portail plante", {
+      trust: "UNVERIFIED",
+      judge,
+    });
+
+    expect(await link()).toBe("REQ-0001");
+    expect(new Set(projects)).toEqual(new Set(["PORTAL", "SHOP"]));
+  });
+
+  it("never compares two known projects with each other", async () => {
+    await reportedBy(bruno, "Le portail plante");
+    const { link } = await reportedBy(alice, "Le portail plante", {
+      projectKey: "SHOP",
+      text: "SHOP",
+    });
+
+    expect(await link()).toBeUndefined();
+  });
+
+  it("makes one link, without a loop, when two people write at the same time", async () => {
+    const [first, second] = [
+      await reportedBy(alice, "Panier vidé", { projectKey: "SHOP", text: "SHOP" }),
+      await reportedBy(chloe, "Panier vidé", { projectKey: "SHOP", text: "SHOP" }),
+    ];
+
+    await Promise.all([first.link(), second.link()]);
+
+    expect((await linksOf()).map((row) => row.duplicateOf)).toEqual([null, 1]);
+  });
+
+  it("proposes the original, never one of its confirmed duplicates", async () => {
+    await reportedBy(alice, "Panier vidé", { projectKey: "SHOP", text: "SHOP" });
+    await reportedBy(chloe, "Panier vidé", { projectKey: "SHOP", text: "SHOP" });
+    await markDuplicate(
+      getAppDatabase(),
+      { contactId: null },
+      { reference: "REQ-0002", duplicateOf: "REQ-0001" },
+    );
+    const seen: string[] = [];
+    const { link } = await reportedBy("eve@evil.example", "Panier vidé", {
+      trust: "UNVERIFIED",
+      judge: ({ candidates }) => {
+        seen.push(...candidates.map(({ reference }) => reference));
+        return Promise.resolve({ reference: null, confidence: 1 });
+      },
+    });
+
+    expect(await link()).toBeUndefined();
+    expect(seen).toEqual(["REQ-0001"]);
+  });
+
+  it("does nothing for a message added to an existing request", async () => {
+    await reportedBy(alice, "Panier vidé", { projectKey: "SHOP", text: "SHOP" });
+    const turn = await turnFor(alice, "Toujours vide sur le SHOP.");
+    await createRequest(
+      getServerDatabase(),
+      { ...turn, duplicate: { reference: "REQ-0001", confidence: 0.9 } },
+      {},
+    );
+
+    expect(await compare(turn, () => Promise.reject(new Error("never asked")))).toBeUndefined();
+  });
+
+  it("computes the meaning of a request once, and again when its text changed", async () => {
+    await reportedBy(alice, "Panier vidé", { projectKey: "SHOP", text: "SHOP" });
+    const { turn } = await reportedBy(chloe, "Autre souci", { projectKey: "SHOP", text: "SHOP" });
+    const embedded: string[] = [];
+    const embedder = {
+      ...testEmbedder,
+      embed: (texts: string[]) => {
+        embedded.push(...texts);
+        return testEmbedder.embed(texts, "document");
+      },
+    };
+
+    await compare(turn, none, embedder);
+    await compare(turn, none, embedder);
+    await getDatabase()
+      .update(requests)
+      .set({ title: "Panier plein" })
+      .where(eq(requests.number, 1));
+    await compare(turn, none, embedder);
+
+    expect(embedded.filter((text) => text !== "SHOP")).toEqual(["Panier vidé", "Panier plein"]);
+    expect(await getDatabase().select().from(requestEmbeddings)).toHaveLength(1);
+  });
+});
+
 describe("createRequest with a possible duplicate", () => {
+  it("never adds a message to the request of someone else, whatever the confidence", async () => {
+    const cart = await file(alice, "Panier vidé", "Le panier se vide.");
+    const turn = await turnFor(chloeSlackId, "SHOP : panier vide", {}, "VERIFIED", "SLACK");
+
+    const result = await createRequest(
+      getServerDatabase(),
+      { ...turn, duplicate: { reference: cart, confidence: 0.99 } },
+      {},
+    );
+
+    expect(result).toMatchObject({ ok: true, value: { created: true, duplicate: false } });
+  });
+
   it("adds the message to the existing request when the model is confident", async () => {
     const cart = await file(alice, "Panier vidé", "Le panier se vide.");
     const turn = await turnFor(alice, "Sur le SHOP, le panier se vide encore.", {

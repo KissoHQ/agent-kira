@@ -12,6 +12,7 @@ import {
   chloeSlackId,
   classified,
   seedDatabase,
+  testEmbedder,
   testReviewThreshold,
   useServerTestDatabase,
   useTestDatabase,
@@ -57,6 +58,7 @@ function handlerFor(steps: ScriptedStep[], classifications: Partial<Classificati
     handleMessage(agent.client, getAppDatabase(), input, {
       classify,
       judgeDuplicate: () => Promise.resolve({ reference: null, confidence: 1 }),
+      embedder: testEmbedder,
       reviewThreshold: testReviewThreshold,
       agentTimeoutMs: 60_000,
     });

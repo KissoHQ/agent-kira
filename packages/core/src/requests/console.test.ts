@@ -186,6 +186,71 @@ describe("listRequests", () => {
   });
 });
 
+const strangerRequest = async (title: string) => {
+  const messageId = await storeMessage(getDatabase(), {
+    sender: "eve@evil.example",
+    bodyText: title,
+  });
+  const turn = await prepareTurn(getAppDatabase(), {
+    messageId,
+    trust: "UNVERIFIED",
+    channelAddress: null,
+  });
+  const filed = await createRequest(getAppDatabase(), classified(turn, { title }, title), {});
+  return filed.ok ? filed.value.request.reference : "";
+};
+
+const references = async (input: Parameters<typeof list>[0] = {}) =>
+  (await list(input)).items.map((item) => item.reference);
+
+describe("listRequests, with duplicates", () => {
+  it("shows a problem once, with the number of people who reported it", async () => {
+    const original = await portalRequest("Le portail plante");
+    const ofSamePerson = await portalRequest("Le portail plante encore");
+    const ofStranger = await strangerRequest("Portail en panne");
+    for (const reference of [ofSamePerson, ofStranger]) {
+      // oxlint-disable-next-line no-await-in-loop
+      await markDuplicate(getAppDatabase(), reviewer, { reference, duplicateOf: original });
+    }
+
+    const { items, total } = await list();
+
+    expect(total).toBe(1);
+    expect(items).toMatchObject([{ reference: original, reporters: 2 }]);
+    expect(await references({ projectKey: "PORTAL", status: "NEW" })).toEqual([original]);
+    expect(await references({ query: ofStranger })).toEqual([ofStranger]);
+  });
+
+  it("shows a duplicate apart when its original does not match the filters", async () => {
+    const original = await portalRequest("Le portail plante");
+    const fromSlack = await slackRequest("Portail en panne");
+    await markDuplicate(getAppDatabase(), reviewer, {
+      reference: fromSlack,
+      duplicateOf: original,
+    });
+
+    expect(await references()).toEqual([original]);
+    expect(await references({ channel: "SLACK" })).toEqual([fromSlack]);
+  });
+
+  it("shows a duplicate that waits for a person, and one that nobody confirmed", async () => {
+    const original = await portalRequest("Le portail plante");
+    const repeated = await portalRequest("Le portail plante encore");
+    await markDuplicate(getAppDatabase(), reviewer, {
+      reference: repeated,
+      duplicateOf: original,
+    });
+    await getDatabase().update(requests).set({ needsReview: true }).where(eq(requests.number, 2));
+    expect((await references()).toSorted()).toEqual([original, repeated]);
+
+    await getDatabase()
+      .update(requests)
+      .set({ needsReview: false, duplicateConfirmed: false })
+      .where(eq(requests.number, 2));
+    expect((await references()).toSorted()).toEqual([original, repeated]);
+  });
+});
+
 describe("getRequestRecord", () => {
   it("tells that an email was too large to be read whole", async () => {
     const reference = await portalRequest("Panier vide");
@@ -329,7 +394,10 @@ describe("getRequestRecord", () => {
       actorType: "HUMAN",
       actorName: "Chloé Durand",
     });
-    expect(originalRecord?.duplicates).toEqual([repeated]);
+    expect(record?.duplicateConfirmed).toBe(true);
+    expect(originalRecord?.duplicates).toEqual([
+      { reference: repeated, requester: "Bruno Leroy", confirmed: true },
+    ]);
   });
 
   it("gives the reasons of a request waiting for review", async () => {

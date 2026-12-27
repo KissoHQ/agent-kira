@@ -2,11 +2,20 @@ import { eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
-import { alice, bruno, classified, storeMessage } from "../../test/fixtures.ts";
-import { attachments, contacts, events, messages, requests, staffSessions } from "../db/schema.ts";
+import { alice, bruno, classified, storeMessage, testEmbedder } from "../../test/fixtures.ts";
+import {
+  attachments,
+  contacts,
+  events,
+  messages,
+  requestEmbeddings,
+  requests,
+  staffSessions,
+} from "../db/schema.ts";
 import { seedDatabase } from "../db/seed.ts";
 import { storeOutboundMessage, unreadableSender } from "../messages/inbox.ts";
 import { createRequest, requestClarification } from "../requests/commands.ts";
+import { embedRequests } from "../requests/request-embeddings.ts";
 import { prepareTurn } from "../requests/turn.ts";
 import { saveStaffAccount } from "../staff/accounts.ts";
 import { openSession } from "../staff/sessions.ts";
@@ -84,6 +93,7 @@ describe("erasePerson", () => {
       storageRef: "0b4c1f9e-5c43-4c1d-9d8e-2f3a4b5c6d7e",
     });
     const other = await requestOf("chloe.durand@initech.example", "Le CRM est lent.", "t-chloe");
+    await embedRequests(getDatabase(), testEmbedder, undefined);
     const person = personInput.parse({ email: " Bruno.Leroy@Globex.example " });
 
     const preview = await erasePerson(getDatabase(), person, false);
@@ -136,6 +146,10 @@ describe("erasePerson", () => {
       type: "BUG",
     });
     expect(otherRequest?.title).toBe("Titre de chloe.durand@initech.example");
+    const embedded = await getDatabase()
+      .select({ id: requestEmbeddings.requestId })
+      .from(requestEmbeddings);
+    expect(embedded).toEqual([{ id: otherRequest?.id }]);
     const [created] = await getDatabase()
       .select({ data: events.data })
       .from(events)

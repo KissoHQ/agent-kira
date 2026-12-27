@@ -9,6 +9,7 @@ import {
   fileUnhandledMessage,
   forwardToTeam,
   getRequestRecord,
+  linkSimilarRequest,
   messages,
   prepareTurn,
   recordMessages,
@@ -22,6 +23,7 @@ import {
   classified,
   seedDatabase,
   storeMessage,
+  testEmbedder,
   useAppTestDatabase,
   useTestDatabase,
 } from "@request-agent/core/testing";
@@ -103,23 +105,21 @@ async function failAsStranger(times: number): Promise<void> {
   }
 }
 
-async function portalRequest(text: string): Promise<string> {
+async function fileForBruno(text: string) {
   const messageId = await storeMessage(getDatabase(), { sender: bruno, bodyText: text });
   const turn = await prepareTurn(getAppDatabase(), {
     messageId,
     trust: "VERIFIED",
     channelAddress: null,
   });
-  const result = await createRequest(
-    getAppDatabase(),
-    classified(turn, { title: "Erreur 500 sur le portail" }, text),
-    {},
-  );
+  const ofBruno = classified(turn, { title: "Erreur 500 sur le portail" }, text);
+  const result = await createRequest(getAppDatabase(), ofBruno, {});
   if (!result.ok) {
     throw new Error(result.error);
   }
-  return result.value.request.reference;
+  return { turn: ofBruno, reference: result.value.request.reference };
 }
+const portalRequest = async (text: string) => (await fileForBruno(text)).reference;
 
 // Alice works on two projects, so a message she did not tie to one waits for a review.
 async function requestToReview(): Promise<string> {
@@ -732,6 +732,22 @@ describe("pages", () => {
   });
 });
 
+const open = async (path: string, cookie: string) =>
+  (await app.request(path, { headers: { cookie } })).text();
+
+// A request of Bruno that the comparison found close to another one.
+async function possibleDuplicate(original: string): Promise<string> {
+  const { turn, reference } = await fileForBruno("Le bouton du portail ne marche plus.");
+  await linkSimilarRequest(getDatabase(), turn, {
+    judge: () => Promise.resolve({ reference: original, confidence: 0.9 }),
+    embedder: testEmbedder,
+    onEmbedderError: (error) => {
+      throw error;
+    },
+  });
+  return reference;
+}
+
 describe("actions", () => {
   it("validates a request with corrections, recorded as done by the person", async () => {
     const cookie = await signIn();
@@ -812,10 +828,82 @@ describe("actions", () => {
     );
 
     expect(response.status).toBe(303);
-    expect(await record(repeated)).toMatchObject({ status: "CLOSED", duplicateOf: original });
+    // It keeps its reference and stays open as long as its original.
+    expect(await record(repeated)).toMatchObject({
+      status: "NEW",
+      duplicateOf: original,
+      duplicateConfirmed: true,
+    });
+    const [ofRepeated, ofOriginal, list] = await Promise.all([
+      open(`/requests/${repeated}?done=duplicate`, cookie),
+      open(`/requests/${original}`, cookie),
+      open("/", cookie),
+    ]);
+    expect(ofRepeated).toContain("Demande marquée comme doublon : elle suit la demande");
+    expect(ofRepeated).not.toContain('name="status"');
+    expect(ofOriginal).toContain("Signalé aussi dans");
+    expect(ofOriginal).toMatch(new RegExp(`>${repeated}</a> · Bruno Leroy`));
+    expect(list).not.toContain(repeated);
   });
 
-  it("refuses to close as a duplicate a request that changed since the page was opened", async () => {
+  it("asks a person whether a possible duplicate is one, and tells how many reported it", async () => {
+    const cookie = await signIn();
+    const original = await requestToReview();
+    const repeated = await possibleDuplicate(original);
+
+    const asked = await open(`/requests/${repeated}`, cookie);
+    const ofOriginal = await open(`/requests/${original}`, cookie);
+    const fields = {
+      version: /name="version" value="([^"]+)"/.exec(asked)?.[1] ?? "",
+      duplicateOf: /name="duplicateOf" value="([^"]+)"/.exec(asked)?.[1] ?? "",
+    };
+    const response = await post(`/requests/${repeated}/duplicate`, fields, { cookie });
+
+    // The question comes before the form that validates the request.
+    expect(asked.indexOf("C'est un doublon")).toBeGreaterThan(0);
+    expect(asked.indexOf("C'est un doublon")).toBeLessThan(asked.indexOf("Valider la demande"));
+    expect(asked).toContain("Ce n'est pas un doublon");
+    expect(ofOriginal).toContain("(à confirmer)");
+    expect(response.status).toBe(303);
+    expect((await record(repeated)).duplicateConfirmed).toBe(true);
+    expect(await open("/", cookie)).toContain("Signalé par 2 personnes");
+  });
+
+  it("separates a request from the one it does not repeat", async () => {
+    const cookie = await signIn();
+    const original = await requestToReview();
+    const repeated = await possibleDuplicate(original);
+
+    const response = await post(`/requests/${repeated}/not-duplicate`, {}, { cookie });
+
+    expect(response.headers.get("location")).toBe(`/requests/${repeated}?done=notDuplicate`);
+    expect(await record(repeated)).toMatchObject({ duplicateOf: null, needsReview: false });
+    expect(await open(`/requests/${repeated}`, cookie)).toContain("Doublon écarté");
+    const again = await post(`/requests/${repeated}/not-duplicate`, {}, { cookie });
+    expect(again.status).toBe(400);
+    expect(await again.text()).toContain("Cette demande n&#39;est pas un doublon.");
+    const unknown = await post("/requests/REQ-9999/not-duplicate", {}, { cookie });
+    expect(unknown.status).toBe(404);
+  });
+
+  it("refuses to give a confirmed duplicate a status of its own", async () => {
+    const cookie = await signIn();
+    const original = await requestToReview();
+    const repeated = await possibleDuplicate(original);
+    await post(`/requests/${repeated}/duplicate`, { duplicateOf: original }, { cookie });
+
+    const refused = await Promise.all(
+      ["status", "review"].map((action) =>
+        post(`/requests/${repeated}/${action}`, { status: "RESOLVED" }, { cookie }),
+      ),
+    );
+
+    expect(refused.map((response) => response.status)).toEqual([400, 400]);
+    expect(await refused[0]?.text()).toContain("elle suit le statut de la demande");
+    expect((await record(repeated)).status).toBe("NEW");
+  });
+
+  it("refuses to mark as a duplicate a request that changed since the page was opened", async () => {
     const cookie = await signIn();
     const original = await portalRequest("Le portail plante.");
     const repeated = await portalRequest("Le portail plante encore.");
@@ -828,7 +916,7 @@ describe("actions", () => {
 
     expect(response.status).toBe(409);
     expect(await response.text()).toContain("La demande a changé pendant que vous la consultiez");
-    expect((await record(repeated)).status).toBe("NEW");
+    expect((await record(repeated)).duplicateOf).toBeNull();
   });
 
   it("refuses to mark a request as its own duplicate or of an unknown one", async () => {
@@ -852,7 +940,7 @@ describe("actions", () => {
     );
 
     expect([itself.status, unknown.status, malformed.status]).toEqual([400, 400, 400]);
-    expect((await record(reference)).status).toBe("NEW");
+    expect((await record(reference)).duplicateOf).toBeNull();
   });
 
   it("refuses an original that is itself a duplicate, and says which to choose", async () => {
@@ -869,7 +957,7 @@ describe("actions", () => {
 
     expect(response.status).toBe(400);
     expect(await response.text()).toContain("elle-même un doublon : indiquez la demande");
-    expect((await record(original)).status).toBe("NEW");
+    expect((await record(original)).duplicateOf).toBeNull();
   });
 
   it("changes the status of a request", async () => {

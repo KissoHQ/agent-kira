@@ -17,7 +17,8 @@ const unclassifiedTitleLength = 80;
 
 // A turn whose message has been classified. Only code computes it: the language model receives the
 // result and cannot change the type, the confidence or the review it leads to.
-// An existing request the message may be about, with the confidence of the model in it.
+// An open request of the same sender that the message may be about, with the confidence of the model
+// in it. The model that writes the answer reads it, so it is never the request of someone else.
 export interface PossibleDuplicate {
   reference: string;
   confidence: number;
@@ -181,7 +182,7 @@ export type ReviewReason =
   | "PROJECT_AMBIGUOUS"
   | "PROJECT_UNKNOWN"
   | "UNVERIFIED_SENDER"
-  // The message may be about an existing request, without enough confidence to merge them.
+  // The request may repeat another one: a person confirms or rejects it.
   | "POSSIBLE_DUPLICATE"
   // The agent ended without filing the message, so the system filed it.
   | "UNHANDLED"

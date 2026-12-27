@@ -323,6 +323,7 @@ it("measures the agent with the real model", async () => {
           {
             classify: timedClassify,
             judgeDuplicate: timedJudge,
+            embedder,
             reviewThreshold: classifierEnv.CLASSIFICATION_REVIEW_THRESHOLD,
             agentTimeoutMs: measureTimeoutMs,
             onAgentRun: (run) => {

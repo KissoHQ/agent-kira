@@ -50,6 +50,11 @@ function requestRows(view: ViewContext, items: ConsoleRequest[]): Fragment {
               <td><a href="/requests/${item.reference}">${item.reference}</a></td>
               <td>
                 ${item.title} ${item.needsReview ? html` <span class="review">À revoir</span>` : ""}
+                ${
+                  item.reporters > 1
+                    ? html`<div class="muted">Signalé par ${item.reporters} personnes</div>`
+                    : ""
+                }
               </td>
               <td>${typeBadge(item.type)}</td>
               <td>${item.projectKey ?? "—"}</td>

@@ -312,6 +312,10 @@ dd { margin: 0; overflow-wrap: anywhere; }
 }
 .history .muted { margin-top: 2px; font-size: 12px; }
 .attachments { margin: 4px 0 0; padding-left: 18px; }
+.reference { white-space: nowrap; }
+.reports { margin: 0; padding: 0; list-style: none; }
+.card p { margin: 0 0 12px; font-size: 13px; }
+.card form + form { margin-top: 8px; }
 
 /* Narrower screens: with the sidebar, the request page has room for one column only. */
 @media (max-width: 1200px) {

@@ -1,10 +1,18 @@
-import { and, asc, count, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, isNotNull, not } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database, Transaction } from "../db/client.ts";
 import { events, projects, requests } from "../db/schema.ts";
 import { isBeyondLimit } from "./commands.ts";
-import { parseReference } from "./reference.ts";
+import { formatReference, parseReference } from "./reference.ts";
+import {
+  type Author,
+  changeStatus,
+  followStatus,
+  isOpen,
+  lockRequests,
+  type RequestRow,
+} from "./status.ts";
 import {
   fail,
   type RequestView,
@@ -19,8 +27,6 @@ import {
 export interface Reviewer {
   contactId: string | null;
 }
-
-type RequestRow = typeof requests.$inferSelect;
 
 const reference = z.string().regex(/^REQ-\d{1,9}$/i);
 
@@ -46,10 +52,16 @@ export const reviewRequestInput = z.object({
 export const markDuplicateInput = z.object({
   reference,
   duplicateOf: reference,
-  // As for a review: a request that changed since the page was opened is not closed.
+  // As for a review: a request that changed since the page was opened is left as it is.
   version: z.iso.datetime().optional(),
 });
 
+export const rejectDuplicateInput = z.object({
+  reference,
+  version: z.iso.datetime().optional(),
+});
+
+export type RejectDuplicateInput = z.infer<typeof rejectDuplicateInput>;
 export type ReviewRequestInput = z.infer<typeof reviewRequestInput>;
 export type MarkDuplicateInput = z.infer<typeof markDuplicateInput>;
 
@@ -57,19 +69,6 @@ export interface ReviewItem {
   request: RequestView;
   // Why the request waits for a person, as recorded when it was classified.
   reasons: string[];
-}
-
-async function lockRequest(tx: Transaction, value: string): Promise<RequestRow | undefined> {
-  const requestNumber = parseReference(value);
-  if (requestNumber === undefined) {
-    return undefined;
-  }
-  const [row] = await tx
-    .select()
-    .from(requests)
-    .where(eq(requests.number, requestNumber))
-    .for("update");
-  return row;
 }
 
 async function view(tx: Database | Transaction, requestId: string): Promise<RequestView> {
@@ -119,16 +118,16 @@ const classifiedData = z
 // Events that asked for a review before their reason was recorded all passed a question to the team.
 const reviewRequestedData = z.object({ reason: z.string() }).catch({ reason: "QUESTION_FOR_TEAM" });
 
-// Why each request was sent to a person: the reasons recorded by its latest classification, and
-// those of the reviews asked for since the last one. Two queries for all the requests.
+// Why each request was sent to a person, since the last time someone checked it: the reasons recorded
+// by its classification, and those of the reviews asked for. Three queries for all the requests.
 async function reviewReasonsFor(
-  db: Database,
+  db: Database | Transaction,
   requestIds: string[],
 ): Promise<Map<string, string[]>> {
   if (requestIds.length === 0) {
     return new Map();
   }
-  const [classified, reviews] = await Promise.all([
+  const [classified, reviews, possibleDuplicates] = await Promise.all([
     db
       .selectDistinctOn([events.requestId], { requestId: events.requestId, data: events.data })
       .from(events)
@@ -140,22 +139,40 @@ async function reviewReasonsFor(
       .where(
         and(
           inArray(events.requestId, requestIds),
-          inArray(events.type, ["REVIEW_REQUESTED", "REVIEWED"]),
+          inArray(events.type, ["REVIEW_REQUESTED", "REVIEWED", "MARKED_DUPLICATE"]),
         ),
       )
       .orderBy(asc(events.createdAt), asc(events.id)),
+    db
+      .select({ id: requests.id })
+      .from(requests)
+      .where(
+        and(
+          inArray(requests.id, requestIds),
+          isNotNull(requests.duplicateOfRequestId),
+          not(requests.duplicateConfirmed),
+        ),
+      ),
   ]);
   return new Map(
     requestIds.map((id) => {
-      const reasons = classifiedData.parse(
-        classified.find((row) => row.requestId === id)?.data ?? {},
-      ).reviewReasons;
       const ofRequest = reviews.filter((row) => row.requestId === id);
-      const lastReview = ofRequest.findLastIndex((row) => row.type === "REVIEWED");
+      const lastReview = ofRequest.findLastIndex((row) => row.type !== "REVIEW_REQUESTED");
+      const reasons =
+        lastReview === -1
+          ? classifiedData.parse(classified.find((row) => row.requestId === id)?.data ?? {})
+              .reviewReasons
+          : [];
       const asked = ofRequest
         .slice(lastReview + 1)
         .map((row) => reviewRequestedData.parse(row.data).reason);
-      return [id, [...new Set([...reasons, ...asked])]];
+      const isPossibleDuplicate = possibleDuplicates.some((row) => row.id === id);
+      return [
+        id,
+        [...new Set([...reasons, ...asked])].filter(
+          (reason) => reason !== "POSSIBLE_DUPLICATE" || isPossibleDuplicate,
+        ),
+      ];
     }),
   );
 }
@@ -170,15 +187,15 @@ export function reviewRequest(
   db: Database,
   reviewer: Reviewer,
   input: ReviewRequestInput,
-): Promise<Result<RequestView, "NOT_FOUND" | "PROJECT_NOT_FOUND" | "CHANGED">> {
+): Promise<
+  Result<RequestView, "NOT_FOUND" | "PROJECT_NOT_FOUND" | "CHANGED" | "FOLLOWS_ORIGINAL">
+> {
   return db.transaction(async (tx) => {
-    const request = await lockRequest(tx, input.reference);
-    if (request === undefined) {
-      return fail("NOT_FOUND");
+    const locked = await lockForPerson(tx, input.reference, input.version);
+    if (!locked.ok) {
+      return locked;
     }
-    if (input.version !== undefined && request.updatedAt.getTime() !== Date.parse(input.version)) {
-      return fail("CHANGED");
-    }
+    const request = locked.value;
     const values: Partial<RequestRow> = { needsReview: false };
     const changes: Record<string, { from: unknown; to: unknown }> = {};
     const { type, priority, projectKey, status } = input.changes;
@@ -206,53 +223,48 @@ export function reviewRequest(
         changes.projectKey = { from: (await view(tx, request.id)).projectKey, to: projectKey };
       }
     }
-    if (status !== undefined && status !== request.status) {
-      values.status = status;
+    const isMoved = status !== undefined && status !== request.status;
+    if (isMoved && request.duplicateConfirmed) {
+      return fail("FOLLOWS_ORIGINAL");
     }
     await tx.update(requests).set(values).where(eq(requests.id, request.id));
-    const actor = {
-      requestId: request.id,
-      actorType: "HUMAN" as const,
-      actorContactId: reviewer.contactId,
-    };
-    if (values.status !== undefined) {
-      await tx.insert(events).values({
-        ...actor,
-        type: "STATUS_CHANGED",
-        data: { from: request.status, to: values.status },
-      });
+    const author = byPerson(reviewer);
+    if (isMoved) {
+      await changeStatus(tx, request, status, author);
     }
-    await tx.insert(events).values({ ...actor, type: "REVIEWED", data: { changes } });
+    await tx
+      .insert(events)
+      .values({ ...author, requestId: request.id, type: "REVIEWED", data: { changes } });
     return succeed(await view(tx, request.id));
   });
 }
 
-// Locks two requests in one statement, in the order of their numbers, so two people marking them
-// against each other at the same time wait for one another instead of blocking each other.
-async function lockPair(
+// The request a person acts on, locked with its duplicates, unless it changed since they opened it.
+async function lockForPerson(
   tx: Transaction,
-  first: string,
-  second: string,
-): Promise<[RequestRow | undefined, RequestRow | undefined]> {
-  const firstNumber = parseReference(first);
-  const secondNumber = parseReference(second);
-  const numbers = [firstNumber, secondNumber].filter((value) => value !== undefined);
-  if (numbers.length === 0) {
-    return [undefined, undefined];
+  value: string,
+  version: string | undefined,
+): Promise<Result<RequestRow, "NOT_FOUND" | "CHANGED">> {
+  const number = parseReference(value);
+  const locked = number === undefined ? [] : await lockRequests(tx, [number]);
+  const request = locked.find((row) => row.number === number);
+  if (request === undefined) {
+    return fail("NOT_FOUND");
   }
-  const rows = await tx
-    .select()
-    .from(requests)
-    .where(inArray(requests.number, numbers))
-    .orderBy(asc(requests.number))
-    .for("update");
-  const find = (value: number | undefined) => rows.find((row) => row.number === value);
-  return [find(firstNumber), find(secondNumber)];
+  return version !== undefined && request.updatedAt.getTime() !== Date.parse(version)
+    ? fail("CHANGED")
+    : succeed(request);
 }
 
-// A person found that the request repeats another one: it is closed and points to the original.
-// Every duplicate points straight to an original that is not itself a duplicate: the requests that
-// pointed to this one now point to its original, so no chain and no loop can form.
+const byPerson = (reviewer: Reviewer): Author => ({
+  actorType: "HUMAN",
+  actorContactId: reviewer.contactId,
+});
+
+// A person found that the request repeats another one. It stays, with its own reference and its own
+// sender, and follows the status of the original, which the team works on. Every confirmed duplicate
+// points straight to an original that is not itself one: the requests that pointed to this one now
+// point to its original, so no chain and no loop can form.
 export function markDuplicate(
   db: Database,
   reviewer: Reviewer,
@@ -261,7 +273,14 @@ export function markDuplicate(
   Result<RequestView, "NOT_FOUND" | "SAME_REQUEST" | "ORIGINAL_IS_DUPLICATE" | "CHANGED">
 > {
   return db.transaction(async (tx) => {
-    const [request, original] = await lockPair(tx, input.reference, input.duplicateOf);
+    const numbers = [parseReference(input.reference), parseReference(input.duplicateOf)];
+    const locked = await lockRequests(
+      tx,
+      numbers.filter((number) => number !== undefined),
+    );
+    const [request, original] = numbers.map((number) =>
+      locked.find((row) => row.number === number),
+    );
     if (request === undefined || original === undefined) {
       return fail("NOT_FOUND");
     }
@@ -271,41 +290,100 @@ export function markDuplicate(
     if (input.version !== undefined && request.updatedAt.getTime() !== Date.parse(input.version)) {
       return fail("CHANGED");
     }
-    if (original.duplicateOfRequestId !== null) {
+    if (original.duplicateConfirmed) {
       return fail("ORIGINAL_IS_DUPLICATE");
+    }
+    const author = byPerson(reviewer);
+    if (original.duplicateOfRequestId === request.id) {
+      await tx
+        .update(requests)
+        .set({ duplicateOfRequestId: null })
+        .where(eq(requests.id, original.id));
+    }
+    const followers = locked.filter(
+      (row) => row.duplicateOfRequestId === request.id && row.id !== original.id,
+    );
+    const confirmed = [request, ...followers.filter((row) => row.duplicateConfirmed)];
+    if (followers.length > 0) {
+      await tx
+        .update(requests)
+        .set({ duplicateOfRequestId: original.id })
+        .where(
+          inArray(
+            requests.id,
+            followers.map((row) => row.id),
+          ),
+        );
     }
     await tx
       .update(requests)
-      .set({ duplicateOfRequestId: original.id, status: "CLOSED", needsReview: false })
+      .set({
+        duplicateOfRequestId: original.id,
+        duplicateConfirmed: true,
+        needsReview: false,
+        // A request without a project, such as one of a stranger, is about the one of its original.
+        projectId: request.projectId ?? original.projectId,
+      })
       .where(eq(requests.id, request.id));
-    const repointed = await tx
-      .update(requests)
-      .set({ duplicateOfRequestId: original.id })
-      .where(eq(requests.duplicateOfRequestId, request.id))
-      .returning({ id: requests.id });
-    const originalReference = (await view(tx, original.id)).reference;
-    const byReviewer = { actorType: "HUMAN" as const, actorContactId: reviewer.contactId };
+    const duplicateOf = formatReference(original.number);
+    const changes = { duplicateOf: { from: formatReference(request.number), to: duplicateOf } };
     await tx.insert(events).values([
-      {
-        ...byReviewer,
-        requestId: request.id,
-        type: "MARKED_DUPLICATE",
-        data: { duplicateOf: originalReference },
-      },
-      {
-        ...byReviewer,
-        requestId: request.id,
-        type: "STATUS_CHANGED",
-        data: { from: request.status, to: "CLOSED" },
-      },
-      ...repointed.map((row) => ({
-        actorType: byReviewer.actorType,
-        actorContactId: byReviewer.actorContactId,
-        requestId: row.id,
-        type: "MARKED_DUPLICATE" as const,
-        data: { duplicateOf: originalReference },
-      })),
+      ...confirmed.map(({ id }) =>
+        Object.assign(
+          { requestId: id, type: "MARKED_DUPLICATE" as const, data: { duplicateOf } },
+          author,
+        ),
+      ),
+      // A possible duplicate is now one of the original: a person still has to say.
+      ...followers
+        .filter((row) => !row.duplicateConfirmed)
+        .map(({ id }) =>
+          Object.assign({ requestId: id, type: "UPDATED" as const, data: { changes } }, author),
+        ),
     ]);
+    // The duplicates of this request follow the original themselves from now on.
+    await followStatus(tx, original, confirmed, author);
+    return succeed(await view(tx, request.id));
+  });
+}
+
+// A person found that the request is about another problem, even after someone confirmed the
+// duplicate. A request that was over only because its original was starts again.
+export function rejectDuplicate(
+  db: Database,
+  reviewer: Reviewer,
+  input: RejectDuplicateInput,
+): Promise<Result<RequestView, "NOT_FOUND" | "NOT_A_DUPLICATE" | "CHANGED">> {
+  return db.transaction(async (tx) => {
+    const locked = await lockForPerson(tx, input.reference, input.version);
+    if (!locked.ok) {
+      return locked;
+    }
+    const request = locked.value;
+    if (request.duplicateOfRequestId === null) {
+      return fail("NOT_A_DUPLICATE");
+    }
+    const reasons = (await reviewReasonsFor(tx, [request.id])).get(request.id) ?? [];
+    const hasOtherReasons = reasons.some((reason) => reason !== "POSSIBLE_DUPLICATE");
+    const { reference: duplicateOf } = await view(tx, request.duplicateOfRequestId);
+    await tx
+      .update(requests)
+      .set({
+        duplicateOfRequestId: null,
+        duplicateConfirmed: false,
+        needsReview: request.needsReview && hasOtherReasons,
+      })
+      .where(eq(requests.id, request.id));
+    const author = byPerson(reviewer);
+    await tx.insert(events).values({
+      ...author,
+      requestId: request.id,
+      type: "DUPLICATE_REJECTED",
+      data: { duplicateOf },
+    });
+    if (request.duplicateConfirmed && !isOpen(request.status)) {
+      await changeStatus(tx, request, "NEW", author);
+    }
     return succeed(await view(tx, request.id));
   });
 }

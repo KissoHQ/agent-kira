@@ -70,6 +70,8 @@ export const eventType = pgEnum("event_type", [
   "REVIEW_REQUESTED",
   "REVIEWED",
   "MARKED_DUPLICATE",
+  "DUPLICATE_REJECTED",
+  "MESSAGE_MOVED",
 ]);
 export const actorType = pgEnum("actor_type", ["AGENT", "HUMAN", "SYSTEM"]);
 // An administrator manages the clients, projects, contacts, channels and accounts; a member handles
@@ -208,7 +210,10 @@ export const requests = pgTable(
     // Confidence of the agent in its classification, from 0 to 1. Empty when a person created the request.
     confidence: real("confidence"),
     needsReview: boolean("needs_review").notNull().default(false),
+    // The older request about the same problem, if any. Until a person confirms it, it is only a
+    // possible duplicate. Once confirmed, this request follows the status of the original.
     duplicateOfRequestId: uuid("duplicate_of_request_id"),
+    duplicateConfirmed: boolean("duplicate_confirmed").notNull().default(false),
     search: tsvector("search")
       .notNull()
       .generatedAlwaysAs(
@@ -226,6 +231,10 @@ export const requests = pgTable(
     }),
     check("requests_confidence_range", sql`${t.confidence} between 0 and 1`),
     check("requests_not_duplicate_of_itself", sql`${t.duplicateOfRequestId} <> ${t.id}`),
+    check(
+      "requests_confirmed_duplicate_has_original",
+      sql`not ${t.duplicateConfirmed} or ${t.duplicateOfRequestId} is not null`,
+    ),
     index("requests_project_id_idx").on(t.projectId),
     // The page of a request lists the requests marked as its duplicates.
     index("requests_duplicate_of_request_id_idx").on(t.duplicateOfRequestId),
@@ -388,6 +397,20 @@ export const mailboxCursors = pgTable("mailbox_cursors", {
 
 // Size of the vectors of the embedding model, qwen3-embedding:0.6b (decision 010).
 export const embeddingDimensions = 1024;
+
+// The meaning of a request, to find those about the same problem written in other words. Apart from
+// the request: computing it is not a change that the team should see.
+export const requestEmbeddings = pgTable("request_embeddings", {
+  requestId: uuid("request_id")
+    .primaryKey()
+    .references(() => requests.id, { onDelete: "cascade" }),
+  // Vectors of different models cannot be compared: a search only reads those of its model.
+  embeddingModel: text("embedding_model").notNull(),
+  // Hash of the text it was computed from: another title or summary asks for another vector.
+  textHash: text("text_hash").notNull(),
+  embedding: vector("embedding", { dimensions: embeddingDimensions }).notNull(),
+  updatedAt: updatedAt(),
+});
 
 // A help article of a project. The agent answers support questions from the articles of the
 // projects the sender works on, found by meaning with their embedding (decision 010).

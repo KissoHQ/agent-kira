@@ -1,4 +1,5 @@
 import { and, count, desc, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 
 import type { Database, Transaction } from "../db/client.ts";
 import { events, messages, projects, requests } from "../db/schema.ts";
@@ -10,7 +11,6 @@ import {
   type ReviewReason,
   reviewReasons,
 } from "./classified-turn.ts";
-import { openStatuses } from "./duplicates.ts";
 import type {
   CreateRequestInput,
   ForwardToTeamInput,
@@ -20,6 +20,14 @@ import type {
 } from "./inputs.ts";
 import { findConversationRequestId } from "./queries.ts";
 import { parseReference } from "./reference.ts";
+import {
+  changeStatus,
+  followedStatus,
+  isOpen,
+  openStatuses,
+  type RequestRow,
+  type RequestStatus,
+} from "./status.ts";
 import { assignableProjectIds, type Trust, type Turn } from "./turn.ts";
 import {
   fail,
@@ -86,7 +94,7 @@ async function lockVisibleRequest(tx: Transaction, turn: Turn, reference: string
 }
 
 // Longest description stored, matching what the request operations accept.
-const descriptionLength = 10_000;
+export const descriptionLength = 10_000;
 
 // How many times the agent may ask the sender for details on one request. After that, a person
 // takes over, so the agent cannot keep a sender in a loop of questions.
@@ -101,10 +109,28 @@ export interface CreatedRequest {
 }
 
 type TurnMessage = Awaited<ReturnType<typeof lockTurnMessage>>;
-type RequestStatus = (typeof requests.$inferSelect)["status"];
+const isRequester = (turn: Turn, request: RequestRow): boolean =>
+  turn.actor.kind === "contact" && turn.actor.contactId === request.requesterContactId;
 
-const isOpen = (status: RequestStatus): boolean =>
-  (openStatuses as readonly RequestStatus[]).includes(status);
+// Files the message in an existing request. The request moves up in the lists sorted by last
+// activity, with the original it repeats, which the team works on.
+async function joinRequest(
+  tx: Transaction,
+  message: TurnMessage,
+  request: RequestRow,
+  data: Record<string, unknown> = {},
+): Promise<void> {
+  await tx.update(messages).set({ requestId: request.id }).where(eq(messages.id, message.id));
+  await tx.update(requests).set({ updatedAt: new Date() }).where(eq(requests.id, request.id));
+  if (request.duplicateConfirmed && request.duplicateOfRequestId !== null) {
+    await tx
+      .update(requests)
+      .set({ updatedAt: new Date() })
+      .where(eq(requests.id, request.duplicateOfRequestId));
+  }
+  const origin = { requestId: request.id, channel: message.channel, messageId: message.id };
+  await tx.insert(events).values({ ...origin, type: "MESSAGE_ADDED", actorType: "AGENT", data });
+}
 
 // The project a new request is filed under: the one asked for, when the sender may use it, or the
 // one identified by the rules.
@@ -202,6 +228,32 @@ export function createRequest(
     if (isNotARequest(turn)) {
       return fail("NOT_A_REQUEST");
     }
+    const candidate =
+      turn.duplicate === null
+        ? undefined
+        : await lockVisibleRequest(tx, turn, turn.duplicate.reference);
+    // The candidate was open when the model compared it. If a person closed it since, the message
+    // is about a problem that came back: it gets a request of its own.
+    const duplicateOf =
+      candidate !== undefined && isOpen(candidate.status) && isRequester(turn, candidate)
+        ? candidate
+        : undefined;
+    // Someone who writes again about the same problem gets their message in their own request.
+    if (
+      turn.duplicate !== null &&
+      duplicateOf !== undefined &&
+      turn.duplicate.confidence >= turn.reviewThreshold
+    ) {
+      await joinRequest(tx, message, duplicateOf, {
+        reason: "DUPLICATE",
+        confidence: turn.duplicate.confidence,
+      });
+      return succeed({
+        request: await loadView(tx, duplicateOf.id),
+        created: false,
+        duplicate: true,
+      });
+    }
     // A verified sender can say which project they mean: the agent must ask instead of guessing.
     if (turn.actor.kind === "contact" && turn.project.status === "ambiguous") {
       return fail("PROJECT_AMBIGUOUS");
@@ -210,43 +262,11 @@ export function createRequest(
     if (!project.ok) {
       return project;
     }
-    const candidate =
-      turn.duplicate === null
-        ? undefined
-        : await lockVisibleRequest(tx, turn, turn.duplicate.reference);
-    // The candidate was open when the model compared it. If a person closed it since, the message
-    // is about a problem that came back: it gets a request of its own.
-    const duplicateOf = candidate !== undefined && isOpen(candidate.status) ? candidate : undefined;
-    // A confident duplicate gets the message instead of a second request about the same problem.
-    if (
-      turn.duplicate !== null &&
-      duplicateOf !== undefined &&
-      turn.duplicate.confidence >= turn.reviewThreshold
-    ) {
-      await tx
-        .update(messages)
-        .set({ requestId: duplicateOf.id })
-        .where(eq(messages.id, message.id));
-      await tx
-        .update(requests)
-        .set({ updatedAt: new Date() })
-        .where(eq(requests.id, duplicateOf.id));
-      await tx.insert(events).values({
-        requestId: duplicateOf.id,
-        type: "MESSAGE_ADDED",
-        actorType: "AGENT",
-        channel: message.channel,
-        messageId: message.id,
-        data: { reason: "DUPLICATE", confidence: turn.duplicate.confidence },
-      });
-      return succeed({
-        request: await loadView(tx, duplicateOf.id),
-        created: false,
-        duplicate: true,
-      });
-    }
     const requestId = await insertRequest(tx, turn, message, project.value, "NEW", {
-      duplicateOf: duplicateOf?.id,
+      // A person may have confirmed meanwhile that the candidate repeats another request.
+      duplicateOf: duplicateOf?.duplicateConfirmed
+        ? (duplicateOf.duplicateOfRequestId ?? undefined)
+        : duplicateOf?.id,
     });
     return succeed({ request: await loadView(tx, requestId), created: true, duplicate: false });
   });
@@ -358,7 +378,7 @@ export function fileMessageBeyondLimit(
     await tx.insert(events).values({ ...origin, type: "MESSAGE_ADDED" });
     // The sender answered, as when the agent adds the message.
     if (joined.status === "WAITING_FOR_INFO") {
-      await setStatus(tx, joined.id, joined.status, "NEW", message);
+      await stopWaiting(tx, joined.id, message);
     }
     // Nothing else changes on a request that gathers a flood and waits for a person already: they
     // could never close one that changes at each message.
@@ -399,7 +419,7 @@ export function fileFailedMessage(db: Database, turn: ClassifiedTurn): Promise<R
       .from(events)
       .where(and(eq(events.messageId, message.id), eq(events.type, "CLARIFICATION_REQUESTED")));
     if (request?.status === "WAITING_FOR_INFO" && (asked?.value ?? 0) > 0) {
-      await setStatus(tx, requestId, "WAITING_FOR_INFO", "NEW", message);
+      await stopWaiting(tx, requestId, message);
     }
     await tx.insert(events).values({
       requestId,
@@ -413,23 +433,35 @@ export function fileFailedMessage(db: Database, turn: ClassifiedTurn): Promise<R
   });
 }
 
-async function setStatus(
+// The status changes by a fixed rule of the system, never by a choice of the model.
+function setStatus(
   tx: Transaction,
-  requestId: string,
-  from: RequestStatus,
+  request: { id: string; status: RequestStatus },
   to: RequestStatus,
   message: TurnMessage,
 ): Promise<void> {
-  await tx.update(requests).set({ status: to }).where(eq(requests.id, requestId));
-  // The status changes by a fixed rule of the system, never by a choice of the model.
-  await tx.insert(events).values({
-    requestId,
-    type: "STATUS_CHANGED",
+  return changeStatus(tx, request, to, {
     actorType: "SYSTEM",
     channel: message.channel,
     messageId: message.id,
-    data: { from, to },
   });
+}
+
+// The sender of a request that waited for them answered: it waits for the team again, or follows
+// its original again when it is a confirmed duplicate.
+async function stopWaiting(
+  tx: Transaction,
+  requestId: string,
+  message: TurnMessage,
+): Promise<void> {
+  const original = alias(requests, "original");
+  const [followed] = await tx
+    .select({ status: original.status })
+    .from(requests)
+    .innerJoin(original, eq(original.id, requests.duplicateOfRequestId))
+    .where(and(eq(requests.id, requestId), requests.duplicateConfirmed));
+  const to = followed === undefined ? "NEW" : followedStatus(followed.status, "NEW");
+  await setStatus(tx, { id: requestId, status: "WAITING_FOR_INFO" }, to, message);
 }
 
 // Records that the agent asks the sender for details: on the request of the message, or on a new
@@ -461,7 +493,7 @@ export function requestClarification(
         return fail("CLARIFICATION_LIMIT");
       }
       if (request !== undefined && request.status !== "WAITING_FOR_INFO") {
-        await setStatus(tx, requestId, request.status, "WAITING_FOR_INFO", message);
+        await setStatus(tx, { id: requestId, status: request.status }, "WAITING_FOR_INFO", message);
       }
       await tx.update(requests).set({ needsReview: true }).where(eq(requests.id, requestId));
     }
@@ -493,28 +525,25 @@ async function requestForQuestion(
   message: TurnMessage,
   reference: string | undefined,
 ): Promise<string | undefined> {
-  let existingId: string | undefined;
+  let existing: RequestRow | undefined;
   if (reference !== undefined) {
-    existingId = (await lockVisibleRequest(tx, turn, reference))?.id;
-    if (existingId === undefined) {
+    existing = await lockVisibleRequest(tx, turn, reference);
+    if (existing === undefined) {
       return undefined;
     }
   } else if (followUpTypes.has(turn.classification.type)) {
-    existingId = await findConversationRequestId(tx, turn);
+    const id = await findConversationRequestId(tx, turn);
+    [existing] =
+      id === undefined
+        ? []
+        : await tx.select().from(requests).where(eq(requests.id, id)).for("update");
   }
-  if (existingId === undefined) {
+  if (existing === undefined) {
     const project = turn.project.status === "identified" ? turn.project.projectId : null;
     return insertRequest(tx, turn, message, project, "NEW", { reasons: ["QUESTION_FOR_TEAM"] });
   }
-  await tx.update(messages).set({ requestId: existingId }).where(eq(messages.id, message.id));
-  await tx.insert(events).values({
-    requestId: existingId,
-    type: "MESSAGE_ADDED",
-    actorType: "AGENT",
-    channel: message.channel,
-    messageId: message.id,
-  });
-  return existingId;
+  await joinRequest(tx, message, existing);
+  return existing.id;
 }
 
 // Passes a question or a wish of the sender that the agent cannot answer to the team: on the
@@ -536,7 +565,13 @@ export function forwardToTeam(
     const [forwarded] = await tx
       .select({ value: count() })
       .from(events)
-      .where(and(eq(events.messageId, message.id), eq(events.type, "REVIEW_REQUESTED")));
+      .where(
+        and(
+          eq(events.messageId, message.id),
+          eq(events.type, "REVIEW_REQUESTED"),
+          sql`${events.data} ? 'question'`,
+        ),
+      );
     if ((forwarded?.value ?? 0) > 0) {
       return succeed(await loadView(tx, requestId));
     }
@@ -553,7 +588,6 @@ export function forwardToTeam(
   });
 }
 
-type RequestRow = typeof requests.$inferSelect;
 type EditableField = "type" | "priority" | "title" | "summary" | "description";
 const editableFields: EditableField[] = ["type", "priority", "title", "summary", "description"];
 
@@ -574,7 +608,7 @@ export function updateRequest(
     }
     // A sender changes only the requests they made: a colleague of the same project, or text that
     // another person wrote and the model read, cannot rewrite theirs.
-    if (turn.actor.kind !== "contact" || request.requesterContactId !== turn.actor.contactId) {
+    if (!isRequester(turn, request)) {
       return fail("NOT_REQUESTER");
     }
 
@@ -640,20 +674,16 @@ export function addMessageToRequest(
       return fail("MESSAGE_ALREADY_LINKED");
     }
 
-    await tx.update(messages).set({ requestId: request.id }).where(eq(messages.id, message.id));
-    // Touching the request moves it up in the lists sorted by last activity.
-    await tx.update(requests).set({ updatedAt: new Date() }).where(eq(requests.id, request.id));
     // The answer of the requester to a clarification puts the request back in the queue.
-    const isRequester =
-      turn.actor.kind === "contact" && turn.actor.contactId === request.requesterContactId;
-    if (request.status === "WAITING_FOR_INFO" && isRequester) {
-      await setStatus(tx, request.id, "WAITING_FOR_INFO", "NEW", message);
+    const isFromRequester = isRequester(turn, request);
+    if (request.status === "WAITING_FOR_INFO" && isFromRequester) {
+      await stopWaiting(tx, request.id, message);
     }
     // When the requester names the project of a request filed without one, such as in the answer
     // to a clarification, the request gets it, by the same rules that identify a new request's.
     const named = turn.project.status === "identified" ? turn.project.projectId : undefined;
     if (
-      isRequester &&
+      isFromRequester &&
       request.projectId === null &&
       named !== undefined &&
       assignableProjectIds(turn).includes(named)
@@ -669,13 +699,7 @@ export function addMessageToRequest(
         data: { changes: { projectKey: { from: null, to: projectKey } } },
       });
     }
-    await tx.insert(events).values({
-      requestId: request.id,
-      type: "MESSAGE_ADDED",
-      actorType: "AGENT",
-      channel: message.channel,
-      messageId: message.id,
-    });
+    await joinRequest(tx, message, request);
     return succeed(await loadView(tx, request.id));
   });
 }

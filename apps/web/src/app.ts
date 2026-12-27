@@ -25,6 +25,8 @@ import {
   openSession,
   pingDatabase,
   readinessCheckPeriodMs,
+  rejectDuplicate,
+  rejectDuplicateInput,
   reviewRequest,
   reviewRequestInput,
   type StaffMember,
@@ -124,6 +126,9 @@ const isNotice = (value: string): value is Notice => Object.hasOwn(notices, valu
 // again as it is now, so they decide on what they see.
 const changedMeanwhile =
   "La demande a changé pendant que vous la consultiez : vérifiez-la ci-dessous, puis recommencez.";
+
+const followsOriginal =
+  "Cette demande est un doublon : elle suit le statut de la demande d'origine. Changez celui-ci, ou indiquez que ce n'est pas un doublon.";
 
 const duplicateErrors = {
   NOT_FOUND: "Demande d'origine introuvable.",
@@ -448,9 +453,11 @@ export function createWebApp(options: WebAppOptions) {
       if (result.error === "NOT_FOUND") {
         return c.text("Request not found", 404);
       }
-      return result.error === "CHANGED"
-        ? showRequest(c, { error: changedMeanwhile }, 409)
-        : showRequest(c, { error: "Projet inconnu." }, 400);
+      if (result.error === "CHANGED") {
+        return showRequest(c, { error: changedMeanwhile }, 409);
+      }
+      const error = result.error === "FOLLOWS_ORIGINAL" ? followsOriginal : "Projet inconnu.";
+      return showRequest(c, { error }, 400);
     }
     return done(c, result.value.reference, "reviewed");
   });
@@ -474,6 +481,26 @@ export function createWebApp(options: WebAppOptions) {
     return done(c, result.value.reference, "duplicate");
   });
 
+  app.post("/requests/:reference/not-duplicate", async (c) => {
+    const input = rejectDuplicateInput.safeParse({
+      reference: c.req.param("reference"),
+      version: formValue(await c.req.parseBody(), "version"),
+    });
+    if (!input.success) {
+      return showRequest(c, { error: "Valeurs invalides." }, 400);
+    }
+    const result = await rejectDuplicate(db, { contactId: c.get("staff").contactId }, input.data);
+    if (!result.ok) {
+      if (result.error === "NOT_FOUND") {
+        return c.text("Request not found", 404);
+      }
+      return result.error === "CHANGED"
+        ? showRequest(c, { error: changedMeanwhile }, 409)
+        : showRequest(c, { error: "Cette demande n'est pas un doublon." }, 400);
+    }
+    return done(c, result.value.reference, "notDuplicate");
+  });
+
   app.post("/requests/:reference/status", async (c) => {
     const form = await c.req.parseBody();
     const input = changeStatusInput.safeParse({
@@ -490,9 +517,12 @@ export function createWebApp(options: WebAppOptions) {
       input.data,
     );
     if (!result.ok) {
+      if (result.error === "NOT_FOUND") {
+        return c.text("Request not found", 404);
+      }
       return result.error === "CHANGED"
         ? showRequest(c, { error: changedMeanwhile }, 409)
-        : c.text("Request not found", 404);
+        : showRequest(c, { error: followsOriginal }, 400);
     }
     return done(c, input.data.reference.toUpperCase(), "status");
   });

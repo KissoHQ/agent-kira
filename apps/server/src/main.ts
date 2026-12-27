@@ -47,6 +47,12 @@ const handler = () => {
         error: describeError(error),
       });
     },
+    onComparisonFailed: (messageId, error) => {
+      logger.warn("A new request could not be fully compared with the others", {
+        messageId,
+        error: describeError(error),
+      });
+    },
   });
   return channelHandler;
 };

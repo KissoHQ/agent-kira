@@ -1,4 +1,4 @@
-import { and, count, desc, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
+import { and, count, desc, eq, inArray, isNotNull, notInArray, or, sql } from "drizzle-orm";
 
 import type { Database, Transaction } from "../db/client.ts";
 import { contacts, events, messages, organizations, projects, requests } from "../db/schema.ts";
@@ -166,6 +166,14 @@ async function findVisibleRequestId(
   return row?.id;
 }
 
+// What the team does with the links between requests. The sender of one is not told that someone
+// else reported the same problem.
+const teamEvents: HistoryEntry["type"][] = [
+  "MARKED_DUPLICATE",
+  "DUPLICATE_REJECTED",
+  "MESSAGE_MOVED",
+];
+
 async function recentEvents(
   db: Database,
   requestId: string,
@@ -174,7 +182,7 @@ async function recentEvents(
   const rows = await db
     .select({ type: events.type, at: events.createdAt, by: events.actorType })
     .from(events)
-    .where(eq(events.requestId, requestId))
+    .where(and(eq(events.requestId, requestId), notInArray(events.type, teamEvents)))
     .orderBy(desc(events.createdAt), desc(events.id))
     .limit(limit);
   return rows.map((row) => ({ type: row.type, at: row.at.toISOString(), by: row.by }));

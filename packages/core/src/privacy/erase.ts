@@ -8,6 +8,7 @@ import {
   conversations,
   events,
   messages,
+  requestEmbeddings,
   requests,
   staffAccounts,
 } from "../db/schema.ts";
@@ -235,6 +236,8 @@ export async function erasePerson(
       );
     }
     if (requestIds.length > 0) {
+      // The meaning of a text is computed from it: it goes with it.
+      await tx.delete(requestEmbeddings).where(inArray(requestEmbeddings.requestId, requestIds));
       await tx
         .update(requests)
         .set({ title: erasedTitle, summary: null, description: null })

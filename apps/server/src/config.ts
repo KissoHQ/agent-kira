@@ -37,11 +37,14 @@ const handlingLimitsEnvSchema = z.object({
   // run cut by it loses the answer of the model: code answers and files the message for a person.
   // So it must let the longest run allowed by the step limit end.
   AGENT_TIMEOUT_SECONDS: timeoutSeconds(2000),
+  // One call that turns texts into vectors, to compare requests by meaning.
+  EMBEDDING_TIMEOUT_SECONDS: timeoutSeconds(60),
 });
 
 export interface HandlingLimits {
   classificationTimeoutMs: number;
   agentTimeoutMs: number;
+  embeddingTimeoutMs: number;
 }
 
 // An empty value in .env means the variable is not set.
@@ -197,6 +200,7 @@ export function loadHandlingLimits(source: NodeJS.ProcessEnv = process.env): Han
   return {
     classificationTimeoutMs: env.CLASSIFICATION_TIMEOUT_SECONDS * 1000,
     agentTimeoutMs: env.AGENT_TIMEOUT_SECONDS * 1000,
+    embeddingTimeoutMs: env.EMBEDDING_TIMEOUT_SECONDS * 1000,
   };
 }
 

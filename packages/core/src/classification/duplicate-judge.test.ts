@@ -72,6 +72,23 @@ describe("createDuplicateJudge", () => {
     expect(requests).toHaveLength(0);
   });
 
+  it("gives the project of each request only when they are of several projects", async () => {
+    const { judge, requests } = fakeOllama("1", 1);
+    const inShop = candidates.map((candidate) => Object.assign({ project: "SHOP" }, candidate));
+    const [first] = inShop;
+    const mixed = [first ?? candidates[0], candidates[1]].filter((one) => one !== undefined);
+
+    await judge({ text: "Bonjour", candidates: mixed });
+    await judge({ text: "Bonjour", candidates: inShop });
+
+    const [several, one] = requests.map((request) => JSON.stringify(request));
+    expect(several).toContain("1. [SHOP] Paiement par carte refusé");
+    expect(several).toContain("2. Panier vidé");
+    expect(several).toContain("of the company");
+    expect(one).not.toContain("[SHOP]");
+    expect(one).toContain("of the same project");
+  });
+
   it("rejects an answer that names no candidate", async () => {
     const { judge } = fakeOllama("7", 1);
 

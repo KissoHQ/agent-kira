@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
@@ -17,6 +17,7 @@ import {
 import {
   listReviewQueue,
   markDuplicate,
+  rejectDuplicate,
   type Reviewer,
   reviewPageSize,
   reviewRequest,
@@ -210,7 +211,7 @@ describe("reviewRequest", () => {
 });
 
 describe("markDuplicate", () => {
-  it("closes the request and points it to the original", async () => {
+  it("keeps the request open, with the status of the original it points to", async () => {
     const original = await reviewedLater();
     const repeated = await reviewedLater();
 
@@ -219,7 +220,7 @@ describe("markDuplicate", () => {
       duplicateOf: original,
     });
 
-    expect(result).toMatchObject({ ok: true, value: { status: "CLOSED", needsReview: false } });
+    expect(result).toMatchObject({ ok: true, value: { status: "NEW", needsReview: false } });
     const [first, second] = await getDatabase().select().from(requests).orderBy(requests.number);
     expect(second?.duplicateOfRequestId).toBe(first?.id);
     const [marked] = await getDatabase()
@@ -229,7 +230,7 @@ describe("markDuplicate", () => {
     expect(marked?.data).toEqual({ duplicateOf: original });
   });
 
-  it("refuses an original that is itself a closed duplicate, so no loop can form", async () => {
+  it("refuses an original that is itself a confirmed duplicate, so no loop can form", async () => {
     const original = await reviewedLater();
     const repeated = await reviewedLater();
     await markDuplicate(getAppDatabase(), reviewer, { reference: repeated, duplicateOf: original });
@@ -265,25 +266,55 @@ describe("markDuplicate", () => {
     expect(marked).toContainEqual({ requestId: third?.id, data: { duplicateOf: original } });
   });
 
-  it("frees a duplicate that a person reopens, and still refuses a duplicate as an original", async () => {
+  it("replaces a possible duplicate in the other direction", async () => {
     const original = await reviewedLater();
     const repeated = await reviewedLater();
-    const other = await reviewedLater();
-    await markDuplicate(getAppDatabase(), reviewer, { reference: repeated, duplicateOf: original });
+    await linkAsPossible(1, 2);
 
-    await changeRequestStatus(getAppDatabase(), reviewer, { reference: repeated, status: "NEW" });
+    const result = await markDuplicate(getAppDatabase(), reviewer, {
+      reference: repeated,
+      duplicateOf: original,
+    });
 
-    const [, second] = await getDatabase().select().from(requests).orderBy(requests.number);
-    expect(second).toMatchObject({ status: "NEW", duplicateOfRequestId: null });
-    expect(
-      await markDuplicate(getAppDatabase(), reviewer, { reference: other, duplicateOf: repeated }),
-    ).toMatchObject({ ok: true });
-    expect(
-      await markDuplicate(getAppDatabase(), reviewer, { reference: original, duplicateOf: other }),
-    ).toEqual({ ok: false, error: "ORIGINAL_IS_DUPLICATE" });
+    expect(result.ok).toBe(true);
+    expect(await linksOf()).toEqual([
+      { duplicateOf: null, confirmed: false },
+      { duplicateOf: 1, confirmed: true },
+    ]);
   });
 
-  it("refuses to close a request that changed since the person opened it", async () => {
+  it("keeps a possible duplicate to be confirmed when its original becomes a duplicate", async () => {
+    const original = await reviewedLater();
+    const middle = await reviewedLater();
+    await reviewedLater();
+    await linkAsPossible(3, 2);
+
+    await markDuplicate(getAppDatabase(), reviewer, { reference: middle, duplicateOf: original });
+
+    expect((await linksOf())[2]).toEqual({ duplicateOf: 1, confirmed: false });
+    expect(await dataOf("UPDATED")).toEqual([
+      { changes: { duplicateOf: { from: middle, to: original } } },
+    ]);
+  });
+
+  it("gives the project of the original to a request without one", async () => {
+    const created = await createRequest(
+      getAppDatabase(),
+      classified(await turnFor(bruno, "Le portail plante.")),
+      {},
+    );
+    const original = created.ok ? created.value.request.reference : "";
+    const repeated = await reviewedLater();
+
+    expect(
+      await markDuplicate(getAppDatabase(), reviewer, {
+        reference: repeated,
+        duplicateOf: original,
+      }),
+    ).toMatchObject({ ok: true, value: { projectKey: "PORTAL" } });
+  });
+
+  it("refuses to mark a request that changed since the person opened it", async () => {
     const original = await reviewedLater();
     const repeated = await reviewedLater();
 
@@ -307,7 +338,7 @@ describe("markDuplicate", () => {
       markDuplicate(getAppDatabase(), reviewer, { reference: second, duplicateOf: first }),
     ]);
 
-    // One wins; the other sees a closed duplicate as its original and is refused.
+    // One wins; the other sees a confirmed duplicate as its original and is refused.
     expect(results.filter((result) => result.ok)).toHaveLength(1);
     expect(results.filter((result) => !result.ok)).toEqual([
       { ok: false, error: "ORIGINAL_IS_DUPLICATE" },
@@ -322,6 +353,173 @@ describe("markDuplicate", () => {
     ).toEqual({
       ok: false,
       error: "SAME_REQUEST",
+    });
+  });
+});
+
+// Links two requests by their numbers, as KIRA does when it finds the same problem.
+const linkAsPossible = (repeated: number, original: number) =>
+  getDatabase()
+    .update(requests)
+    .set({
+      duplicateOfRequestId: sql`(select id from requests where number = ${original})`,
+      needsReview: true,
+    })
+    .where(eq(requests.number, repeated));
+const linksOf = async () => {
+  const all = await getDatabase().select().from(requests).orderBy(requests.number);
+  return all.map(({ duplicateOfRequestId, duplicateConfirmed }) => ({
+    duplicateOf: all.find((row) => row.id === duplicateOfRequestId)?.number ?? null,
+    confirmed: duplicateConfirmed,
+  }));
+};
+const statuses = async () =>
+  (await getDatabase().select().from(requests).orderBy(requests.number)).map((row) => row.status);
+const dataOf = async (type: (typeof events.$inferSelect)["type"]) =>
+  (await getDatabase().select().from(events).where(eq(events.type, type))).map((row) => row.data);
+
+async function confirmedPair() {
+  const original = await reviewedLater();
+  const repeated = await reviewedLater();
+  await markDuplicate(getAppDatabase(), reviewer, { reference: repeated, duplicateOf: original });
+  return { original, repeated };
+}
+
+describe("the status of a confirmed duplicate", () => {
+  it("follows its original, with a line in its own history", async () => {
+    const { original } = await confirmedPair();
+
+    await changeRequestStatus(getAppDatabase(), reviewer, {
+      reference: original,
+      status: "IN_PROGRESS",
+    });
+    expect(await statuses()).toEqual(["IN_PROGRESS", "IN_PROGRESS"]);
+    await reviewRequest(getAppDatabase(), reviewer, {
+      reference: original,
+      changes: { status: "RESOLVED" },
+    });
+
+    expect(await statuses()).toEqual(["RESOLVED", "RESOLVED"]);
+    const changed = await getDatabase()
+      .select({ number: requests.number, data: events.data, by: events.actorContactId })
+      .from(events)
+      .innerJoin(requests, eq(requests.id, events.requestId))
+      .where(and(eq(events.type, "STATUS_CHANGED"), eq(requests.number, 2)))
+      .orderBy(events.createdAt);
+    expect(changed).toEqual([
+      { number: 2, data: { from: "NEW", to: "IN_PROGRESS" }, by: reviewer.contactId },
+      { number: 2, data: { from: "IN_PROGRESS", to: "RESOLVED" }, by: reviewer.contactId },
+    ]);
+  });
+
+  it("never waits for its sender because a question was asked to the one of the original", async () => {
+    const { original } = await confirmedPair();
+    const setTo = (status: "IN_PROGRESS" | "WAITING_FOR_INFO" | "CLOSED") =>
+      changeRequestStatus(getAppDatabase(), reviewer, { reference: original, status });
+
+    await setTo("IN_PROGRESS");
+    await setTo("WAITING_FOR_INFO");
+    expect(await statuses()).toEqual(["WAITING_FOR_INFO", "IN_PROGRESS"]);
+    await setTo("CLOSED");
+    await setTo("WAITING_FOR_INFO");
+    expect(await statuses()).toEqual(["WAITING_FOR_INFO", "NEW"]);
+  });
+
+  it("is not changed apart from its original", async () => {
+    const { repeated } = await confirmedPair();
+    const refused = { ok: false, error: "FOLLOWS_ORIGINAL" };
+
+    expect(
+      await changeRequestStatus(getAppDatabase(), reviewer, {
+        reference: repeated,
+        status: "CLOSED",
+      }),
+    ).toEqual(refused);
+    expect(
+      await reviewRequest(getAppDatabase(), reviewer, {
+        reference: repeated,
+        changes: { status: "CLOSED", type: "BUG" },
+      }),
+    ).toEqual(refused);
+    expect(await statuses()).toEqual(["NEW", "NEW"]);
+    expect(
+      await reviewRequest(getAppDatabase(), reviewer, {
+        reference: repeated,
+        changes: { status: "NEW", type: "BUG" },
+      }),
+    ).toMatchObject({ ok: true, value: { type: "BUG" } });
+  });
+});
+
+describe("rejectDuplicate", () => {
+  it("removes the link and the reason, and keeps the other reasons to review", async () => {
+    await reviewedLater();
+    const waiting = await reviewedLater();
+    await linkAsPossible(2, 1);
+    await getDatabase()
+      .insert(events)
+      .values({
+        requestId: sql`(select id from requests where number = 2)`,
+        type: "REVIEW_REQUESTED",
+        actorType: "AGENT",
+        data: { reason: "POSSIBLE_DUPLICATE" },
+      });
+    const reasonsOf = async () =>
+      (await listReviewQueue(getAppDatabase())).items.find(
+        (item) => item.request.reference === waiting,
+      )?.reasons;
+    expect(await reasonsOf()).toContain("POSSIBLE_DUPLICATE");
+
+    const result = await rejectDuplicate(getAppDatabase(), reviewer, { reference: waiting });
+
+    expect(result).toMatchObject({ ok: true, value: { needsReview: true } });
+    expect(await reasonsOf()).toEqual(["PROJECT_AMBIGUOUS", "UNHANDLED"]);
+    expect((await linksOf())[1]).toEqual({ duplicateOf: null, confirmed: false });
+    expect(await dataOf("DUPLICATE_REJECTED")).toEqual([{ duplicateOf: "REQ-0001" }]);
+  });
+
+  it("takes out of the queue a request that only waited for this decision", async () => {
+    await reviewedLater();
+    const created = await createRequest(
+      getAppDatabase(),
+      classified(await turnFor(bruno, "Le portail plante.")),
+      {},
+    );
+    await linkAsPossible(2, 1);
+
+    expect(
+      await rejectDuplicate(getAppDatabase(), reviewer, {
+        reference: created.ok ? created.value.request.reference : "",
+      }),
+    ).toMatchObject({ ok: true, value: { needsReview: false } });
+  });
+
+  it("starts again a request that was over only because its original was", async () => {
+    const original = await reviewedLater();
+    const repeated = await reviewedLater();
+    await markDuplicate(getAppDatabase(), reviewer, { reference: repeated, duplicateOf: original });
+    await changeRequestStatus(getAppDatabase(), reviewer, {
+      reference: original,
+      status: "RESOLVED",
+    });
+
+    await rejectDuplicate(getAppDatabase(), reviewer, { reference: repeated });
+
+    expect(await statuses()).toEqual(["RESOLVED", "NEW"]);
+    expect((await linksOf())[1]).toEqual({ duplicateOf: null, confirmed: false });
+  });
+
+  it("refuses a request that repeats no other, or that changed meanwhile", async () => {
+    const reference = await reviewedLater();
+
+    expect(await rejectDuplicate(getAppDatabase(), reviewer, { reference })).toEqual({
+      ok: false,
+      error: "NOT_A_DUPLICATE",
+    });
+    const version = new Date(0).toISOString();
+    expect(await rejectDuplicate(getAppDatabase(), reviewer, { reference, version })).toEqual({
+      ok: false,
+      error: "CHANGED",
     });
   });
 });

@@ -12,12 +12,14 @@ import {
   describeContact,
   describeProject,
   type DuplicateJudge,
+  type Embedder,
   explainForModel,
   fileUnhandledMessage,
   findRequest,
   forwardToTeam,
   isMessageFiled,
   isNotARequest,
+  linkSimilarRequest,
   maxAnswerRetries,
   parseReference,
   prepareTurn,
@@ -37,6 +39,8 @@ const forwardedQuestionLength = 500;
 export interface HandlingSettings {
   classify: Classifier;
   judgeDuplicate: DuplicateJudge;
+  // Compares the meaning of the requests, to find those about the same problem in other words.
+  embedder: Embedder;
   reviewThreshold: number;
   // Longest run of the agent on one message, all its calls and its rewrite included. A model that
   // stops answering would otherwise hold the queue of its channel forever. The run then ends like
@@ -45,6 +49,9 @@ export interface HandlingSettings {
   agentTimeoutMs: number;
   // Told how each run of the agent ended, to report the runs a limit cut.
   onAgentRun?: (run: AgentRun) => void;
+  // Told when a new request could not be compared with the others, by meaning or at all: it is filed
+  // and its sender answered all the same, but the team may have to find a duplicate itself.
+  onComparisonFailed?: (messageId: string, error: unknown) => void;
   // Told when the session of a handled message could not be ended: the agent keeps it until its
   // own timeout, and the message is answered all the same.
   onSessionNotEnded?: (messageId: string, error: unknown) => void;
@@ -92,7 +99,8 @@ async function describeTurn(db: Database, turn: ClassifiedTurn): Promise<string>
       reviewThreshold: turn.reviewThreshold,
     },
     requestLinkedToConversation: linked.ok ? explainForModel(linked.value) : null,
-    // An open request the message may repeat: create_request then adds the message to it.
+    // An open request of the sender that the message may repeat: create_request then adds the
+    // message to it.
     possibleDuplicate: turn.duplicate,
     referencesInMessage: [...new Set(referencesIn(turn.messageText))],
   };
@@ -186,6 +194,25 @@ function finalReply(
   return filedBySystem === undefined
     ? answer
     : `${answer}\n\n${filedForReviewReply(filedBySystem.reference)}`;
+}
+
+// Tells the team when someone else already reported the same problem. Neither the model that writes
+// the answer nor the sender knows it. A failure never handles the message again.
+async function compareWithOthers(
+  db: Database,
+  turn: ClassifiedTurn,
+  { judgeDuplicate, embedder, onComparisonFailed }: HandlingSettings,
+): Promise<void> {
+  const failed = (error: unknown) => onComparisonFailed?.(turn.messageId, error);
+  try {
+    await linkSimilarRequest(db, turn, {
+      judge: judgeDuplicate,
+      embedder,
+      onEmbedderError: failed,
+    });
+  } catch (error) {
+    failed(error);
+  }
 }
 
 interface AgentAnswer {
@@ -289,6 +316,7 @@ export async function handleMessage(
     answeredQuestion || (await isMessageFiled(db, turn.messageId))
       ? undefined
       : await fileUnhandledMessage(db, turn);
+  await compareWithOthers(db, turn, settings);
   return {
     reply: finalReply(answer, outcomes, filedBySystem),
     filedBySystem: filedBySystem !== undefined,

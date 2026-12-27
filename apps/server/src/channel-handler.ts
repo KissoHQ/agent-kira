@@ -2,8 +2,10 @@ import {
   connectDatabase,
   createClassifier,
   createDuplicateJudge,
+  createEmbedder,
   type Database,
   loadClassifierEnv,
+  loadEmbeddingModel,
   loadServerDatabaseEnv,
   type TurnInput,
 } from "@request-agent/core";
@@ -25,6 +27,7 @@ export interface ChannelHandlerEvents {
   // machine that runs Ollama.
   onLimitCut: (run: AgentRun) => void;
   onSessionNotEnded: (messageId: string, error: unknown) => void;
+  onComparisonFailed: (messageId: string, error: unknown) => void;
 }
 
 // What every channel adapter needs: the database, with the restricted role of the server, and the
@@ -42,12 +45,14 @@ export function createChannelHandler(
   const model = { ...classifierEnv.chatModel, timeoutMs: limits.classificationTimeoutMs };
   const classify = createClassifier(model);
   const judgeDuplicate = createDuplicateJudge(model);
+  const embedder = createEmbedder(loadEmbeddingModel(), { timeoutMs: limits.embeddingTimeoutMs });
   const inTurn = createAgentTurns();
   const isLocal = classifierEnv.chatModel.provider === "ollama";
   const runAgent = (input: TurnInput) =>
     handleMessage(agent, db, input, {
       classify,
       judgeDuplicate,
+      embedder,
       reviewThreshold: classifierEnv.CLASSIFICATION_REVIEW_THRESHOLD,
       agentTimeoutMs: limits.agentTimeoutMs,
       onAgentRun: (run) => {
@@ -56,6 +61,7 @@ export function createChannelHandler(
         }
       },
       onSessionNotEnded: events.onSessionNotEnded,
+      onComparisonFailed: events.onComparisonFailed,
     });
   return {
     db,

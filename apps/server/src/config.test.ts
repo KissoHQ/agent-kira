@@ -105,12 +105,14 @@ describe("loadHandlingLimits", () => {
     const defaults = {
       classificationTimeoutMs: 300_000,
       agentTimeoutMs: 2_000_000,
+      embeddingTimeoutMs: 60_000,
     };
     expect(loadHandlingLimits({})).toEqual(defaults);
     expect(
       loadHandlingLimits({
         CLASSIFICATION_TIMEOUT_SECONDS: "",
         AGENT_TIMEOUT_SECONDS: "",
+        EMBEDDING_TIMEOUT_SECONDS: "",
       }),
     ).toEqual(defaults);
   });
@@ -120,8 +122,13 @@ describe("loadHandlingLimits", () => {
       loadHandlingLimits({
         CLASSIFICATION_TIMEOUT_SECONDS: "30",
         AGENT_TIMEOUT_SECONDS: "240",
+        EMBEDDING_TIMEOUT_SECONDS: "20",
       }),
-    ).toEqual({ classificationTimeoutMs: 30_000, agentTimeoutMs: 240_000 });
+    ).toEqual({
+      classificationTimeoutMs: 30_000,
+      agentTimeoutMs: 240_000,
+      embeddingTimeoutMs: 20_000,
+    });
   });
 
   it.each(["0", "-5", "1.5", "ten", "2147484"])(

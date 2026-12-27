@@ -26,6 +26,7 @@ describe("createChannelHandler", () => {
         onDatabaseError: ignore,
         onLimitCut: ignore,
         onSessionNotEnded: ignore,
+        onComparisonFailed: ignore,
       }),
     ).toThrow(/AGENT_TIMEOUT_SECONDS/);
   });

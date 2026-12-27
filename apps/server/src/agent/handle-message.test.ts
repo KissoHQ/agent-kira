@@ -10,9 +10,11 @@ import {
 import {
   alice,
   bruno,
+  chloeSlackId,
   classified,
   seedDatabase,
   storeMessage,
+  testEmbedder,
   testReviewThreshold,
   useServerTestDatabase,
   useTestDatabase,
@@ -43,6 +45,10 @@ function fixedClassifier(classification: Partial<Classification> = {}) {
 // No existing request repeats the message, unless a test says otherwise.
 const noDuplicate = () => Promise.resolve({ reference: null, confidence: 1 });
 
+// Finds that every request repeats the first one it is compared with.
+const firstCandidate: DuplicateJudge = ({ candidates }) =>
+  Promise.resolve({ reference: candidates[0]?.reference ?? null, confidence: 0.99 });
+
 // How a run ended, with the number of its calls of the model.
 type RunSummary = Omit<AgentRun, "modelCalls"> & { modelCalls: number };
 
@@ -54,6 +60,7 @@ async function run(
     classification?: Partial<Classification>;
     judgeDuplicate?: DuplicateJudge;
     text?: string;
+    channel?: "EMAIL" | "SLACK";
     thread?: string;
     articles?: KnowledgeHit[];
     agentTimeoutMs?: number;
@@ -61,8 +68,10 @@ async function run(
 ) {
   agent.scripted.play(steps, options.articles);
   const runs: RunSummary[] = [];
+  const notCompared: string[] = [];
   const messageId = await storeMessage(getDatabase(), {
     sender,
+    channel: options.channel,
     bodyText: options.text ?? "Le portail ne répond plus.",
     thread: options.thread,
   });
@@ -73,8 +82,10 @@ async function run(
     {
       classify: fixedClassifier(options.classification),
       judgeDuplicate: options.judgeDuplicate ?? noDuplicate,
+      embedder: testEmbedder,
       reviewThreshold: testReviewThreshold,
       agentTimeoutMs: options.agentTimeoutMs ?? 60_000,
+      onComparisonFailed: (id) => notCompared.push(id),
       onAgentRun: (agentRun) => runs.push({ ...agentRun, modelCalls: agentRun.modelCalls.length }),
     },
   );
@@ -84,6 +95,7 @@ async function run(
     result,
     messageId,
     runs,
+    notCompared,
   };
 }
 
@@ -145,6 +157,58 @@ describe("handleMessage", () => {
     );
     expect(await getDatabase().select().from(requests)).toHaveLength(1);
     expect(candidates).toEqual([[expect.objectContaining({ reference: "REQ-0001" })]]);
+  });
+
+  it.each([
+    { channel: "EMAIL", sender: "chloe.durand@initech.example" },
+    { channel: "SLACK", sender: chloeSlackId },
+  ] as const)(
+    "links the request of someone to the one of someone else, without telling them, on $channel",
+    async ({ channel, sender }) => {
+      const text = "Sur le SHOP, le paiement est refusé.";
+      const classification = { title: "Paiement refusé" };
+      const steps = [
+        { toolCalls: [{ tool: "create_request", input: {} }] },
+        { text: "Votre demande est enregistrée." },
+      ];
+      await run(steps, alice, { text, classification });
+
+      const { calls, result } = await run(steps, sender, {
+        text,
+        classification,
+        channel,
+        judgeDuplicate: firstCandidate,
+      });
+
+      const [original, repeated] = await getDatabase()
+        .select()
+        .from(requests)
+        .orderBy(requests.number);
+      expect(repeated).toMatchObject({
+        duplicateOfRequestId: original?.id,
+        duplicateConfirmed: false,
+        needsReview: true,
+      });
+      expect(result.reply).toBe("Votre demande est enregistrée.");
+      expect(JSON.stringify(calls)).not.toContain("REQ-0001");
+    },
+  );
+
+  it("answers the sender when their request cannot be compared, and tells the server", async () => {
+    const steps = [
+      { toolCalls: [{ tool: "create_request", input: {} }] },
+      { text: "Votre demande est enregistrée." },
+    ];
+    const text = "Sur le SHOP, le paiement est refusé.";
+    await run(steps, alice, { text });
+
+    const { result, notCompared, messageId } = await run(steps, "chloe.durand@initech.example", {
+      text,
+      judgeDuplicate: () => Promise.reject(new Error("The model is down")),
+    });
+
+    expect(result.reply).toBe("Votre demande est enregistrée.");
+    expect(notCompared).toEqual([messageId]);
   });
 
   it("gives the model the information computed by the system and the wrapped message", async () => {
@@ -556,6 +620,7 @@ describe("handleMessage", () => {
         {
           classify: () => Promise.reject(new Error("Ollama is down")),
           judgeDuplicate: noDuplicate,
+          embedder: testEmbedder,
           reviewThreshold: 0.8,
           agentTimeoutMs: 60_000,
         },
@@ -577,6 +642,7 @@ describe("handleMessage", () => {
         {
           classify: fixedClassifier(),
           judgeDuplicate: noDuplicate,
+          embedder: testEmbedder,
           reviewThreshold: 0.8,
           agentTimeoutMs: 60_000,
           onSessionNotEnded: (id) => ended.push(id),
@@ -602,6 +668,7 @@ describe("handleMessage", () => {
       {
         classify: fixedClassifier(),
         judgeDuplicate: noDuplicate,
+        embedder: testEmbedder,
         reviewThreshold: 0.8,
         agentTimeoutMs: 60_000,
         onSessionNotEnded: (id) => notEnded.push(id),

@@ -179,6 +179,7 @@ async function reached(turn: Turn, references: string[]) {
     }),
   );
   const searched = await searchRequests(db, turn, { query: "panier", limit: 10 });
+  const own = await listContactRequests(db, turn, { limit: 10 });
   const listed = await listProjectRequests(db, turn, { projectKey: "SHOP", limit: 10 });
   const candidates = await findDuplicateCandidates(
     db,
@@ -187,6 +188,7 @@ async function reached(turn: Turn, references: string[]) {
   return {
     found: found.flat(),
     searched: searched.ok && sorted(searched.value),
+    own: own.ok && sorted(own.value),
     listedOfShop: listed.ok && sorted(listed.value),
     candidatesOfShop: sorted(candidates),
   };
@@ -201,15 +203,21 @@ describe("the requests a person reaches, by the channel they write from", () => 
     const all = [ofAlice, own, ownElsewhere];
     const text = "Panier vidé (SHOP)";
 
+    // Chloé also wrote in the request of Alice, from Slack.
+    const before = await turnFor(chloeSlackId, { channel: "SLACK", text });
+    const added = await addMessageToRequest(getAppDatabase(), before, { reference: ofAlice });
+    expect(added.ok).toBe(true);
     expect(await reached(await turnFor(chloeSlackId, { channel: "SLACK", text }), all)).toEqual({
       found: all,
       searched: all,
+      own: all,
       listedOfShop: [ofAlice, own],
       candidatesOfShop: [ofAlice, own],
     });
     expect(await reached(await turnFor(chloeEmail, { text }), all)).toEqual({
       found: [own, ownElsewhere],
       searched: [own, ownElsewhere],
+      own: [own, ownElsewhere],
       listedOfShop: [own],
       candidatesOfShop: [own],
     });
@@ -217,6 +225,7 @@ describe("the requests a person reaches, by the channel they write from", () => 
     expect(await reached(onSite, all)).toEqual({
       found: [own],
       searched: [own],
+      own: [own],
       listedOfShop: [own],
       candidatesOfShop: [own],
     });
@@ -232,6 +241,7 @@ describe("the requests a person reaches, by the channel they write from", () => 
     expect(await reached(turn, [own])).toEqual({
       found: [],
       searched: [],
+      own: [],
       listedOfShop: false,
       candidatesOfShop: [],
     });

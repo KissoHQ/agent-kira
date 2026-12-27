@@ -45,6 +45,7 @@ import {
   addressLimits,
   createAttemptLimiter,
   accountLimits,
+  knownBrowsersLimits,
 } from "./sign-in-limiter.ts";
 import { dateFormatter } from "./views/labels.ts";
 import { icon } from "./views/icon.ts";
@@ -194,6 +195,7 @@ export function createWebApp(options: WebAppOptions) {
   const { db } = options;
   const emailLimiter = createAttemptLimiter(accountLimits);
   const deviceLimiter = createAttemptLimiter(accountLimits);
+  const knownBrowsersLimiter = createAttemptLimiter(knownBrowsersLimits);
   const addressLimiter = createAttemptLimiter(addressLimits);
   const passwordChecks = createCheckQueue();
   const trustProxy = options.trustProxy ?? false;
@@ -281,7 +283,10 @@ export function createWebApp(options: WebAppOptions) {
     const byAccount = isKnown
       ? { limiter: deviceLimiter, key: device }
       : { limiter: emailLimiter, key: email };
-    const attempts = isKnown ? [byAccount] : [{ limiter: addressLimiter, key: address }, byAccount];
+    const together = isKnown
+      ? { limiter: knownBrowsersLimiter, key: email }
+      : { limiter: addressLimiter, key: address };
+    const attempts = isKnown ? [byAccount, together] : [together, byAccount];
     for (const { limiter, key } of attempts) {
       const admission = limiter.begin(key);
       if (!admission.allowed) {

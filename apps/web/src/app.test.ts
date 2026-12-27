@@ -27,7 +27,8 @@ import {
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { createWebApp } from "./app.ts";
-import { addressLimits, accountLimits } from "./sign-in-limiter.ts";
+import { maxRunningChecks, maxWaitingChecks } from "./password-checks.ts";
+import { accountLimits, addressLimits, knownBrowsersLimits } from "./sign-in-limiter.ts";
 
 const getDatabase = useTestDatabase();
 const getAppDatabase = useAppTestDatabase();
@@ -276,6 +277,41 @@ describe("sign-in", () => {
 
       expect(await signInWithCookie(cookie)).toBe(429);
     });
+  });
+
+  it("stops a member who signs in again and again, which would keep the team out", async () => {
+    let cookie = "";
+    for (let count = 0; count < knownBrowsersLimits.maxAttempts + 1; count += 1) {
+      // oxlint-disable-next-line no-await-in-loop
+      const response = await post("/login", { email, password }, { cookie });
+      const device = response.headers.getSetCookie().find((set) => set.startsWith("__Host-device"));
+      cookie = device?.split(";")[0] ?? cookie;
+    }
+
+    expect(await signInWithCookie(cookie)).toBe(429);
+  });
+
+  it("does not count an attempt whose password could not be checked", async () => {
+    // More at once than the queue of checks takes, each from an account and an address of its own.
+    const emails = Array.from(
+      { length: maxRunningChecks + maxWaitingChecks + 10 },
+      (_, index) => `user-${index}@team.example`,
+    );
+    const answers = await Promise.all(
+      emails.map(async (user, index) =>
+        signInWith({ email: user, password: "guess" }, `203.0.113.${index}`),
+      ),
+    );
+    const refused = emails[answers.findIndex(({ status }) => status === 503)];
+    const again = [];
+    for (let attempt = 0; attempt < accountLimits.maxAttempts; attempt += 1) {
+      again.push(
+        // oxlint-disable-next-line no-await-in-loop
+        (await signInWith({ email: refused ?? "", password: "guess" }, "198.51.100.4")).status,
+      );
+    }
+
+    expect(again).toEqual([401, 401, 401, 401, 401]);
   });
 
   it("checks only the allowed number of passwords when many attempts arrive at once", async () => {

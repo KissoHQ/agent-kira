@@ -29,6 +29,10 @@ export const addressLimits: LimiterSettings = {
   maxTrackedKeys: 10_000,
 };
 
+// All the sign-ins of one account from the browsers it knows, successes included: enough for a person,
+// and too few for a program that signs in again and again to keep the team out.
+export const knownBrowsersLimits = addressLimits;
+
 interface Attempts {
   count: number;
   lastAttemptAt: number;
@@ -107,5 +111,3 @@ export function createAttemptLimiter(settings: LimiterSettings, now: () => numbe
     },
   };
 }
-
-export type AttemptLimiter = ReturnType<typeof createAttemptLimiter>;

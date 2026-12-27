@@ -415,6 +415,19 @@ describe("own account", () => {
       303,
     );
   });
+
+  it("limits the wrong passwords, so a session left open does not give the password", async () => {
+    const cookie = await signIn(member);
+    const change = async (current: string) =>
+      (await post("/account/password", { current, password: "a brand new password" }, cookie))
+        .status;
+    for (let attempt = 0; attempt < accountLimits.maxAttempts; attempt += 1) {
+      // oxlint-disable-next-line no-await-in-loop
+      await change("not the password");
+    }
+
+    expect(await change(password)).toBe(429);
+  });
 });
 
 describe("files", () => {

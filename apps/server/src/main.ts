@@ -9,7 +9,7 @@ import {
 
 import { createAgentClient } from "./agent/client.ts";
 import { type ChannelHandler, createChannelHandler } from "./channel-handler.ts";
-import { loadAgentEnv, loadEnv } from "./config.ts";
+import { loadAgentEnv, loadEnv, settingsProblems } from "./config.ts";
 import { startEmailIfConfigured } from "./email/start.ts";
 import { createLogger } from "./logger.ts";
 import { startModelWatch } from "./model-ends.ts";
@@ -20,6 +20,11 @@ import { startWidgetIfConfigured } from "./widget/start.ts";
 // The server of KIRA: it receives the messages of the channels, classifies them, has the agent
 // handle them in its own process, checks the answers and sends them.
 
+const problems = settingsProblems();
+if (problems.length > 0) {
+  console.error(problems.join("\n"));
+  process.exit(1);
+}
 const env = loadEnv();
 const agentEnv = loadAgentEnv();
 const logger = createLogger("KIRA", env.LOG_LEVEL);

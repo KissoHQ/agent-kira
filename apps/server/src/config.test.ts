@@ -7,6 +7,7 @@ import {
   loadHandlingLimits,
   loadSlackTokens,
   loadWidgetEnv,
+  settingsProblems,
 } from "./config.ts";
 
 const validEnv = {
@@ -327,5 +328,32 @@ describe("loadWidgetEnv", () => {
     expect(() => loadWidgetEnv({ ...widget, ATTACHMENTS_DIR: "attachments" })).toThrow(
       /ATTACHMENTS_DIR/,
     );
+  });
+});
+
+describe("settingsProblems", () => {
+  const complete = {
+    ...validEnv,
+    AGENT_PASSWORD: "p".repeat(32),
+    SERVER_DATABASE_URL: "postgresql://request_agent_server:secret@postgres:5432/request_agent",
+  };
+
+  it("finds nothing wrong without the channels, which are optional", () => {
+    expect(settingsProblems(complete)).toEqual([]);
+  });
+
+  it("tells every mistake at once, those of the channels included, each one once", () => {
+    const problems = settingsProblems({
+      ...complete,
+      OLLAMA_MODEL: "",
+      SLACK_BOT_TOKEN: "xoxb-1",
+      EMAIL_IMAP_HOST: "imap.example.com",
+      WIDGET_ALLOWED_ORIGINS: "https://portal.example.com",
+    }).join("\n");
+
+    for (const name of ["SLACK_APP_TOKEN", "EMAIL_USER", "ATTACHMENTS_DIR"]) {
+      expect(problems).toContain(name);
+    }
+    expect(problems.split("at OLLAMA_MODEL")).toHaveLength(2);
   });
 });

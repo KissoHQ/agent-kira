@@ -4,6 +4,9 @@ import {
   agentPassword,
   type ChatModel,
   loadChatModel,
+  loadClassifierEnv,
+  loadEmbeddingModel,
+  loadServerDatabaseEnv,
   parseEnv,
   timeoutSeconds,
 } from "@request-agent/core";
@@ -201,4 +204,30 @@ export function loadWidgetEnv(source: NodeJS.ProcessEnv = process.env): WidgetEn
     return undefined;
   }
   return parseEnv(widgetEnvSchema, source);
+}
+
+const everySetting = [
+  loadEnv,
+  loadAgentEnv,
+  loadHandlingLimits,
+  loadServerDatabaseEnv,
+  loadClassifierEnv,
+  loadEmbeddingModel,
+  loadSlackTokens,
+  loadEmailEnv,
+  loadWidgetEnv,
+];
+
+// What is wrong in the settings, those of the channels included. Such a mistake never mends itself: a
+// server that started without one of its channels would lose messages while it looks well.
+export function settingsProblems(source: NodeJS.ProcessEnv = process.env): string[] {
+  const problems = everySetting.flatMap((load) => {
+    try {
+      load(source);
+      return [];
+    } catch (error) {
+      return [error instanceof Error ? error.message : String(error)];
+    }
+  });
+  return [...new Set(problems)];
 }

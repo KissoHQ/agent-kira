@@ -180,7 +180,9 @@ export default defineChannel({
       try {
         const ready = await pingDatabase(agentResources().db);
         return Response.json({ ready }, { status: ready ? 200 : 503 });
-      } catch {
+      } catch (error) {
+        // A mistake in the settings, which the answer does not tell to anyone who asks.
+        console.error(`The agent is not ready: ${describeError(error)}`);
         return Response.json({ ready: false }, { status: 503 });
       }
     }),

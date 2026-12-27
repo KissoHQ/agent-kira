@@ -62,6 +62,10 @@ async function withAgent(settings: NodeJS.ProcessEnv) {
   const agent = await startAgent(productionAgentRoot, {
     SERVER_DATABASE_URL: inject("testServerDatabaseUrl"),
     AGENT_PASSWORD: password,
+    // Its own setting, which the agent checks when it starts whatever the chat model.
+    EMBEDDING_PROVIDER: "openai",
+    EMBEDDING_BASE_URL: service.url,
+    EMBEDDING_MODEL: "none",
     ...settings,
   });
   try {

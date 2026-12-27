@@ -26,6 +26,7 @@ const sampleSchema = z.array(
 );
 
 interface Outcome {
+  text: string;
   expected: string;
   predicted: string;
   confidence: number;
@@ -58,15 +59,27 @@ function macroF1(outcomes: Outcome[]): number {
   return scores.reduce((sum, score) => sum + score, 0) / scores.length;
 }
 
+// Review thresholds to compare: the one of .env is chosen on the dev set, then checked on holdout.
+const comparedThresholds = [0.8, 0.9, 0.95, 0.99, 0.999, 0.9999];
+
+// Enough of a message to recognize it in the report.
+const shownCharacters = 70;
+
 const percent = (value: number) => `${Math.round(value * 100)} %`;
+
+function reportThreshold(outcomes: Outcome[], threshold: number, note: string): void {
+  const automatic = outcomes.filter((o) => o.confidence >= threshold);
+  const automaticRight = automatic.filter((o) => o.predicted === o.expected);
+  const mistakes = outcomes.filter((o) => o.predicted !== o.expected);
+  const reviewedMistakes = mistakes.filter((o) => o.confidence < threshold);
+  console.info(
+    `  threshold ${threshold}${note}: ${automatic.length} handled without review, ${automaticRight.length} of them right; ` +
+      `${reviewedMistakes.length} of ${mistakes.length} mistakes sent to review`,
+  );
+}
 
 function report(set: string, outcomes: Outcome[], threshold: number): void {
   const right = outcomes.filter((o) => o.predicted === o.expected);
-  const automatic = outcomes.filter((o) => o.confidence >= threshold);
-  const automaticRight = automatic.filter((o) => o.predicted === o.expected);
-  const reviewedMistakes = outcomes.filter(
-    (o) => o.confidence < threshold && o.predicted !== o.expected,
-  );
   const seconds = outcomes.map((o) => o.seconds).toSorted((a, b) => a - b);
   const separation = auroc(outcomes);
   console.info(`\n${set}: ${outcomes.length} messages`);
@@ -76,16 +89,17 @@ function report(set: string, outcomes: Outcome[], threshold: number): void {
   console.info(
     `  confidence separates right from wrong: AUROC ${separation === undefined ? "n/a" : separation.toFixed(2)}`,
   );
-  console.info(
-    `  threshold ${threshold}: ${automatic.length} handled without review, ${automaticRight.length} of them right; ` +
-      `${reviewedMistakes.length} of ${outcomes.length - right.length} mistakes sent to review`,
-  );
+  reportThreshold(outcomes, threshold, " (set)");
+  for (const compared of comparedThresholds) {
+    reportThreshold(outcomes, compared, "");
+  }
   console.info(
     `  time per message: median ${seconds[Math.floor(seconds.length / 2)]?.toFixed(0)} s, max ${seconds.at(-1)?.toFixed(0)} s`,
   );
   for (const o of outcomes.filter((outcome) => outcome.predicted !== outcome.expected)) {
     console.info(
-      `  mistake: ${o.expected} -> ${o.predicted} (confidence ${o.confidence.toFixed(2)})`,
+      `  mistake: ${o.expected} -> ${o.predicted} (confidence ${o.confidence.toFixed(4)}): ` +
+        o.text.replaceAll(/\s+/g, " ").slice(0, shownCharacters),
     );
   }
 }
@@ -115,6 +129,7 @@ for (const set of sets) {
       requests: values.alone ? [] : sample.requests,
     });
     outcomes.push({
+      text: sample.text,
       expected: sample.type,
       predicted: result.type,
       confidence: result.confidence,

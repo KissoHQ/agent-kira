@@ -186,6 +186,8 @@ export type ReviewReason =
   | "POSSIBLE_DUPLICATE"
   // The sender wrote about a request that was resolved or closed.
   | "REPLY_AFTER_CLOSING"
+  // A person took the message out of another request.
+  | "MOVED_MESSAGE"
   // The agent ended without filing the message, so the system filed it.
   | "UNHANDLED"
   // The message could not be read, so a person opens it where it arrived.

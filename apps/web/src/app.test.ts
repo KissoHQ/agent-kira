@@ -735,6 +735,18 @@ describe("pages", () => {
 const open = async (path: string, cookie: string) =>
   (await app.request(path, { headers: { cookie } })).text();
 
+// Another message of Bruno in the request.
+async function addMessage(reference: string, bodyText: string): Promise<string> {
+  const messageId = await storeMessage(getDatabase(), { sender: bruno, bodyText });
+  const turn = await prepareTurn(getAppDatabase(), {
+    messageId,
+    trust: "VERIFIED",
+    channelAddress: null,
+  });
+  await addMessageToRequest(getAppDatabase(), classified(turn), { reference });
+  return messageId;
+}
+
 // A request of Bruno that the comparison found close to another one.
 async function possibleDuplicate(original: string): Promise<string> {
   const { turn, reference } = await fileForBruno("Le bouton du portail ne marche plus.");
@@ -901,6 +913,48 @@ describe("actions", () => {
     expect(refused.map((response) => response.status)).toEqual([400, 400]);
     expect(await refused[0]?.text()).toContain("elle suit le statut de la demande");
     expect((await record(repeated)).status).toBe("NEW");
+  });
+
+  it("moves a message filed in the wrong request to a new one", async () => {
+    const cookie = await signIn();
+    const reference = await portalRequest("Le portail plante.");
+    expect(await open(`/requests/${reference}`, cookie)).not.toContain("Déplacer ce message");
+    const misplaced = await addMessage(reference, "Et la facture de mai est fausse.");
+    const page = await open(`/requests/${reference}`, cookie);
+
+    const response = await post(
+      `/requests/${reference}/messages/${misplaced}/move`,
+      { to: "", version: /name="version" value="([^"]+)"/.exec(page)?.[1] ?? "" },
+      { cookie },
+    );
+
+    expect(page).toContain(`action="/requests/${reference}/messages/${misplaced}/move"`);
+    expect(response.headers.get("location")).toBe("/requests/REQ-0002?done=moved");
+    expect((await record("REQ-0002")).messages).toMatchObject([{ id: misplaced }]);
+    expect(await open("/review", cookie)).toContain("Créée à partir d&#39;un message déplacé");
+    expect(await open(`/requests/${reference}`, cookie)).toContain("vers : REQ-0002");
+  });
+
+  it("says why a message cannot be moved", async () => {
+    const cookie = await signIn();
+    const reference = await portalRequest("Le portail plante.");
+    const [only] = (await record(reference)).messages;
+    const ofAlice = await requestToReview();
+    const move = async (message: string, to: string, version?: string) => {
+      const path = `/requests/${reference}/messages/${message}/move`;
+      const response = await post(path, version === undefined ? { to } : { to, version }, {
+        cookie,
+      });
+      return `${response.status} ${await response.text()}`;
+    };
+
+    expect(await move(only?.id ?? "", "")).toMatch(/^400 .*seul message reçu/s);
+    const second = await addMessage(reference, "Encore.");
+    expect(await move(second, ofAlice)).toMatch(/^400 .*celle d&#39;une autre personne/s);
+    expect(await move(second, "REQ-9999")).toMatch(/^400 .*destination introuvable/s);
+    expect(await move(second, "42")).toMatch(/^400 .*Référence invalide/s);
+    expect(await move(second, "", new Date(0).toISOString())).toMatch(/^409 /);
+    expect((await record(reference)).messages).toHaveLength(2);
   });
 
   it("refuses to mark as a duplicate a request that changed since the page was opened", async () => {

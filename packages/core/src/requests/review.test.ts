@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
 import { alice, bruno, classified, storeMessage } from "../../test/fixtures.ts";
-import { contacts, events, requests } from "../db/schema.ts";
+import { contacts, events, messages, requests } from "../db/schema.ts";
 import { seedDatabase } from "../db/seed.ts";
 import { unclassifiedTurn } from "./classified-turn.ts";
 import {
@@ -17,6 +17,7 @@ import {
 import {
   listReviewQueue,
   markDuplicate,
+  moveMessage,
   rejectDuplicate,
   type Reviewer,
   reviewPageSize,
@@ -521,6 +522,101 @@ describe("rejectDuplicate", () => {
       ok: false,
       error: "CHANGED",
     });
+  });
+});
+
+async function requestWithTwo(sender = bruno) {
+  const first = await createRequest(
+    getAppDatabase(),
+    classified(await turnFor(sender, "Le portail plante.")),
+    {},
+  );
+  const reference = first.ok ? first.value.request.reference : "";
+  const misplaced = classified(await turnFor(sender, "Et la facture de mai est fausse."));
+  await addMessageToRequest(getAppDatabase(), misplaced, { reference });
+  return { reference, messageId: misplaced.messageId };
+}
+
+const requestOf = async (messageId: string) => {
+  const [row] = await getDatabase()
+    .select({ number: requests.number })
+    .from(messages)
+    .innerJoin(requests, eq(requests.id, messages.requestId))
+    .where(eq(messages.id, messageId));
+  return row?.number;
+};
+
+const move = (input: { reference: string; messageId: string; to: string | null }) =>
+  moveMessage(getAppDatabase(), reviewer, input);
+
+describe("moveMessage", () => {
+  // A request of a person, with a second message about something else.
+
+  it("makes a new request of a message, for a person to complete", async () => {
+    const { reference, messageId } = await requestWithTwo();
+
+    const result = await moveMessage(getAppDatabase(), reviewer, {
+      reference,
+      messageId,
+      to: null,
+    });
+
+    expect(result).toMatchObject({
+      ok: true,
+      value: {
+        reference: "REQ-0002",
+        title: "Et la facture de mai est fausse.",
+        projectKey: "PORTAL",
+        needsReview: true,
+      },
+    });
+    expect(await requestOf(messageId)).toBe(2);
+    const [, created] = await getDatabase().select().from(requests).orderBy(requests.number);
+    const [contact] = await getDatabase()
+      .select({ id: contacts.id })
+      .from(contacts)
+      .where(eq(contacts.email, bruno));
+    expect(created?.requesterContactId).toBe(contact?.id);
+    expect(await dataOf("MESSAGE_MOVED")).toEqual([{ to: "REQ-0002" }]);
+    expect((await listReviewQueue(getAppDatabase())).items[0]?.reasons).toEqual(["MOVED_MESSAGE"]);
+  });
+
+  it("moves a message to another request of the same person", async () => {
+    const { reference, messageId } = await requestWithTwo();
+    const other = await requestWithTwo();
+
+    expect(
+      await moveMessage(getAppDatabase(), reviewer, { reference, messageId, to: other.reference }),
+    ).toMatchObject({ ok: true, value: { reference: other.reference } });
+    expect(await requestOf(messageId)).toBe(2);
+    expect(await dataOf("MESSAGE_ADDED")).toContainEqual({ from: reference });
+  });
+
+  it("never mixes two people, and never empties a request", async () => {
+    const { reference, messageId } = await requestWithTwo();
+    const ofAlice = await reviewedLater();
+    const [only] = await getDatabase()
+      .select({ id: messages.id })
+      .from(messages)
+      .where(eq(messages.sender, alice));
+
+    expect(await move({ reference, messageId, to: ofAlice })).toEqual({
+      ok: false,
+      error: "OTHER_PERSON",
+    });
+    expect(await move({ reference: ofAlice, messageId: only?.id ?? "", to: null })).toEqual({
+      ok: false,
+      error: "ONLY_MESSAGE",
+    });
+    expect(await move({ reference: ofAlice, messageId, to: null })).toEqual({
+      ok: false,
+      error: "MESSAGE_NOT_FOUND",
+    });
+    expect(await move({ reference, messageId, to: "REQ-9999" })).toEqual({
+      ok: false,
+      error: "TARGET_NOT_FOUND",
+    });
+    expect(await requestOf(messageId)).toBe(1);
   });
 });
 

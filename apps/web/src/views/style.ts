@@ -316,6 +316,9 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .reports { margin: 0; padding: 0; list-style: none; }
 .card p { margin: 0 0 12px; font-size: 13px; }
 .card form + form { margin-top: 8px; }
+.message details { margin-top: 10px; font-size: 12px; }
+.message summary { color: var(--text-secondary); cursor: pointer; }
+.message details form { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; margin-top: 8px; }
 
 /* Narrower screens: with the sidebar, the request page has room for one column only. */
 @media (max-width: 1200px) {

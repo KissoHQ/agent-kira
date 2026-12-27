@@ -70,6 +70,7 @@ const reviewReasonLabels: Record<string, string> = {
   UNREADABLE: "Message illisible, à ouvrir là où il est arrivé",
   QUESTION_FOR_TEAM: "Question transmise à l'équipe",
   REPLY_AFTER_CLOSING: "Nouveau message alors que la demande était terminée",
+  MOVED_MESSAGE: "Créée à partir d'un message déplacé",
 };
 
 // Reasons are stored as text in the history, so an unknown one is shown as it is.

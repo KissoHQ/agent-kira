@@ -22,6 +22,8 @@ import {
   listReviewQueue,
   markDuplicate,
   markDuplicateInput,
+  moveMessage,
+  moveMessageInput,
   openSession,
   pingDatabase,
   readinessCheckPeriodMs,
@@ -129,6 +131,14 @@ const changedMeanwhile =
 
 const followsOriginal =
   "Cette demande est un doublon : elle suit le statut de la demande d'origine. Changez celui-ci, ou indiquez que ce n'est pas un doublon.";
+
+const moveErrors = {
+  MESSAGE_NOT_FOUND: "Ce message n'est plus dans cette demande.",
+  TARGET_NOT_FOUND: "Demande de destination introuvable.",
+  ONLY_MESSAGE: "C'est le seul message reçu de cette demande : il ne peut pas être déplacé.",
+  OTHER_PERSON:
+    "Cette demande est celle d'une autre personne : les messages de deux personnes ne sont jamais mélangés.",
+} as const;
 
 const duplicateErrors = {
   NOT_FOUND: "Demande d'origine introuvable.",
@@ -499,6 +509,30 @@ export function createWebApp(options: WebAppOptions) {
         : showRequest(c, { error: "Cette demande n'est pas un doublon." }, 400);
     }
     return done(c, result.value.reference, "notDuplicate");
+  });
+
+  app.post("/requests/:reference/messages/:messageId/move", async (c) => {
+    const form = await c.req.parseBody();
+    const input = moveMessageInput.safeParse({
+      reference: c.req.param("reference"),
+      messageId: c.req.param("messageId"),
+      to: formValue(form, "to")?.trim().toUpperCase() ?? null,
+      version: formValue(form, "version"),
+    });
+    if (!input.success) {
+      return showRequest(c, { error: "Référence invalide : écrivez par exemple REQ-0042." }, 400);
+    }
+    const result = await moveMessage(db, { contactId: c.get("staff").contactId }, input.data);
+    if (!result.ok) {
+      if (result.error === "NOT_FOUND") {
+        return c.text("Request not found", 404);
+      }
+      return result.error === "CHANGED"
+        ? showRequest(c, { error: changedMeanwhile }, 409)
+        : showRequest(c, { error: moveErrors[result.error] }, 400);
+    }
+    // The person continues where the message now is.
+    return done(c, result.value.reference, "moved");
   });
 
   app.post("/requests/:reference/status", async (c) => {

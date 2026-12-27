@@ -23,6 +23,7 @@ export const notices = {
   reviewed: "Demande validée.",
   duplicate: "Demande marquée comme doublon : elle suit la demande d'origine.",
   notDuplicate: "Doublon écarté : la demande a de nouveau son propre statut.",
+  moved: "Message déplacé dans cette demande.",
   status: "Statut mis à jour.",
 } as const;
 
@@ -48,6 +49,8 @@ const detailLabels: Record<string, string> = {
   question: "question",
   duplicateOf: "doublon de",
   projectKey: "projet",
+  from: "depuis",
+  to: "vers",
 };
 const percentDetails = new Set(["confidence", "threshold"]);
 
@@ -291,10 +294,27 @@ function actions(record: RequestRecord, projects: { key: string; name: string }[
     ${record.duplicateConfirmed ? "" : statusCard(record)} ${isAsked ? "" : duplicateCard(record)}`;
 }
 
+// For a message filed in the wrong request. A request always keeps one message at least.
+function moveForm(record: RequestRecord, messageId: string): Fragment {
+  return html`<details>
+    <summary>Déplacer ce message</summary>
+    <form method="post" action="/requests/${record.reference}/messages/${messageId}/move">
+      ${seenVersion(record)}
+      <label>
+        Vers une autre demande de la même personne (vide : une nouvelle demande)
+        <input name="to" placeholder="REQ-0042" pattern="${referencePattern}" />
+      </label>
+      <button type="submit">Déplacer</button>
+    </form>
+  </details>`;
+}
+
 function messageList(view: ViewContext, record: RequestRecord): Fragment {
   if (record.messages.length === 0) {
     return html`<p class="muted">Aucun message.</p>`;
   }
+  const received = record.messages.filter((message) => message.direction === "INBOUND");
+  const hasSeveral = received.length > 1 || record.pageCount > 1;
   return html`${record.messages.map(
     (message) =>
       html`<article class="message ${message.direction === "OUTBOUND" ? "outbound" : ""}">
@@ -332,6 +352,7 @@ function messageList(view: ViewContext, record: RequestRecord): Fragment {
                   )}
                 </ul>`
         }
+        ${hasSeveral && message.direction === "INBOUND" ? moveForm(record, message.id) : ""}
       </article>`,
   )}`;
 }

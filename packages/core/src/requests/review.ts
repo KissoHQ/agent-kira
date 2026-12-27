@@ -1,9 +1,10 @@
-import { and, asc, count, desc, eq, inArray, isNotNull, not } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, isNotNull, isNull, not } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database, Transaction } from "../db/client.ts";
-import { events, projects, requests } from "../db/schema.ts";
-import { isBeyondLimit } from "./commands.ts";
+import { events, messages, projects, requests } from "../db/schema.ts";
+import { cutText } from "../messages/inbox.ts";
+import { descriptionLength, isBeyondLimit } from "./commands.ts";
 import { formatReference, parseReference } from "./reference.ts";
 import {
   type Author,
@@ -27,6 +28,8 @@ import {
 export interface Reviewer {
   contactId: string | null;
 }
+
+type MessageRow = typeof messages.$inferSelect;
 
 const reference = z.string().regex(/^REQ-\d{1,9}$/i);
 
@@ -61,7 +64,16 @@ export const rejectDuplicateInput = z.object({
   version: z.iso.datetime().optional(),
 });
 
+export const moveMessageInput = z.object({
+  reference,
+  messageId: z.uuid(),
+  // Null to make a new request of the message.
+  to: reference.nullable(),
+  version: z.iso.datetime().optional(),
+});
+
 export type RejectDuplicateInput = z.infer<typeof rejectDuplicateInput>;
+export type MoveMessageInput = z.infer<typeof moveMessageInput>;
 export type ReviewRequestInput = z.infer<typeof reviewRequestInput>;
 export type MarkDuplicateInput = z.infer<typeof markDuplicateInput>;
 
@@ -385,5 +397,135 @@ export function rejectDuplicate(
       await changeStatus(tx, request, "NEW", author);
     }
     return succeed(await view(tx, request.id));
+  });
+}
+
+const movedTitleLength = 80;
+
+// Whether the author of a message already writes in a request: they made it, or another message of
+// theirs is in it, such as one of a colleague on Slack.
+async function writesIn(tx: Transaction, message: MessageRow, request: RequestRow) {
+  if (message.authorContactId !== null && message.authorContactId === request.requesterContactId) {
+    return true;
+  }
+  const others = await tx.$count(
+    messages,
+    and(
+      eq(messages.requestId, request.id),
+      eq(messages.direction, "INBOUND"),
+      message.authorContactId === null
+        ? and(eq(messages.sender, message.sender), isNull(messages.authorContactId))
+        : eq(messages.authorContactId, message.authorContactId),
+    ),
+  );
+  return others > 0;
+}
+
+// The request that a person makes of a message filed in the wrong one. It waits for them: only the
+// text of the message is known.
+async function requestFromMessage(
+  tx: Transaction,
+  message: MessageRow,
+  source: RequestRow,
+  author: Author,
+): Promise<RequestRow> {
+  const text = (message.subject ?? message.bodyText).trim();
+  const title = cutText(text, movedTitleLength) || "Message déplacé";
+  const [created] = await tx
+    .insert(requests)
+    .values({
+      projectId: source.projectId,
+      requesterContactId: message.authorContactId,
+      type: "OTHER",
+      title,
+      description: cutText(message.bodyText, descriptionLength),
+      sourceChannel: message.channel,
+      needsReview: true,
+    })
+    .returning();
+  if (created === undefined) {
+    throw new Error("The request was not created");
+  }
+  const origin = { ...author, requestId: created.id, messageId: message.id };
+  await tx.insert(events).values([
+    { ...origin, type: "CREATED", data: { title } },
+    { ...origin, type: "REVIEW_REQUESTED", data: { reason: "MOVED_MESSAGE" } },
+  ]);
+  return created;
+}
+
+// A person takes a message out of a request it is not about, to another request of the same sender
+// or to a new one. The messages of two people are never mixed. Returns the request it is now in.
+export function moveMessage(
+  db: Database,
+  reviewer: Reviewer,
+  input: MoveMessageInput,
+): Promise<
+  Result<
+    RequestView,
+    | "NOT_FOUND"
+    | "CHANGED"
+    | "MESSAGE_NOT_FOUND"
+    | "TARGET_NOT_FOUND"
+    | "ONLY_MESSAGE"
+    | "OTHER_PERSON"
+  >
+> {
+  return db.transaction(async (tx) => {
+    // The message before the requests, as everywhere, so two actions cannot block each other.
+    const [message] = await tx
+      .select()
+      .from(messages)
+      .where(and(eq(messages.id, input.messageId), eq(messages.direction, "INBOUND")))
+      .for("update");
+    const numbers = [parseReference(input.reference), parseReference(input.to ?? "")];
+    const locked = await lockRequests(
+      tx,
+      numbers.filter((number) => number !== undefined),
+    );
+    const [source, target] = numbers.map((number) => locked.find((row) => row.number === number));
+    if (source === undefined) {
+      return fail("NOT_FOUND");
+    }
+    if (input.version !== undefined && source.updatedAt.getTime() !== Date.parse(input.version)) {
+      return fail("CHANGED");
+    }
+    if (message === undefined || message.requestId !== source.id) {
+      return fail("MESSAGE_NOT_FOUND");
+    }
+    if (input.to !== null && (target === undefined || target.id === source.id)) {
+      return fail("TARGET_NOT_FOUND");
+    }
+    const received = and(eq(messages.requestId, source.id), eq(messages.direction, "INBOUND"));
+    if ((await tx.$count(messages, received)) === 1) {
+      return fail("ONLY_MESSAGE");
+    }
+    if (target !== undefined && !(await writesIn(tx, message, target))) {
+      return fail("OTHER_PERSON");
+    }
+    const author = byPerson(reviewer);
+    const into = target ?? (await requestFromMessage(tx, message, source, author));
+    await tx.update(messages).set({ requestId: into.id }).where(eq(messages.id, message.id));
+    await tx
+      .update(requests)
+      .set({ updatedAt: new Date() })
+      .where(inArray(requests.id, [source.id, into.id]));
+    await tx.insert(events).values({
+      ...author,
+      requestId: source.id,
+      messageId: message.id,
+      type: "MESSAGE_MOVED",
+      data: { to: formatReference(into.number) },
+    });
+    if (target !== undefined) {
+      await tx.insert(events).values({
+        ...author,
+        requestId: target.id,
+        messageId: message.id,
+        type: "MESSAGE_ADDED",
+        data: { from: formatReference(source.number) },
+      });
+    }
+    return succeed(await view(tx, into.id));
   });
 }

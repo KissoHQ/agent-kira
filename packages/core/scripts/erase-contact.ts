@@ -60,11 +60,12 @@ try {
       process.exitCode = 1;
     } else {
       // Every file is tried: one that cannot be deleted, such as on a read-only folder, is listed,
-      // and the daily purge deletes it once no message refers to it.
+      // to be deleted by hand. The daily purge does it otherwise, but only once the file is as old as the
+      // retention period: until then, it cannot tell it from a file received since a copy put back.
       const { failed: left } = await deleteStoredFiles(attachmentsDir ?? "", erasure.storageRefs);
       if (left.length > 0) {
         console.error(
-          "The database is erased, but these files could not be deleted; the daily purge tries them again:",
+          "The database is erased, but these files could not be deleted. Delete them by hand: the daily purge only does it at the end of ATTACHMENT_RETENTION_DAYS.",
         );
         console.error(left.join("\n"));
         process.exitCode = 1;

@@ -174,7 +174,7 @@ describe("startEmailAdapter", () => {
 
     expect(mail.seen).toEqual([uid]);
     expect(mail.handled).toEqual([
-      { messageId: expect.any(String), trust: "VERIFIED", channelAddress: address },
+      { messageId: expect.any(String), trust: "VERIFIED", channelAddress: null },
     ]);
     expect(mail.sent).toEqual([
       {
@@ -321,6 +321,29 @@ describe("startEmailAdapter", () => {
       "shop-support@initech.example",
       null,
     ]);
+  });
+
+  it("uses the project of the agent's own address only for an email written to it", async () => {
+    const mail = await fakeMail(answered("ok"));
+    await seedDatabase(getDatabase());
+    const all = await getDatabase().select().from(projects);
+    await getDatabase()
+      .insert(projectChannels)
+      .values({
+        projectId: all.find(({ key }) => key === "SHOP")?.id ?? "",
+        channel: "EMAIL",
+        externalId: address,
+      });
+
+    await mail.receive({ to: address });
+    // Forwarded to the mailbox from an address no active project has.
+    await mail.receive({ to: "alias@acme.example", messageId: "<alias@acme.example>" });
+    await mail.receive({
+      to: `portal-support@initech.example, ${address}`,
+      messageId: "<both@acme.example>",
+    });
+
+    expect(mail.handled.map(({ channelAddress }) => channelAddress)).toEqual([address, null, null]);
   });
 
   it("uses an address dedicated to a project, such as a forwarded one", async () => {

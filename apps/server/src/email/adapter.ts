@@ -275,7 +275,6 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
     return sender && identityOf(email.from, sender);
   }
 
-  const ownAddress = options.address.toLowerCase();
   const inbox = createInbox<StoredEmail>({
     ...options,
     channel: "EMAIL",
@@ -287,8 +286,9 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
     identify: async ({ from, sender }) => sender && identityOf(from, sender),
     checkAgain,
     isUnreadable: (email) => email.isUnreadable,
-    // An address dedicated to a project, such as one forwarded to the agent's mailbox. An email sent to
-    // the addresses of several projects names none of them.
+    // The address the sender wrote to, when it is dedicated to a project: one forwarded to the agent's
+    // mailbox, or the one of the mailbox itself. Never an address they did not write to, whose project
+    // may be the one of another client. An email sent to the addresses of several projects names none.
     channelAddress: async ({ recipients }) => {
       const projects = new Map(
         [...(await projectsByAddress(db, "EMAIL"))].map(([address, id]) => [
@@ -296,10 +296,8 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
           id,
         ]),
       );
-      const dedicated = recipients.filter(
-        (address) => address !== ownAddress && projects.has(address),
-      );
-      const [address = ownAddress] = dedicated;
+      const dedicated = recipients.filter((address) => projects.has(address));
+      const [address = null] = dedicated;
       return new Set(dedicated.map((each) => projects.get(each))).size > 1 ? null : address;
     },
     answerAs,

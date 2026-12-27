@@ -159,7 +159,8 @@ body:has(.sign-in) main {
 .sign-in button { padding: 10px 14px; }
 
 /* Feedback after an action. */
-.notice, .error { padding: 8px 12px; border-radius: 8px; font-size: 13px; }
+.notice, .error, .warning { padding: 8px 12px; border-radius: 8px; font-size: 13px; }
+.warning { margin-bottom: 16px; color: var(--badge-yellow-txt); background: var(--badge-yellow-bg); }
 .notice { color: var(--badge-green-txt); background: var(--badge-green-bg); }
 .error { color: var(--badge-red-txt); background: var(--badge-red-bg); }
 

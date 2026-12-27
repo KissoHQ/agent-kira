@@ -65,7 +65,7 @@ function adminPage(
         )}
       </nav>
       ${feedbackOf(feedback)} ${body}`,
-    view.staff,
+    view,
     "admin",
   );
 }
@@ -640,7 +640,7 @@ export function accountPage(view: ViewContext, feedback: Feedback = {}): Fragmen
         </form>
         <p class="muted">Vos autres sessions se ferment ; celle-ci reste ouverte.</p>
       </section>`,
-    view.staff,
+    view,
     "account",
   );
 }
@@ -723,6 +723,6 @@ export function forbiddenPage(view: ViewContext): Fragment {
     "Accès refusé",
     html`<h1>Accès refusé</h1>
       <p>Cette page est réservée aux administrateurs.</p>`,
-    view.staff,
+    view,
   );
 }

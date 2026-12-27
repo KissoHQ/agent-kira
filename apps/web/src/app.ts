@@ -14,10 +14,12 @@ import {
   deviceLifetimeMs,
   deviceOf,
   type Database,
+  type EndingModel,
   findSession,
   getRequestRecord,
   getStoredAttachment,
   isKnownDevice,
+  listEndingModels,
   listProjects,
   listRequests,
   listRequestsInput,
@@ -85,7 +87,7 @@ export interface WebAppOptions {
 
 export type WebEnv = {
   Bindings: Partial<HttpBindings>;
-  Variables: { staff: StaffMember; sessionToken: string };
+  Variables: { staff: StaffMember; sessionToken: string; endingModels: EndingModel[] };
 };
 type Env = WebEnv;
 
@@ -226,7 +228,11 @@ export function createWebApp(options: WebAppOptions) {
   const trustProxy = options.trustProxy ?? false;
   const formatDate = dateFormatter(options.timeZone);
   const app = new Hono<Env>();
-  const view = (c: Context<Env>): ViewContext => ({ staff: c.get("staff"), formatDate });
+  const view = (c: Context<Env>): ViewContext => ({
+    staff: c.get("staff"),
+    formatDate,
+    endingModels: c.get("endingModels"),
+  });
   const render = (
     c: Context<Env>,
     fragment: Fragment,
@@ -377,6 +383,10 @@ export function createWebApp(options: WebAppOptions) {
     }
     c.set("staff", staff);
     c.set("sessionToken", token);
+    c.set(
+      "endingModels",
+      staff.role === "ADMIN" ? await listEndingModels(db, options.timeZone) : [],
+    );
     return next();
   });
 

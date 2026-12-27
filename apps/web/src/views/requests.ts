@@ -170,7 +170,7 @@ export function requestListPage(
             : ""
         }
       </div>`,
-    view.staff,
+    view,
     "requests",
   );
 }
@@ -289,7 +289,7 @@ export function reviewQueuePage(
           : ""
       }
       ${gatheredCard(gathered)}`,
-    view.staff,
+    view,
     "review",
   );
 }

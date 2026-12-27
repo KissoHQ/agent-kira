@@ -308,6 +308,8 @@ Two roles share the interface:
 | Member        | Handle the requests, and change their own password under "Mon compte"                                                                                                                                       |
 | Administrator | Also manage, under "Administration": the clients, their projects, the contacts and their projects, the channels dedicated to a project, the accounts of the team, and the files attached through the widget |
 
+When the service of the OpenAI kind that runs a model announces its end (`shutdown_date` in its list of models), a banner tells the administrators on every page, three days before, two days before and the day before. It says what stops working and which setting to change: `OPENAI_MODEL` or `EMBEDDING_MODEL`, then a restart of the server and the agent. With another embedding model, the help articles are imported again. Some services never announce an end: nothing is then shown.
+
 Nothing is deleted: a client or a project that ends is archived, a contact or an account is disabled, so the history of the requests stays whole. Every change to an account of the team asks the own password of the administrator again, and every action of the administration is written to the logs with who did it. The key of a project never changes once created: the widget, the channels and the commands name it. A session ends after 8 hours, or after 1 hour without use. The choices and protections of the interface are described in [decision 008](docs/decisions/008-web-interface.md).
 
 ## Knowledge base

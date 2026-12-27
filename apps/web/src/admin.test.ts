@@ -11,6 +11,7 @@ import {
   listProjectRows,
   listStaff,
   listStoredFiles,
+  modelEnds,
   saveStaffAccount,
 } from "@request-agent/core";
 import {
@@ -70,6 +71,43 @@ async function signIn(email: string): Promise<string> {
 }
 
 const get = async (path: string, cookie: string) => app.request(path, { headers: { cookie } });
+
+// The calendar day of the team, this many days from now, such as 2027-01-14.
+function dayIn(days: number): string {
+  const today = new Date(new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Paris" }).format());
+  today.setUTCDate(today.getUTCDate() + days);
+  return today.toISOString().slice(0, 10);
+}
+
+describe("the end of a model", () => {
+  it("is told to the administrators on every page, never to a member", async () => {
+    await getDatabase()
+      .insert(modelEnds)
+      .values([
+        {
+          use: "CHAT",
+          model: "gpt-old",
+          endsOn: dayIn(3),
+        },
+        {
+          use: "EMBEDDING",
+          model: "embedding-old",
+          endsOn: dayIn(1),
+        },
+      ]);
+    const [eve, dana] = await Promise.all([signIn(admin), signIn(member)]);
+
+    for (const path of ["/", "/review", "/admin/organizations", "/account"]) {
+      // oxlint-disable-next-line no-await-in-loop
+      const text = await (await get(path, eve)).text();
+      expect(text).toContain("Le modèle d'IA gpt-old s'arrête dans 3 jours");
+      expect(text).toContain("OPENAI_MODEL");
+      expect(text).toContain("embedding-old s'arrête demain");
+      // oxlint-disable-next-line no-await-in-loop
+      expect(await (await get(path, dana)).text()).not.toContain("gpt-old");
+    }
+  });
+});
 
 describe("access to the administration", () => {
   it("is refused to a member, who sees no link to it", async () => {

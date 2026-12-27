@@ -1,4 +1,4 @@
-import type { StaffMember } from "@request-agent/core";
+import type { EndingModel, ModelUse, StaffMember } from "@request-agent/core";
 import { html } from "hono/html";
 
 // Every value placed in a template with ${} is escaped by Hono, including the text of messages
@@ -8,6 +8,8 @@ export type Fragment = ReturnType<typeof html>;
 export interface ViewContext {
   staff: StaffMember;
   formatDate: (iso: string) => string;
+  // The models that stop in the next days, given to the administrators only.
+  endingModels: EndingModel[];
 }
 
 // Page of the navigation that is open, marked for the screen readers and the stylesheet.
@@ -16,12 +18,45 @@ export type Section = "requests" | "review" | "admin" | "account";
 const current = (section: Section, active: Section | undefined) =>
   section === active ? html`aria-current="page"` : "";
 
+// What stops with a model, and the setting that names it, for someone who is not a developer.
+const endingModelTexts: Record<ModelUse, { effect: string; setting: string; after: string }> = {
+  CHAT: {
+    effect:
+      "Ensuite, KIRA ne pourra plus lire les messages ni y répondre seule : ils seront enregistrés, mais chacun attendra une personne de l'équipe.",
+    setting: "OPENAI_MODEL",
+    after: "",
+  },
+  EMBEDDING: {
+    effect:
+      "Ensuite, KIRA ne pourra plus chercher dans les articles d'aide, et repérera moins bien les demandes en double.",
+    setting: "EMBEDDING_MODEL",
+    after: " Les articles d'aide devront ensuite être importés de nouveau.",
+  },
+};
+
+// The day alone, with no time: the same in every time zone.
+const longDate = new Intl.DateTimeFormat("fr-FR", { dateStyle: "long", timeZone: "UTC" });
+
+function endingModelNotice({ use, model, endsOn, daysLeft }: EndingModel): Fragment {
+  const { effect, setting, after } = endingModelTexts[use];
+  const left = daysLeft === 1 ? "demain" : `dans ${daysLeft} jours`;
+  return html`<div class="warning" role="status">
+    <strong
+      >Le modèle d'IA ${model} s'arrête ${left}, le ${longDate.format(new Date(endsOn))}.</strong
+    >
+    ${effect}<br />
+    À faire avant : demander à la personne qui gère le serveur de choisir un autre modèle (réglage
+    ${setting}).${after}
+  </div>`;
+}
+
 export function page(
   title: string,
   body: Fragment,
-  staff?: StaffMember,
+  view?: ViewContext,
   active?: Section,
 ): Fragment {
+  const staff = view?.staff;
   return html`<!doctype html>
     <html lang="fr">
       <head>
@@ -55,7 +90,7 @@ export function page(
                 </form>
               </header>`
         }
-        <main>${body}</main>
+        <main>${view?.endingModels.map(endingModelNotice) ?? ""}${body}</main>
       </body>
     </html>`;
 }

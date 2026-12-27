@@ -436,6 +436,6 @@ export function requestPage(
           ${actions(record, projects)}
         </aside>
       </div>`,
-    view.staff,
+    view,
   );
 }

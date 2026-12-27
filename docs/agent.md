@@ -69,17 +69,17 @@ The priority stays empty when the message does not tell enough to estimate it.
 
 A new request waits for a person (`needs_review`) when at least one of these is true:
 
-| Reason               | When                                                                                |
-| -------------------- | ----------------------------------------------------------------------------------- |
-| `LOW_CONFIDENCE`     | The confidence of the classification is below the threshold, 0.8 by default         |
-| `PROJECT_AMBIGUOUS`  | Several projects are possible                                                       |
-| `PROJECT_UNKNOWN`    | No project could be identified                                                      |
-| `UNVERIFIED_SENDER`  | The channel could not verify who sent the message                                   |
-| `POSSIBLE_DUPLICATE` | The message may repeat an open request, without enough confidence to add it there   |
-| `UNHANDLED`          | The agent did not file the message, or it could not be handled after three attempts |
-| `TOO_MANY_MESSAGES`  | Its sender, or strangers together, wrote more than the model is given               |
-| `UNREADABLE`         | The email could not be read: the request tells how to find it in the mailbox        |
-| `QUESTION_FOR_TEAM`  | The agent passed a question or a wish of the sender to the team                     |
+| Reason               | When                                                                                                                |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `LOW_CONFIDENCE`     | The confidence of the classification is below the threshold, 0.8 by default                                         |
+| `PROJECT_AMBIGUOUS`  | Several projects are possible                                                                                       |
+| `PROJECT_UNKNOWN`    | No project could be identified                                                                                      |
+| `UNVERIFIED_SENDER`  | The channel could not verify who sent the message                                                                   |
+| `POSSIBLE_DUPLICATE` | The message may repeat an open request, without enough confidence to add it there                                   |
+| `UNHANDLED`          | The agent did not file the message, or it could not be handled after three attempts                                 |
+| `TOO_MANY_MESSAGES`  | Its sender, or strangers together, wrote more than the model is given. These requests come last in the review queue |
+| `UNREADABLE`         | The email could not be read: the request tells how to find it in the mailbox                                        |
+| `QUESTION_FOR_TEAM`  | The agent passed a question or a wish of the sender to the team                                                     |
 
 The threshold is set with `CLASSIFICATION_REVIEW_THRESHOLD`, between 0 and 1. The code decides the review, never the model.
 

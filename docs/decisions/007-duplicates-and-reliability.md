@@ -67,14 +67,18 @@ A model on this machine (Ollama) answers one call at a time. So all the channels
 
 Each message costs several calls to the model. With a paid model, a stranger who writes thousands of emails spends the money of the company; with a local one, they keep the machine busy for days.
 
-| Option                                                                                                           | Assessment                                                    |
-| ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| No limit                                                                                                         | Anyone who knows the address decides what the model costs     |
-| Refuse the messages beyond a limit                                                                               | A real request sent on the day of a flood is lost             |
-| A limit for each sender only                                                                                     | A stranger writes from as many addresses as they want         |
-| **A limit for each sender, each domain and all the strangers; beyond, a request for the team without the model** | **Chosen.** Nothing is lost, and the cost of a day is bounded |
+| Option                                                                                                           | Assessment                                                               |
+| ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| No limit                                                                                                         | Anyone who knows the address decides what the model costs                |
+| Refuse the messages beyond a limit                                                                               | A real request sent on the day of a flood is lost                        |
+| A limit for each sender only                                                                                     | A stranger writes from as many addresses as they want                    |
+| **A limit for each sender, each domain and all the strangers; beyond, a request for the team without the model** | **Chosen.** Nothing is lost, and what strangers cost in a day is bounded |
 
-On each channel, a day allows 20 messages of one stranger, 100 of one domain and 500 of all of them. The verified senders and the others are counted apart, so writing under the name of a client does not use up the share of this client. The people the company knows are never counted with strangers: their limit, 100 messages an hour each, only stops two programs that answer each other. A message is counted once, whatever the number of attempts, and `+` parts, or dots at Gmail, do not make another sender. The counts are in memory: a restart clears them, which gives a day of messages again at most.
+On each channel, a day allows 20 messages of one stranger, 100 of one company domain and 500 of all of them. The verified people of a public mail service, such as Gmail, have nothing in common: they do not share the limit of a domain. In the widget, a stranger only types their email, which proves nothing: their network address counts in place of the domain. The verified senders and the others are counted apart, so writing under the name of a client does not use up the share of this client. The people the company knows are never counted with strangers: their limit, 100 messages an hour each, only stops two programs that answer each other. A message is counted once, whatever the number of attempts, and `+` parts, or dots at Gmail, do not make another sender. The log tells once in a period that a limit is reached. The counts are in memory: a restart clears them, which gives a day of messages again at most.
+
+A flood must not hide the other requests either. The messages of one sender beyond the limit join the open request of their conversation, or the one that gathers those of their day, and the requests made of them come after all the others in the review queue. Someone who writes from thousands of addresses still leaves as many requests at the end of the queue, which are closed one by one.
+
+The answers have limits of their own, since a mail service closes a mailbox that sends too much: [500 emails a day at Gmail](https://support.google.com/mail/answer/22839). Strangers get 250 of them at most, so a flood does not deprive the people the company knows of their answers. When the service still refuses for the day (`550 5.4.5`), the answer is sent again later.
 
 ## Consequences
 

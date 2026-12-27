@@ -5,10 +5,11 @@
 # others. Inside this network, the database is reached as postgres:5432: DATABASE_URL, APP_DATABASE_URL
 # and SERVER_DATABASE_URL name that host. The widget of the server and the web interface are reached
 # through the network of Docker only, by a reverse proxy that serves them over HTTPS: Traefik with
-# Dokploy, or compose.host-proxy.yaml for a proxy installed on the server itself. The agent is reached by
-# the server only, as agent:4120. The models run elsewhere, at the services named in .env (Ollama, or an
-# API of the OpenAI kind). Each service runs once: the server and the web interface keep counts in memory,
-# and the agent keeps its sessions in its own volume.
+# Dokploy, or compose.host-proxy.yaml for a proxy installed on the server itself. The agent opens
+# no port outside this network, and answers the messages of the server only, by its password. The models
+# run elsewhere, at the services named in .env (Ollama, or an API of the OpenAI kind). Each service runs
+# once: the server and the web interface keep counts in memory, and the agent keeps its sessions in its
+# own volume.
 name: kira
 
 # Without a limit, the logs of Docker grow until the disk is full. At most 50 MB for each service.
@@ -173,8 +174,8 @@ services:
       SERVER_DATABASE_URL: ${SERVER_DATABASE_URL:?SERVER_DATABASE_URL must be set in .env}
       AGENT_PASSWORD: ${AGENT_PASSWORD:?AGENT_PASSWORD must be set in .env}
     volumes:
-      # The session of each message while it is handled, so a restart resumes it. eve deletes a
-      # session once its message is handled.
+      # The session of each message while it is handled. eve deletes it once the message is handled, and
+      # the next attempt at a message that was cut starts by ending the session left.
       - agent-sessions:/app/.eve
     stop_grace_period: 30s
     expose:

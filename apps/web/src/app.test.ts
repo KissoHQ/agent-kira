@@ -451,6 +451,7 @@ describe("sign-in", () => {
     const response = await post("/login", { email, password: "x".repeat(100_000) });
 
     expect(response.status).toBe(413);
+    expect(await response.text()).toContain("Formulaire trop long");
     expect(response.headers.get("set-cookie")).toBe(null);
   });
 
@@ -1137,6 +1138,7 @@ describe("attachments", () => {
     const response = await app.request(`/attachments/${files.stored}`, { headers: { cookie } });
 
     expect(response.status).toBe(500);
+    expect(await response.text()).toContain("Une erreur s&#39;est produite");
     expect(errors).toHaveLength(1);
   });
 

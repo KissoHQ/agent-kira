@@ -484,6 +484,7 @@ agent-kira/
 │           ├── reliable-handling.ts  Retries, and filing for a person after the last failure
 │           ├── retry.ts            Waits before reaching again a service that is down
 │           ├── readiness.ts        /health and /ready: database, model, agent and channels
+│           ├── model-ends.ts       Asks each day when the service will stop a model in use
 │           ├── scenarios.test.ts   Email → Agent → Request and Slack → Agent → Request, end to end
 │           ├── email/
 │           │   ├── parse.ts        Reads an email in a process of its own, with a time limit
@@ -542,6 +543,7 @@ agent-kira/
 │       │   │   └── membership.ts   Whether a person works on a project
 │       │   ├── admin/
 │       │   │   ├── catalog.ts      Organizations, projects and their channels
+│       │   │   ├── model-ends.ts   When the service stops a model, and who is told
 │       │   │   └── people.ts       Contacts and the projects they work on
 │       │   ├── privacy/
 │       │   │   └── erase.ts        Erasure of a person, and purge of old data

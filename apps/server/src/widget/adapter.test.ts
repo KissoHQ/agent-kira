@@ -175,6 +175,13 @@ describe("the widget channel", () => {
 
     expect(response.headers.get("content-type")).toContain("text/javascript");
     expect(await response.text()).toContain("attachShadow");
+
+    // A browser that has it already does not get it again until it changes.
+    const again = await app.request("/widget/widget.js", {
+      headers: { "If-None-Match": response.headers.get("etag") ?? "" },
+    });
+    expect(response.headers.get("cache-control")).toBe("no-cache");
+    expect(again.status).toBe(304);
   });
 
   it("stores a message of a signed-in person with its file, and hands it to the agent as verified", async () => {

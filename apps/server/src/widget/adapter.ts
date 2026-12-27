@@ -15,6 +15,7 @@ import {
 } from "@request-agent/core";
 import { type Context, Hono } from "hono";
 import { cors } from "hono/cors";
+import { etag } from "hono/etag";
 import { z } from "zod";
 
 import { statusLabels } from "../agent/reply.ts";
@@ -93,6 +94,8 @@ const newMessageForm = z.object({
     .optional(),
 });
 const replyForm = z.object({ text, id: messageKey, ...signatureFields });
+
+const scriptPath = "/widget/widget.js";
 
 // The signed identity of the person, also sent apart from the message: it gives them a place among the
 // people the applications know before the message is read. It never makes a message verified.
@@ -522,14 +525,14 @@ export async function createWidgetApp(options: WidgetOptions) {
     cors({ origin: options.allowedOrigins, allowMethods: ["GET", "POST"], maxAge: 600 }),
   );
 
-  // The conversations are private: no browser or proxy keeps them. The script is asked again each time,
-  // so it always speaks with this version of the server.
+  // The conversations are private: no browser or proxy keeps them. A browser keeps the script, and asks
+  // each time whether it changed, so it always speaks with this version of the server.
   app.use("/widget/*", async (c, next) => {
     await next();
-    c.header("Cache-Control", "no-store");
+    c.header("Cache-Control", c.req.path === scriptPath ? "no-cache" : "no-store");
   });
 
-  app.get("/widget/widget.js", (c) =>
+  app.get(scriptPath, etag(), (c) =>
     c.body(widgetScript, 200, { "Content-Type": "text/javascript; charset=utf-8" }),
   );
 

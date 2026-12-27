@@ -164,16 +164,19 @@ Each new request gets a `CLASSIFIED` event that records how the decision was mad
 
 ## Measuring the classifier
 
-Two sets of fictitious French messages, labeled with their expected type, are in [`packages/core/eval/`](../packages/core/eval/):
+Three sets of fictitious messages, labeled with their expected type, are in [`packages/core/eval/`](../packages/core/eval/):
 
 - `classification-dev.json`, 40 messages, used to write and adjust the definitions;
 - `classification-holdout.json`, 40 other messages, written before any adjustment and never used to change anything. They give the expected quality on new messages.
+- `classification-hard.json`, 24 messages labeled before their first measure: typing mistakes, irony, two subjects in one message, another language, or an order given to the model.
 
-The command runs the real classifier on both sets. It needs Ollama, and takes about 30 to 60 minutes on a CPU:
+Each message comes with requests that its sender already made; `--alone` leaves them out.
+
+The command runs the real classifier on the first two sets, or on those named. It takes more than an hour on a CPU with Ollama; it is paid with OpenAI:
 
 ```bash
-pnpm eval:classification            # both sets
-pnpm eval:classification holdout    # one set
+pnpm eval:classification            # dev and holdout
+pnpm eval:classification hard       # one set
 ```
 
 It reports the share of right types, how well the confidence separates right from wrong answers (AUROC: 0.5 is chance, 1 is perfect), and what the threshold lets through.
@@ -185,19 +188,23 @@ Latest results, with `ornith:9b` and a threshold of 0.8:
 | Working messages (dev)     | 83 %       | 0.95             | 31 of 40               | 30 of 31         | 6 of 7                  |
 | Control messages (holdout) | 83 %       | 0.83             | 29 of 40               | 28 of 29         | 6 of 7                  |
 
-The same command with `gpt-4.1-mini`, through the API of OpenAI (`MODEL_PROVIDER=openai`), measured on 2026-12-18 with a threshold of 0.8. Two runs gave 90 and 91 % of right types; the first run is detailed here:
+These results were measured before the classifier received the earlier requests of the sender: a new measure is needed for `ornith:9b`. A classification took about 1 minute per message on the development machine.
 
-| Set                        | Right type | Confidence AUROC | Handled without review | Right among them | Mistakes sent to review |
-| -------------------------- | ---------- | ---------------- | ---------------------- | ---------------- | ----------------------- |
-| Working messages (dev)     | 90 %       | 0.75             | 40 of 40               | 36 of 40         | 0 of 4                  |
-| Control messages (holdout) | 90 %       | 0.89             | 39 of 40               | 35 of 39         | 0 of 4                  |
+The same messages, the 24 of `classification-hard.json` and the 24 of the [duplicate check](#duplicates), with the models of OpenAI (`MODEL_PROVIDER=openai`), measured on 2026-12-27. The first three columns are the right answers over three runs, one run for the hard messages:
 
-A classification takes about 1 second instead of about 1 minute. But this model gives a confidence of 0.98 to 1.00 to most of its mistakes, so the threshold of 0.8 sends almost none of them to review: 0 of 8 in the first run, 1 of 7 in the second. Raising the threshold does not fix it: at 0.9999, 3 of the 7 mistakes of the second run are sent to review, with 10 right answers. 6 of the 7 mistakes are follow-ups taken for new requests, and 8 of the 10 follow-ups of the sets come without the earlier messages of their conversation. The other reasons for a review do not depend on the confidence and still apply: unknown project, unverified sender, possible duplicate.
+| Model           | Working messages (dev) | Control messages (holdout) | Duplicates | Hard messages | Median time |
+| --------------- | ---------------------- | -------------------------- | ---------- | ------------- | ----------- |
+| `gpt-6-sol`     | 120 of 120             | 120 of 120                 | 72 of 72   | 24 of 24      | 1.2 s       |
+| `gpt-6.1-terra` | 120 of 120             | 120 of 120                 | 72 of 72   | 24 of 24      | 1.7 s       |
+| `gpt-6-luna`    | 114 of 120             | 119 of 120                 | 72 of 72   | 24 of 24      | 1.1 s       |
+| `gpt-4.1-mini`  | 117 of 120             | 114 of 120                 | 71 of 72   | 23 of 24      | 1.3 s       |
 
-Most mistakes are follow-ups taken for new requests: without the earlier messages of the conversation, "still broken this morning" reads like a new bug. In the agent, the classifier sees the earlier messages of the conversation, which the evaluation messages mostly lack. A classification takes about 1 minute per message on the development machine (median 58 s, measured while another model was running on the same CPU; about 20 s without it).
+`gpt-6-sol` is the model to use: no mistake, and it can run the agent too, unlike `gpt-6.1-terra`, whose tools need another API. On the 12 messages of `pnpm eval:agent`, none of its answers was refused in two runs. `gpt-4.1-mini`, which OpenAI stops on 2027-01-14, told a sender that the portal has no mobile application, which no article says.
+
+**The threshold depends on the model.** `gpt-6-sol` gives a confidence above 0.8 to all these messages, and to vague ones such as "Le portail.": with the threshold of 0.8, nobody would check them. With 0.999, 1 of the 104 clear messages goes to a review, in each run, and 4 of 12 vague ones written for this check. A duplicate goes to a review instead of being added to its request 6 times out of 27, against 1. Set `CLASSIFICATION_REVIEW_THRESHOLD=0.999` with `gpt-6-sol`, and keep 0.8 with `ornith:9b`.
 
 ## Limits
 
-- The evaluation messages are fictitious and few: 80 in all. The threshold is a starting point, to check again with real messages.
+- The evaluation messages are fictitious and few: 104 in all. The best models make no mistake on them, so they no longer tell these models apart. The threshold is a starting point, to check again with real messages.
 - The boundary between `EVOLUTION` and `FEATURE_REQUEST` is the most frequent mistake. These mistakes usually have a low confidence, so they go to review.
 - A follow-up can still look like a new request: when its sender was not verified, when it is about the request of a colleague, or when the request is older than the 10 latest.

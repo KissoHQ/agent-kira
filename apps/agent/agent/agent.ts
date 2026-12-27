@@ -25,7 +25,7 @@ function ollamaModel() {
   return ollama(process.env.OLLAMA_MODEL ?? "ornith:9b");
 }
 
-const openAIModelName = process.env.OPENAI_MODEL || "gpt-4.1-mini";
+const openAIModelName = process.env.OPENAI_MODEL || "gpt-6-sol";
 
 function openAIModel() {
   const openai = createOpenAICompatible({

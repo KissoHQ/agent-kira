@@ -30,7 +30,7 @@ The classifier only writes a title and a summary. A full description made its an
 
 ## Review threshold
 
-A request waits for a person when its confidence is below 0.8, when its project is ambiguous or unknown, or when its sender is unverified. The threshold can be changed with `CLASSIFICATION_REVIEW_THRESHOLD`.
+A request waits for a person when its confidence is below 0.8, when its project is ambiguous or unknown, or when its sender is unverified. The threshold can be changed with `CLASSIFICATION_REVIEW_THRESHOLD`: 0.8 was chosen for `ornith:9b`, and `gpt-6-sol` needs 0.999 ([measures](../agent.md#measuring-the-classifier)).
 
 Measured with `pnpm eval:classification` on two sets of 40 fictitious messages. The working set was used to adjust the type definitions. The control set was written before any adjustment and measured once, with the final instructions:
 

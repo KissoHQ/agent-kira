@@ -75,6 +75,8 @@ export interface InboxOptions<Message> extends RetryDelays {
   checkAgain?: (message: Message, messageId: string) => Promise<Identity | undefined>;
   // Whether the message could not be read: it goes to the team, without the agent.
   isUnreadable?: (message: Message) => boolean;
+  // The network address of a sender who only typed who they are, counted in place of their domain.
+  networkAddress?: (messageId: string) => string | undefined;
   // Slack channel or email address the message was sent to, to recognize a dedicated channel.
   channelAddress: (message: Message) => string | null;
   // How to send the answer kept with a handled message. Undefined when it must not be sent.
@@ -110,7 +112,13 @@ export function createInbox<Message>(options: InboxOptions<Message>) {
     options.sendRetryDelaysMs,
     unrecordedDelayMs,
   );
-  const quota = createAgentQuota();
+  const quota = createAgentQuota({
+    onLimit: (limit) => {
+      logger.info(
+        `The limit "${limit}" of the ${channel} messages given to the model is reached: the next ones go to the team`,
+      );
+    },
+  });
   // The messages between their reception and the end of their handling, so one given twice, such as
   // by a mail server read again, is handled once.
   const held = new Set<string>();
@@ -205,7 +213,8 @@ export function createInbox<Message>(options: InboxOptions<Message>) {
       if (options.isUnreadable?.(message) === true) {
         return "UNREADABLE";
       }
-      return quota.take(sender, identity) ? undefined : "TOO_MANY_MESSAGES";
+      const isAllowed = quota.take(sender, identity, options.networkAddress?.(messageId));
+      return isAllowed ? undefined : "TOO_MANY_MESSAGES";
     }
     queue.push({ lane: identity.isKnown ? lanes.known : lanes.unknown, sender }, async () => {
       const message = await loadUnhandled(messageId);

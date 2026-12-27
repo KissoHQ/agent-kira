@@ -37,6 +37,38 @@ export function addressIn(mailbox: { address?: string }, text: string | undefine
   return usualAddress(mailbox.address || nameThenAddress.exec(text ?? "")?.[1] || "");
 }
 
+export const domainOf = (address: string) =>
+  address.slice(address.lastIndexOf("@") + 1).toLowerCase();
+
+// Mail services open to everyone: their addresses have nothing in common but the service.
+const publicDomains = new Set([
+  "aol.com",
+  "bbox.fr",
+  "free.fr",
+  "gmail.com",
+  "gmx.com",
+  "gmx.fr",
+  "hotmail.com",
+  "hotmail.fr",
+  "icloud.com",
+  "laposte.net",
+  "live.com",
+  "live.fr",
+  "mail.com",
+  "me.com",
+  "msn.com",
+  "orange.fr",
+  "outlook.com",
+  "outlook.fr",
+  "proton.me",
+  "protonmail.com",
+  "sfr.fr",
+  "wanadoo.fr",
+  "yahoo.com",
+  "yahoo.fr",
+]);
+export const isPublicDomain = (domain: string) => publicDomains.has(domain);
+
 // One way to write the addresses that lead to the same mailbox: without what follows a "+" and, at
 // Gmail, without dots.
 export function mailboxOf(address: string): string {

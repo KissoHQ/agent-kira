@@ -2,7 +2,7 @@ import type { Readable } from "node:stream";
 
 import type { Trust } from "@request-agent/core";
 
-import { mailboxOf, usualDomain } from "./address.ts";
+import { domainOf, mailboxOf, usualDomain } from "./address.ts";
 import type { ParsedEmail } from "./parse.ts";
 import { checkSignature } from "./signature.ts";
 
@@ -18,8 +18,6 @@ export interface TrustSettings {
 
 const header = (email: Pick<ParsedEmail, "headers">, key: string) =>
   email.headers.find((field) => field.key.toLowerCase() === key)?.value;
-
-const domainOf = (address: string) => address.slice(address.lastIndexOf("@") + 1).toLowerCase();
 
 // Splits an Authentication-Results header into its parts (RFC 8601, section 2.2): the name of the
 // server, then one part per result. The receiving server copies there what the sender chose, such as

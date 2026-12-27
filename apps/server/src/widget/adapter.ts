@@ -243,6 +243,8 @@ export async function createWidgetApp(options: WidgetOptions) {
         },
       });
     },
+    // An email typed by a stranger proves nothing. Unknown for a message left by a restart.
+    networkAddress: (messageId) => held.get(messageId)?.sender ?? undefined,
     // Gives back the place of the message among the waiting ones.
     onHandled: (messageId) => {
       const place = held.get(messageId);

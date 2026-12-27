@@ -6,8 +6,11 @@ import { join } from "node:path";
 
 import {
   attachments,
+  contacts,
   events,
   messages,
+  projectContacts,
+  projects,
   requests,
   type Database,
   storeInboundMessage,
@@ -37,6 +40,7 @@ import {
   maxWaitingMessages,
   maxWaitingPerSender,
   messageRate,
+  readRate,
 } from "./admission.ts";
 import { signIdentity } from "./identity.ts";
 import { listenForWidget } from "./start.ts";
@@ -103,6 +107,19 @@ function signed(email = bruno) {
     expires: String(identity.expires),
     signature: identity.signature,
   };
+}
+
+// More people of the client who work on the project of the portal.
+async function addColleagues(emails: string[]): Promise<void> {
+  const rows = await getDatabase().select({ id: projects.id, key: projects.key }).from(projects);
+  const projectId = rows.find(({ key }) => key === "PORTAL")?.id ?? "";
+  const added = await getDatabase()
+    .insert(contacts)
+    .values(emails.map((email) => ({ email })))
+    .returning({ id: contacts.id });
+  await getDatabase()
+    .insert(projectContacts)
+    .values(added.map(({ id }) => ({ contactId: id, projectId })));
 }
 
 // A message without files, with its size, as a browser sends it.
@@ -401,10 +418,16 @@ describe("the widget channel", () => {
     const preflight = (origin: string) =>
       app.request("/widget/messages", {
         method: "OPTIONS",
-        headers: { origin, "access-control-request-method": "POST" },
+        headers: {
+          origin,
+          "access-control-request-method": "POST",
+          "access-control-request-headers": identityHeader,
+        },
       });
 
-    expect((await preflight(portal)).headers.get("access-control-allow-origin")).toBe(portal);
+    const allowed = await preflight(portal);
+    expect(allowed.headers.get("access-control-allow-origin")).toBe(portal);
+    expect(allowed.headers.get("access-control-allow-headers")).toBe(identityHeader);
     expect(
       (await preflight("https://evil.example")).headers.get("access-control-allow-origin"),
     ).toBe(null);
@@ -450,6 +473,71 @@ describe("the widget channel", () => {
     expect((await send("203.0.113.7", { ...signed(), email: "eve@evil.example" })).status).toBe(
       503,
     );
+  });
+
+  it("lets the colleagues of one company write together from one network address", async () => {
+    const widget = await widgetFor(() => new Promise(() => undefined));
+    const colleagues = [bruno, "a@acme.example", "b@acme.example", "c@acme.example"];
+    await addColleagues(colleagues.slice(1));
+
+    const responses = await Promise.all(
+      colleagues.map(async (email) =>
+        widget.app.request(
+          "/widget/messages",
+          placed(
+            announced(newMessage({ kind: "QUESTION", text: "Bonjour", ...signed(email) })),
+            signed(email),
+          ),
+          fromAddress("203.0.113.7"),
+        ),
+      ),
+    );
+
+    expect(responses.map((response) => response.status)).toEqual([202, 202, 202, 202]);
+  });
+
+  it("receives the file of a person signed in while strangers send slowly", async () => {
+    const widget = await widgetFor();
+    const slow = Array.from({ length: maxConcurrentUploads }, async (_, index) =>
+      widget.app.request(
+        streamedRequest(new ReadableStream()),
+        undefined,
+        fromAddress(`198.51.100.${index}`),
+      ),
+    );
+    void Promise.all(slow);
+    const file = new File([png], "capture.png", { type: "image/png" });
+    const message = newMessage({ kind: "BUG", text: "Panne", ...signed() }, [file]);
+
+    const response = await widget.app.request(
+      "/widget/messages",
+      placed(message, signed()),
+      fromAddress("203.0.113.7"),
+    );
+
+    expect(response.status).toBe(202);
+  });
+
+  it("answers a message cut on its way", async () => {
+    const widget = await widgetFor();
+    const broken = new ReadableStream<Uint8Array>({
+      pull: () => Promise.reject(new Error("The connection is closed")),
+    });
+
+    expect((await widget.app.request(streamedRequest(broken))).status).toBe(408);
+  });
+
+  it("limits how often one network address reads", async () => {
+    const widget = await widgetFor();
+    const read = async (address: string) =>
+      (await widget.app.request("/widget/conversations/unknown", {}, fromAddress(address))).status;
+    for (let index = 0; index < readRate.max; index += 1) {
+      // oxlint-disable-next-line no-await-in-loop
+      await read("203.0.113.7");
+    }
+
+    expect(await read("203.0.113.7")).toBe(429);
+    expect(await read("198.51.100.4")).toBe(404);
   });
 
   it("does not verify a message by the place of its sender alone", async () => {

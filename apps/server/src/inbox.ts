@@ -95,6 +95,8 @@ export interface InboxOptions<Message> extends RetryDelays {
     identity: Identity;
     reply: string;
   }) => Promise<Omit<Delivery, "messageId" | "isResumed"> | undefined>;
+  // How many answers are sent at the same time: one by default.
+  answersAtOnce?: number;
   // Told when a message left the queue of the agent.
   onHandled?: (messageId: string) => void;
 }
@@ -114,6 +116,7 @@ export function createInbox<Message>(options: InboxOptions<Message>) {
       logger.error(`A ${channel} message waits: the work on it failed`, error);
     },
     errorDelayMs: unrecordedDelayMs,
+    widths: { [lanes.answers]: options.answersAtOnce ?? 1 },
   });
   const stopping = new AbortController();
   options.onStop?.(() => {

@@ -82,6 +82,8 @@ async function fakeMail(
   trust = everySenderVerified,
   // How many times the mail server refuses an answer before taking it.
   refusals = 0,
+  // What the mail server waits for before it takes an answer.
+  takes: (email: OutgoingEmail) => Promise<void> = () => Promise.resolve(),
 ) {
   let deliver: ((mail: ReceivedEmail) => Promise<void>) | undefined;
   const seen: number[] = [];
@@ -102,13 +104,14 @@ async function fakeMail(
       },
     },
     sender: {
-      send: (email) => {
+      send: async (email) => {
         if (refused < refusals) {
           refused += 1;
-          return Promise.reject(new Error("The mail server is down"));
+          throw new Error("The mail server is down");
         }
+        await takes(email);
         sent.push(email);
-        return Promise.resolve({ messageId: `<reply-${sent.length}@requests.example>` });
+        return { messageId: `<reply-${sent.length}@requests.example>` };
       },
     },
     db,
@@ -189,6 +192,26 @@ describe("startEmailAdapter", () => {
     const stored = await getDatabase().select().from(messages).orderBy(messages.receivedAt);
     expect(stored.map((m) => m.direction)).toEqual(["INBOUND", "OUTBOUND"]);
     expect(await getDatabase().select().from(attachments)).toHaveLength(1);
+  });
+
+  it("sends the other answers while the mail server says nothing about one", async () => {
+    const silence = Promise.withResolvers<void>();
+    const mail = await fakeMail(
+      answered("ok"),
+      getAppDatabase(),
+      everySenderVerified,
+      0,
+      (email) => (email.inReplyTo === "<first@acme.example>" ? silence.promise : Promise.resolve()),
+    );
+    const answeredEmails = () => mail.sent.map(({ inReplyTo }) => inReplyTo);
+
+    await mail.deliverOnly({ messageId: "<first@acme.example>" });
+    await mail.deliverOnly({ messageId: "<second@acme.example>" });
+    await expect.poll(answeredEmails).toEqual(["<second@acme.example>"]);
+    silence.resolve();
+    await mail.idle();
+
+    expect(answeredEmails()).toEqual(["<second@acme.example>", "<first@acme.example>"]);
   });
 
   it("attaches a reply to the conversation of the email it answers", async () => {

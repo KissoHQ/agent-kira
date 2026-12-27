@@ -76,6 +76,30 @@ describe("createFairQueue", () => {
     expect(errors).toEqual([new Error("broken"), new Error("broken")]);
   });
 
+  it("runs as many tasks together as the lane allows, one for each sender", async () => {
+    const queue = createFairQueue({ onError: () => {}, errorDelayMs: 1, widths: { answers: 2 } });
+    const started: string[] = [];
+    const ends = new Map<string, () => void>();
+    for (const name of ["paul 1", "paul 2", "anna 1", "alice 1"]) {
+      queue.push({ lane: "answers", sender: name.split(" ")[0] ?? "" }, async () => {
+        started.push(name);
+        await new Promise<void>((resolve) => {
+          ends.set(name, resolve);
+        });
+        return undefined;
+      });
+    }
+    await expect.poll(() => started).toEqual(["paul 1", "anna 1"]);
+
+    ends.get("anna 1")?.();
+    await expect.poll(() => started).toEqual(["paul 1", "anna 1", "alice 1"]);
+    ends.get("alice 1")?.();
+    ends.get("paul 1")?.();
+    await expect.poll(() => started.at(-1)).toBe("paul 2");
+    ends.get("paul 2")?.();
+    await queue.idle();
+  });
+
   it("is idle at once when nothing waits", async () => {
     await expect(recordingQueue().queue.idle()).resolves.toBeUndefined();
   });

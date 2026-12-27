@@ -60,6 +60,10 @@ export interface MailSender {
   send(email: OutgoingEmail): Promise<{ messageId: string }>;
 }
 
+// Each answer has a connection of its own to the mail server. One that stays without a word can hold its
+// answer for 10 minutes (see connect.ts): the others go out meanwhile.
+const answersAtOnce = 4;
+
 export interface EmailAdapterLogger {
   info(message: string): void;
   error(message: string, error: unknown): void;
@@ -278,6 +282,7 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
   const inbox = createInbox<StoredEmail>({
     ...options,
     channel: "EMAIL",
+    answersAtOnce,
     // Automatic replies and mailing lists are kept, but neither handled nor answered.
     read: (stored) => {
       const email = storedEmail(stored);

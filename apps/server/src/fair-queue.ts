@@ -4,7 +4,7 @@ export type Task = () => Promise<number | undefined>;
 export interface Place {
   // Lanes move at the same time: what waits in one never slows the others.
   lane: string;
-  // Inside a lane, one task runs at a time, and each sender has their turn: someone who sends fifty
+  // Inside a lane, one task runs at a time unless told otherwise, and each sender has their turn: someone who sends fifty
   // messages does not make the others wait for all of them.
   sender: string;
 }
@@ -15,7 +15,9 @@ interface Lane {
   // The tasks of each sender, in their order of arrival. The first one keeps its place while it
   // waits to run again, so the messages of a person are always handled in the order they wrote them.
   tasks: Map<string, Task[]>;
-  isRunning: boolean;
+  // How many tasks run now, and at most. Those of one sender never run together.
+  running: number;
+  width: number;
 }
 
 // Runs the tasks of many senders. A task that fails is reported, then runs again after a delay: only
@@ -23,6 +25,8 @@ interface Lane {
 export function createFairQueue(options: {
   onError: (error: unknown) => void;
   errorDelayMs: number;
+  // How many tasks run together in a lane: one when it is not named here.
+  widths?: Record<string, number>;
 }) {
   const lanes = new Map<string, Lane>();
   let count = 0;
@@ -55,7 +59,7 @@ export function createFairQueue(options: {
   }
 
   function run(lane: Lane): void {
-    if (lane.isRunning || isStopped) {
+    if (lane.running >= lane.width || isStopped) {
       return;
     }
     const turns = takeTurns(lane).finally(() => running.delete(turns));
@@ -65,12 +69,12 @@ export function createFairQueue(options: {
   const nextTurn = (lane: Lane) => (isStopped ? undefined : lane.turns.shift());
 
   async function takeTurns(lane: Lane): Promise<void> {
-    lane.isRunning = true;
+    lane.running += 1;
     for (let sender = nextTurn(lane); sender !== undefined; sender = nextTurn(lane)) {
       const tasks = lane.tasks.get(sender) ?? [];
       const [task] = tasks;
       if (task !== undefined) {
-        // One at a time: this is what a lane is for.
+        // One after the other: this is what a lane is for.
         // oxlint-disable-next-line no-await-in-loop
         const delayMs = await attempt(task);
         if (delayMs === undefined) {
@@ -84,12 +88,17 @@ export function createFairQueue(options: {
         }
       }
     }
-    lane.isRunning = false;
+    lane.running -= 1;
   }
 
   return {
     push({ lane: name, sender }: Place, task: Task): void {
-      const lane: Lane = lanes.get(name) ?? { turns: [], tasks: new Map(), isRunning: false };
+      const lane: Lane = lanes.get(name) ?? {
+        turns: [],
+        tasks: new Map(),
+        running: 0,
+        width: options.widths?.[name] ?? 1,
+      };
       lanes.set(name, lane);
       count += 1;
       const tasks = lane.tasks.get(sender);

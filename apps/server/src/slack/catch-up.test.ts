@@ -262,6 +262,67 @@ describe("the messages sent on Slack while the server is off", () => {
     ]);
   });
 
+  it("verifies someone who writes for the first time as Slack knows their workspace", async () => {
+    await saveSlackCursor(getServerDatabase(), teamId, cutAt);
+    const { history } = writtenInSlack(
+      [
+        {
+          channel: direct,
+          messages: [
+            { ts: today("10:30"), user: "UANNA", text: "une collègue" },
+            { ts: today("10:31"), user: "UBOB", text: "un autre espace" },
+            { ts: today("10:32"), user: "UCARL", text: "un inconnu" },
+          ],
+        },
+      ],
+      undefined,
+      { UANNA: teamId, UBOB: "T2" },
+    );
+    const slack = await slackAfterCut(history);
+
+    await slack.connect();
+
+    expect(await inOrderHandled(slack.handled)).toEqual([
+      "une collègue",
+      "un autre espace",
+      "un inconnu",
+    ]);
+    expect(slack.handled.map(({ trust }) => trust)).toEqual([
+      "VERIFIED",
+      "UNVERIFIED",
+      "UNVERIFIED",
+    ]);
+  });
+
+  it("asks again who wrote when Slack does not answer, and loses no message", async () => {
+    await saveSlackCursor(getServerDatabase(), teamId, cutAt);
+    const { history } = writtenInSlack([
+      {
+        channel: direct,
+        messages: [
+          { ts: today("10:30"), user: "UANNA", text: "premier" },
+          { ts: today("10:31"), user: "UPAUL", text: "second" },
+        ],
+      },
+    ]);
+    const asked: string[] = [];
+    const slack = await slackAfterCut({
+      ...history,
+      teamOf: (user) => {
+        asked.push(user);
+        // Slack fails once, for the second person.
+        return asked.length === 2 ? Promise.reject(new Error("HTTP 503")) : Promise.resolve(teamId);
+      },
+    });
+
+    await slack.connect();
+
+    expect(asked.lastIndexOf("UPAUL")).toBeGreaterThan(1);
+    expect(await inOrderHandled(slack.handled)).toEqual(["premier", "second"]);
+    expect(slack.handled.map(({ trust }) => trust)).toEqual(["VERIFIED", "VERIFIED"]);
+    expect(slack.failures).toHaveLength(1);
+  });
+
   it("keeps of a message read again only what the agent needs", async () => {
     await saveSlackCursor(getServerDatabase(), teamId, cutAt);
     const text = "<@UBOT> bonjour";

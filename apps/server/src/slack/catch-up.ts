@@ -35,6 +35,8 @@ export interface SlackHistory {
   messages: (channel: string, since: Date) => AsyncIterable<unknown[]>;
   // What was written in the thread since that time. Slack can add the message that started it.
   replies: (channel: string, threadTs: string, since: Date) => AsyncIterable<unknown[]>;
+  // The workspace this person belongs to, or undefined when Slack does not tell it.
+  teamOf: (user: string) => Promise<string | undefined>;
 }
 
 export interface CatchUpOptions {
@@ -149,11 +151,13 @@ export function createCatchUp(options: CatchUpOptions): CatchUp {
   }
 
   // Slack documents the team of the sender in an event, not in a message read again: the sender is of this
-  // workspace when no one else can write there, or when an event already said so.
+  // workspace when no one else can write there, when an event already said so, or when Slack answers so.
   async function isMember(channel: SlackChannel, user: string | undefined): Promise<boolean> {
     return (
       user !== undefined &&
-      ((channel.isInternal && !channel.isDirect) || (await isKnownSlackMember(db, user, teamId)))
+      ((channel.isInternal && !channel.isDirect) ||
+        (await isKnownSlackMember(db, user, teamId)) ||
+        (await history.teamOf(user)) === teamId)
     );
   }
 

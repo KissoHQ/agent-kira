@@ -5,7 +5,7 @@ import { z } from "zod";
 import { retryUntilDone } from "../retry.ts";
 import type { SlackEventSource, SlackWebApi } from "./adapter.ts";
 import type { SlackChannel, SlackHistory } from "./catch-up.ts";
-import { isMissingRight, isUnreadableHere } from "./errors.ts";
+import { isMissingRight, isUnknownPerson, isUnreadableHere } from "./errors.ts";
 
 export interface SlackConnection {
   events: SlackEventSource;
@@ -188,6 +188,16 @@ export function slackHistory(client: WebClient): SlackHistory {
           }),
         (answer) => answer.messages,
       ),
+    teamOf: async (user) => {
+      try {
+        return (await client.users.info({ user })).user?.team_id;
+      } catch (error) {
+        if (isUnknownPerson(error)) {
+          return undefined;
+        }
+        throw error;
+      }
+    },
   };
 }
 

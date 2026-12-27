@@ -181,6 +181,21 @@ describe("slackHistory", () => {
     expect(await history.channels()).toBeUndefined();
     await expect(history.channels()).rejects.toThrow("invalid_auth");
   });
+
+  it("tells the workspace of a person, unless Slack does not know or tell it", async () => {
+    const { history, calls } = slackThatAnswers([
+      { ok: true, user: { id: "UANNA", team_id: "T1" } },
+      { ok: false, error: "user_not_found" },
+      { ok: false, error: "missing_scope", needed: "users:read" },
+      { ok: false, error: "internal_error" },
+    ]);
+
+    expect(await history.teamOf("UANNA")).toBe("T1");
+    expect(calls).toEqual(["/api/users.info?user=UANNA"]);
+    expect(await history.teamOf("UBOB")).toBeUndefined();
+    expect(await history.teamOf("UBOB")).toBeUndefined();
+    await expect(history.teamOf("UBOB")).rejects.toThrow("internal_error");
+  });
 });
 
 describe("openSocket", () => {

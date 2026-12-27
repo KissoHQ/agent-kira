@@ -29,6 +29,8 @@ oauth_config:
       - groups:read
       - im:read
       - mpim:read
+      # The workspace of someone who wrote for the first time while the server was off.
+      - users:read
       # Answers in threads, and the mark on each of them that keeps it from being sent twice.
       - chat:write
       - metadata.message:read

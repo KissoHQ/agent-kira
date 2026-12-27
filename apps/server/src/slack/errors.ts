@@ -35,6 +35,10 @@ const unreadableErrors = new Set([
   "method_not_supported_for_channel_type",
 ]);
 
+// Errors of users.info when Slack will not tell who this person is, whatever the wait
+// (https://docs.slack.dev/reference/methods/users.info).
+const unknownPersonErrors = new Set(["user_not_found", "user_not_visible", "missing_scope"]);
+
 // The code of @slack/web-api for an error that Slack itself returned.
 const platformError = "slack_webapi_platform_error";
 
@@ -58,5 +62,8 @@ export const isPermanentSlackError = (error: unknown): boolean =>
 
 export const isUnreadableHere = (error: unknown): boolean =>
   unreadableErrors.has(refusalOf(error) ?? "");
+
+export const isUnknownPerson = (error: unknown): boolean =>
+  unknownPersonErrors.has(refusalOf(error) ?? "");
 
 export const isMissingRight = (error: unknown): boolean => refusalOf(error) === "missing_scope";

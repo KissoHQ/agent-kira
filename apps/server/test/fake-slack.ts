@@ -22,6 +22,7 @@ export const nothingWritten: SlackHistory = {
   channels: () => Promise.resolve([]),
   messages: () => pagesOf([]),
   replies: () => pagesOf([]),
+  teamOf: () => Promise.resolve(undefined),
 };
 
 export interface WrittenMessage {
@@ -40,6 +41,8 @@ const after = (since: Date, ts: string) => Number(ts) * 1000 > since.getTime();
 export function writtenInSlack(
   channels: { channel: SlackChannel; messages: WrittenMessage[] }[],
   pageSize?: number,
+  // The workspace of each person Slack knows.
+  teams: Record<string, string> = {},
 ) {
   const written = (id: string) =>
     (channels.find(({ channel }) => channel.id === id)?.messages ?? []).map((message) =>
@@ -71,6 +74,7 @@ export function writtenInSlack(
         ),
       );
     },
+    teamOf: (user) => Promise.resolve(teams[user]),
   };
   return { history, reads };
 }

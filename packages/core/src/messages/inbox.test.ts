@@ -99,6 +99,17 @@ describe("cutText", () => {
     expect(cut).toBe(`${"a".repeat(15)} […]`);
     expect(cut.isWellFormed()).toBe(true);
   });
+
+  it.each([
+    ["a flag", "🇫🇷"],
+    ["a family", "👨‍👩‍👧"],
+    ["a letter and its accent", "e\u0301"],
+  ])("never cuts %s in two", (_, character) => {
+    const text = `${"a".repeat(16 - character.length + 1)}${character}${"b".repeat(20)}`;
+
+    expect(cutText(text, 20)).toBe(`${"a".repeat(16 - character.length + 1)} […]`);
+    expect(cutText(`a${text.slice(2)}`, 20)).toContain(character);
+  });
 });
 
 describe("text limits", () => {

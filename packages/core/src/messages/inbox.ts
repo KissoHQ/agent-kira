@@ -41,18 +41,18 @@ export const cutMark = " […]";
 // The sender of an email that could not be read. Its text gives the address it says it comes from.
 export const unreadableSender = "expéditeur inconnu";
 
+const characters = new Intl.Segmenter();
+
 // The text, or its beginning followed by a mark when it is longer than the limit.
 export function cutText(text: string, maxLength: number): string {
   if (text.length <= maxLength) {
     return text;
   }
-  let end = maxLength - cutMark.length;
-  // An emoji takes two UTF-16 units: the cut must not separate them.
-  const last = text.charCodeAt(end - 1);
-  if (last >= 0xd800 && last <= 0xdbff) {
-    end -= 1;
-  }
-  return `${text.slice(0, end)}${cutMark}`;
+  const end = maxLength - cutMark.length;
+  // What a reader sees as one character can take many: a flag, a family of emojis, a letter and its
+  // accent. The cut comes before the one it would separate.
+  const character = characters.segment(text.slice(0, maxLength)).containing(end);
+  return `${text.slice(0, character?.index ?? end)}${cutMark}`;
 }
 
 export interface StoredMessage {

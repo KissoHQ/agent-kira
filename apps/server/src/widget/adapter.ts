@@ -71,9 +71,16 @@ const signatureFields = {
   expires: z.coerce.number().int().optional(),
   signature: z.string().optional(),
 };
+// A secret the browser draws for each message, and sends again with it when the connection was lost
+// before the answer: the message is then recognized instead of being received twice.
+const messageKey = z
+  .string()
+  .regex(/^[0-9a-f]{64}$/)
+  .default(() => randomBytes(32).toString("hex"));
 const newMessageForm = z.object({
   kind: z.enum(["QUESTION", "BUG", "EVOLUTION"]),
   text,
+  id: messageKey,
   email: z.string().trim().toLowerCase().pipe(z.email().max(254)),
   ...signatureFields,
   // Set by the application that embeds the widget: a project with a widget channel.
@@ -84,7 +91,7 @@ const newMessageForm = z.object({
     .regex(/^[A-Z][A-Z0-9]{1,9}$/)
     .optional(),
 });
-const replyForm = z.object({ text, ...signatureFields });
+const replyForm = z.object({ text, id: messageKey, ...signatureFields });
 
 // The signed identity of the person, also sent apart from the message: it gives them a place among the
 // people the applications know before the message is read. It never makes a message verified.
@@ -118,6 +125,12 @@ interface WidgetMessage extends WidgetRaw {
 
 // Only a hash of the token is stored, so a copy of the database does not open the conversations.
 const externalIdOf = (token: string) => createHash("sha256").update(token).digest("hex");
+// The token of the conversation a first message opens, the same when the message is sent again. Only
+// the browser that drew the key of the message can know it: the key itself is never stored.
+const tokenOf = (key: string) =>
+  createHash("sha256").update(`conversation:${key}`).digest("base64url");
+const messageIdOf = (conversation: string, key: string) =>
+  createHash("sha256").update(`${conversation}:${key}`).digest("hex");
 
 const invalidMessage = "Le message est incomplet, ou un fichier n'est pas accepté.";
 
@@ -313,8 +326,9 @@ export async function createWidgetApp(options: WidgetOptions) {
     files: AcceptedFile[],
   ) {
     const attachments = await saveFiles(files);
+    const removeSaved = () => removeFiles(attachments.map((file) => file.storageRef));
     try {
-      return await storeInboundMessage(db, {
+      const stored = await storeInboundMessage(db, {
         channel: "WIDGET",
         conversationExternalId: conversation,
         externalId,
@@ -325,8 +339,13 @@ export async function createWidgetApp(options: WidgetOptions) {
         sentAt: now(),
         attachments,
       });
+      if (!stored.isNew) {
+        // Sent again: the files of the first time are kept.
+        await removeSaved();
+      }
+      return stored;
     } catch (error) {
-      await removeFiles(attachments.map((file) => file.storageRef));
+      await removeSaved();
       throw error;
     }
   }
@@ -362,6 +381,7 @@ export async function createWidgetApp(options: WidgetOptions) {
     c: Context<Env>,
     ticket: Ticket,
     token: string,
+    key: string,
     message: { text: string; subject: string | null; sender: string; raw: WidgetRaw },
     files: AcceptedFile[],
   ) {
@@ -380,13 +400,16 @@ export async function createWidgetApp(options: WidgetOptions) {
       );
     }
     const conversation = externalIdOf(token);
-    const externalId = randomUUID();
+    const externalId = messageIdOf(conversation, key);
     let stored: Awaited<ReturnType<typeof storeInboundMessage>>;
     try {
       stored = await storeWithFiles(conversation, externalId, message, files);
-      storedBytes += bytes;
+      storedBytes += stored.isNew ? bytes : 0;
     } finally {
       reservedBytes -= bytes;
+    }
+    if (!stored.isNew) {
+      return c.json({ conversation: token }, 202);
     }
     held.set(stored.messageId, ticket.place);
     inbox.accept(stored.messageId, message.sender);
@@ -501,7 +524,8 @@ export async function createWidgetApp(options: WidgetOptions) {
     return receive(
       c,
       ticket,
-      randomBytes(32).toString("base64url"),
+      tokenOf(form.data.id),
+      form.data.id,
       {
         text: form.data.text,
         subject: subjects[form.data.kind],
@@ -549,6 +573,7 @@ export async function createWidgetApp(options: WidgetOptions) {
       c,
       ticket,
       token.data,
+      form.data.id,
       {
         text: form.data.text,
         subject: null,

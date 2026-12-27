@@ -142,6 +142,7 @@ export function openWidget(
     },
     File,
     FormData,
+    crypto,
     URL,
     URLSearchParams,
     setTimeout: startTimer,

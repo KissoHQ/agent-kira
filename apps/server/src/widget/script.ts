@@ -474,9 +474,18 @@ export const widgetScript = String.raw`(() => {
     return answer;
   }
 
+  // A secret that names one message, so the server recognizes it when it is sent again.
+  const newMessageId = () =>
+    [...crypto.getRandomValues(new Uint8Array(32))]
+      .map((byte) => byte.toString(16).padStart(2, "0"))
+      .join("");
+
   // A form that sends a text and files, then shows the conversation it belongs to.
   function messageForm(fields, text, submitText, url, extra, compact = false) {
     const files = [];
+    // What was sent last: the same content sent again, such as after the connection was lost, is the
+    // same message for the server.
+    let sent = { content: "", id: "" };
     const error = element("p", { class: "error", role: "alert" });
     const submit = element(
       "button",
@@ -499,9 +508,19 @@ export const widgetScript = String.raw`(() => {
       unsent.textContent = "";
       const asked = view;
       try {
+        const values = extra();
+        const content = JSON.stringify([
+          text.value,
+          values,
+          files.map((file) => [file.name, file.size, file.lastModified]),
+        ]);
+        if (content !== sent.content) {
+          sent = { content, id: newMessageId() };
+        }
         const payload = new FormData();
+        payload.append("id", sent.id);
         payload.append("text", text.value);
-        for (const [name, value] of Object.entries(extra())) {
+        for (const [name, value] of Object.entries(values)) {
           payload.append(name, value);
         }
         for (const file of files) {

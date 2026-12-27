@@ -82,9 +82,11 @@ The script uses these routes of the widget server. They need no session, and onl
 | Route                                        | Role                                                                                                                                                                            |
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET /widget/widget.js`                      | The script of the widget                                                                                                                                                        |
-| `POST /widget/messages`                      | A new message, as `multipart/form-data`: `kind`, `text`, `email`, optional `expires`, `signature`, `project` and `files`. Answers `202` with the conversation token             |
+| `POST /widget/messages`                      | A new message, as `multipart/form-data`: `kind`, `text`, `email`, optional `id`, `expires`, `signature`, `project` and `files`. Answers `202` with the conversation token       |
 | `GET /widget/conversations/:token`           | The messages, the answers of the agent, the requests created with their status as a sentence (`status`) and as a code (`statusCode`), and whether a message waits for the agent |
-| `POST /widget/conversations/:token/messages` | A reply: `text`, optional `files`, and the `email`, `expires` and `signature` of the person signed in. It keeps the person of the conversation                                  |
+| `POST /widget/conversations/:token/messages` | A reply: `text`, optional `id` and `files`, and the `email`, `expires` and `signature` of the person signed in. It keeps the person of the conversation                         |
+
+`id` is a secret of 64 hexadecimal digits that the browser draws for each message. When the connection is lost before the answer, the widget sends the same message with the same `id`: the server recognizes it, keeps one message and gives the same token.
 
 The token is the only key to a conversation: the widget keeps it in the storage of the browser. A conversation without a message for 90 days is closed to its token: the routes answer `404`, and its requests stay in the web interface of the team.
 

@@ -141,6 +141,8 @@ async function conversationOf(response: Response): Promise<string> {
   return String(body.conversation);
 }
 
+const capture = () => new File([png], "capture.png", { type: "image/png" });
+
 describe("the widget channel", () => {
   it("serves the script that applications embed", async () => {
     const { app } = await widgetFor();
@@ -185,6 +187,35 @@ describe("the widget channel", () => {
     expect(new Uint8Array(await readFile(join(widget.folder, file?.storageRef ?? "")))).toEqual(
       png,
     );
+  });
+
+  it("receives once a message sent again because its answer was lost", async () => {
+    const widget = await widgetFor();
+    // The browser draws a secret for each message, and keeps it when it sends the message again.
+    const ids = { Panne: "a1".repeat(32), Encore: "b2".repeat(32) };
+    const send = (path: string, text: keyof typeof ids) =>
+      widget.app.request(
+        path,
+        newMessage({ kind: "BUG", id: ids[text], text, ...signed() }, [capture()]),
+      );
+
+    const token = await conversationOf(await send("/widget/messages", "Panne"));
+    const again = await conversationOf(await send("/widget/messages", "Panne"));
+    const replies = `/widget/conversations/${token}/messages`;
+    const reply = await send(replies, "Encore");
+    const replyAgain = await send(replies, "Encore");
+    await widget.idle();
+
+    expect(again).toBe(token);
+    expect([reply.status, replyAgain.status]).toEqual([202, 202]);
+    expect(widget.inputs).toHaveLength(2);
+    const stored = await getDatabase().select().from(messages).orderBy(messages.receivedAt);
+    const received = stored.filter((message) => message.direction === "INBOUND");
+    expect(received.map((message) => message.bodyText)).toEqual(["Panne", "Encore"]);
+    expect(await readdir(widget.folder)).toHaveLength(2);
+    // The database never holds what opens the conversation.
+    expect(JSON.stringify(stored)).not.toContain(ids.Panne);
+    expect(JSON.stringify(stored)).not.toContain(token);
   });
 
   it("shows the conversation with the answer of the agent to the browser that holds it", async () => {

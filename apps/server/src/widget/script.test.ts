@@ -198,6 +198,21 @@ describe("a message written in the widget", () => {
     expect(page.read()).toContain("Votre adresse e-mail");
   });
 
+  it("is the same message for the server when it is sent again, and another once changed", async () => {
+    const ids: unknown[] = [];
+    const page = openWidget([], (_url, init) => {
+      ids.push(init?.body instanceof FormData ? init.body.get("id") : undefined);
+      return isCut();
+    });
+    await page.click("Nouvelle demande");
+    await page.send("Panne");
+    await page.send("Panne");
+    await page.send("Panne du portail");
+
+    expect(ids).toEqual([expect.stringMatching(/^[0-9a-f]{64}$/), ids[0], expect.any(String)]);
+    expect(ids[2]).not.toBe(ids[0]);
+  });
+
   it("tells that it was not sent to someone who went to another page meanwhile", async () => {
     const late = Promise.withResolvers<Response>();
     const page = openWidget(saved, () => late.promise);

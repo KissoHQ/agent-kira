@@ -88,7 +88,7 @@ The team works through the review queue in the web interface (`pnpm web`, see [d
 
 When a message is a new request (any type but `FOLLOW_UP`, `STATUS_REQUEST` and `OTHER`) and its project is identified, the code compares it with the open requests (`NEW`, `IN_PROGRESS`, `WAITING_FOR_INFO`) of that project that the sender can reach and that are not themselves linked to another request:
 
-1. The 5 best requests by full-text search and the 5 best by trigram similarity, at most 8 in all, are the candidates. An unverified sender reaches no request, so the existence of other requests is never revealed.
+1. The 5 best requests by full-text search and the 5 best by trigram similarity, at most 8 in all, are the candidates. An unverified sender reaches no request, so the existence of other requests is never revealed. By email and in the widget, a person reaches only the requests they made ([decision 003](decisions/003-agent-tools-security.md#who-may-reach-what)), so the same problem reported by two colleagues gives two requests there.
 2. The model reads the message and the candidates, and names the request about the same problem, or none. Its confidence is read from the probabilities of its answer.
 3. With a confidence of at least the review threshold, `create_request` adds the message to that request instead of filing a new one, and the answer says so. Below it, a new request is filed, linked to the candidate (`duplicate_of_request_id`), and waits for a review with the reason `POSSIBLE_DUPLICATE`.
 

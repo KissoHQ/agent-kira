@@ -29,7 +29,7 @@ The confidence of the model on the right duplicates ranged from 0.56 to 0.92. Ad
 
 With this threshold, 3 of the 9 duplicates were added at once and 6 went to review, all linked to the right request.
 
-Candidates are only the open requests of the identified project that the sender can reach, so the check never reveals other requests, and an unverified sender gets none.
+Candidates are only the open requests of the identified project that the sender can reach, so the check never reveals other requests, and an unverified sender gets none. By email and in the widget, these are the requests of the sender only.
 
 ## Review queue
 

@@ -18,7 +18,7 @@ Until now, the answer to the sender was written by code from what the tools did,
 
 ## How an answer is made
 
-1. The agent acts on the message as before: it files it, adds it to a request or asks which project. Then it looks up what the answer needs, with `find_request`, `get_request_status`, `list_my_requests`, `list_project_requests` or `search_requests`.
+1. The agent acts on the message as before: it files it, adds it to a request or asks which project. Then it looks up what the answer needs, with `find_request`, `get_request_status`, `list_my_requests`, `search_requests` or, on Slack, `list_project_requests`.
 2. The tools return the codes of the database in plain words, such as "new: no one of the team has started on it yet", so the model does not guess what `NEW` means and does not copy codes into the answer.
 3. When the answer is not in the data, such as a date or the person in charge, which the system does not record, or when the sender asks the team to do something, such as closing a request, the agent calls `forward_to_team`. The question is recorded in the history of the request (`REVIEW_REQUESTED`) and the request goes to the review queue, where the team reads it.
 4. Code checks the final answer of the model before it is sent, with a Mastra output processor (`processOutputStep`). A rejected answer is sent back to the model once, with the reason (`abort` with `retry: true`, `maxProcessorRetries: 1`).

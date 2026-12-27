@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readdir, utimes, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -159,19 +159,23 @@ describe("stored files", () => {
     expect(await readdir(folder)).toEqual(["notes.txt"]);
   });
 
-  it("finds the files no message refers to, once they are an hour old", async () => {
+  it("finds the files no message refers to, once they are as old as the retention", async () => {
     const now = new Date();
     const kept = await storedFile(now);
     const orphan = randomUUID();
-    const beingReceived = randomUUID();
+    const receivedSinceTheCopy = randomUUID();
     await writeFile(join(folder, orphan), "lost");
-    await writeFile(join(folder, beingReceived), "new");
-    const twoHoursAgo = new Date(now.getTime() - 2 * 60 * 60 * 1000);
-    await utimes(join(folder, orphan), twoHoursAgo, twoHoursAgo);
-    await utimes(join(folder, kept.storageRef), twoHoursAgo, twoHoursAgo);
+    await writeFile(join(folder, receivedSinceTheCopy), "new");
+    // Listed in the folder, and gone when its date is read.
+    await symlink(join(folder, "gone"), join(folder, randomUUID()));
+    const daysAgo = (days: number) => new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
+    await utimes(join(folder, orphan), daysAgo(8), daysAgo(8));
+    await utimes(join(folder, kept.storageRef), daysAgo(8), daysAgo(8));
+    await utimes(join(folder, receivedSinceTheCopy), daysAgo(6), daysAgo(6));
+    const options = { retentionDays: 7, now };
 
-    expect(await findOrphanFiles(getAppDatabase(), folder, now)).toEqual([orphan]);
-    expect(await findOrphanFiles(getAppDatabase(), join(folder, "missing"), now)).toEqual([]);
+    expect(await findOrphanFiles(getAppDatabase(), folder, options)).toEqual([orphan]);
+    expect(await findOrphanFiles(getAppDatabase(), join(folder, "missing"), options)).toEqual([]);
   });
 
   it("reads the retention from the setting, 7 days unless set", () => {

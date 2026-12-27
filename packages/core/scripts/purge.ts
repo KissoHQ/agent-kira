@@ -2,8 +2,8 @@
 // a month ago, the original payload of messages handled more than a set number of days ago, 365 by
 // default, and the files attached through the widget whose request has been over for more than
 // ATTACHMENT_RETENTION_DAYS, 7 by default. The texts of the messages, and the name, type and size of
-// each file, stay. Files left in the folder that no message refers to are deleted too. Meant to run
-// once a day, as the service purge of compose.production.yaml does.
+// each file, stay. Files left in the folder that no message refers to are deleted too, at the same age.
+// Meant to run once a day, as the service purge of compose.production.yaml does.
 // It connects as the owner of the database (DATABASE_URL), and deletes the files from
 // ATTACHMENTS_DIR.
 // Usage: pnpm db:purge [--source-retention-days 365]
@@ -51,7 +51,9 @@ try {
   } else {
     // The orphans are listed before the old files are forgotten, so a file whose deletion fails
     // below is found again by the next purge.
-    const orphans = await findOrphanFiles(db, attachmentsDir);
+    const orphans = await findOrphanFiles(db, attachmentsDir, {
+      retentionDays: attachmentDays.data,
+    });
     const old = await forgetOldFiles(db, { retentionDays: attachmentDays.data });
     const files = await deleteStoredFiles(attachmentsDir, [...old, ...orphans]);
     console.info(`Files deleted: ${files.deleted} (${old.length} old, ${orphans.length} orphan).`);

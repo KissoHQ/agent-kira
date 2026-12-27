@@ -110,6 +110,9 @@ export async function forgetStoredFile(
   return row === undefined ? fail("NOT_FOUND") : succeed(row.storage_ref);
 }
 
+const daysBefore = (now: Date, days: number) =>
+  new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
+
 // Forgets the files nobody needs any more, and returns where they were: those whose request has been
 // over for longer than the retention, and those of a message that belongs to no request, counted
 // from their reception. A request that waits for a person, or that was opened again, keeps its files.
@@ -117,8 +120,7 @@ export async function forgetOldFiles(
   db: Database,
   options: { retentionDays: number; now?: Date },
 ): Promise<string[]> {
-  const now = options.now ?? new Date();
-  const limit = new Date(now.getTime() - options.retentionDays * 24 * 60 * 60 * 1000);
+  const limit = daysBefore(options.now ?? new Date(), options.retentionDays);
   const result = await db.execute<{ storage_ref: string }>(sql`
     with old as (
       select ${attachments.id} as id, ${attachments.storageRef} as storage_ref
@@ -162,13 +164,26 @@ export async function deleteStoredFiles(
   return { deleted: refs.length - failed.length, failed };
 }
 
-// Files in the folder that no message refers to, such as one whose deletion failed once. Only
-// files older than an hour are listed: a file being received is written before its message is
-// stored.
+// When a file was written, or undefined when it was deleted since the folder was listed.
+async function writtenAt(path: string): Promise<number | undefined> {
+  try {
+    return (await stat(path)).mtimeMs;
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+// Files in the folder that no message refers to, such as one whose deletion failed once. Only those
+// older than the retention are listed: a file being received is written before its message is stored,
+// and after an older copy of the database is put back, the files received since then are unknown to it,
+// so the team has this time to notice and to save them.
 export async function findOrphanFiles(
   db: Database,
   folder: string,
-  now: Date = new Date(),
+  options: { retentionDays: number; now?: Date },
 ): Promise<string[]> {
   const names = await readdir(folder).catch((error: unknown) => {
     if (error instanceof Error && "code" in error && error.code === "ENOENT") {
@@ -188,10 +203,12 @@ export async function findOrphanFiles(
         .where(isNotNull(attachments.storageRef))
     ).map((row) => row.storageRef),
   );
-  const hourAgo = now.getTime() - 60 * 60 * 1000;
+  const limit = daysBefore(options.now ?? new Date(), options.retentionDays).getTime();
   const unknown = candidates.filter((name) => !known.has(name));
-  const ages = await Promise.all(
-    unknown.map(async (name) => ({ name, modified: (await stat(join(folder, name))).mtimeMs })),
+  const files = await Promise.all(
+    unknown.map(async (name) => ({ name, written: await writtenAt(join(folder, name)) })),
   );
-  return ages.filter((file) => file.modified < hourAgo).map((file) => file.name);
+  return files
+    .filter(({ written }) => written !== undefined && written < limit)
+    .map(({ name }) => name);
 }

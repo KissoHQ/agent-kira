@@ -31,6 +31,7 @@ The P2 bonus of the brief asks for a widget that the client applications embed a
 - **Origins.** The routes answer the browsers of the allowed applications only, `WIDGET_ALLOWED_ORIGINS`.
 - **Files** ([OWASP File Upload Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html)): at most 3 files of 5 MB. The type is read from the first bytes of the file, never from what the browser declares: PNG, JPEG, PDF or UTF-8 text without null bytes. Files are written under random names in `ATTACHMENTS_DIR`, outside the code. The team downloads them from the web interface, behind its sign-in, always as a download and never shown in a page.
 - **Load.** Beyond 100 messages waiting for the agent, the widget asks people to come back later, since the model takes minutes for each one on a CPU. The people signed in have places of their own (see [the revision of December 2026](#revision-places-of-their-own-december-2026)).
+- **Conversation token.** The widget sends it in a header, never in an address: proxies and browsers keep addresses in their logs and history. The answers of the server are marked `no-store`, so no cache keeps a conversation.
 - **Text.** The widget sets every text with `textContent`, so nothing the server returns can run in the page.
 
 ## Consequences
@@ -38,7 +39,7 @@ The P2 bonus of the brief asks for a widget that the client applications embed a
 - The client applications get a support entry point without a business logic of their own.
 - A person not signed in can write, but the agent treats them as an unverified sender: the message is filed for a review, and they see the reference and status of the request their message created.
 - The conversations of a person are kept by their browser: another browser or cleared storage does not list them.
-- The widget must be reachable from the browsers of the applications. It listens on this machine only by default, and an HTTPS reverse proxy publishes `WIDGET_PORT`. The Mastra server stays on this machine.
+- The widget must be reachable from the browsers of the applications. It listens on this machine only by default, and an HTTPS reverse proxy publishes `WIDGET_PORT`.
 
 ## Revision: its own port (November 2026)
 

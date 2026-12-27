@@ -274,13 +274,13 @@ An update stops the server first, which ends the messages in progress, then the 
 3. With Dokploy, press Deploy. On another server, get the new version, then:
 
    ```bash
-   docker compose -f compose.production.yaml build
-   docker compose -f compose.production.yaml stop server agent web purge
-   docker compose -f compose.production.yaml run --rm migrate
-   docker compose -f compose.production.yaml -f compose.host-proxy.yaml up -d
+   docker compose -f compose.production.yaml build &&
+     docker compose -f compose.production.yaml stop server agent web purge &&
+     docker compose -f compose.production.yaml run --rm migrate &&
+     docker compose -f compose.production.yaml -f compose.host-proxy.yaml up -d
    ```
 
-When `migrate` fails, the database is as it was before, and the other services stay stopped, so no one writes to a schema they do not know. `docker compose -f compose.production.yaml logs migrate` tells why with Dokploy, and the command itself on another server: a copy still running, a wrong password, or a setting that is missing. Correct it, then deploy again. To have the previous version back meanwhile, deploy its commit with Dokploy, or run `docker compose -f compose.production.yaml start server agent web purge` on another server.
+When `migrate` fails, the database is as it was before: it checks the settings first, then applies the migrations all together or not at all. The other services stay stopped, so no one writes to a schema they do not know. `docker compose -f compose.production.yaml logs migrate` tells why with Dokploy, and the command itself on another server: a copy still running, a wrong password, or a setting that is missing. Correct it, then deploy again. To have the previous version back meanwhile, deploy its commit with Dokploy, or run `docker compose -f compose.production.yaml start server agent web purge` on another server.
 
 Once the migrations are applied, the previous version does not know what they changed: to go back to it, [restore the copy](#restoring-a-backup).
 

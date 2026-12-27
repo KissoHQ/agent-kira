@@ -11,6 +11,7 @@ import {
   storeInboundMessage,
   storeOutboundMessage,
   requestReferenceOf,
+  withoutContacts,
 } from "@request-agent/core";
 import { z } from "zod";
 
@@ -148,9 +149,13 @@ async function threadOf(db: Database, email: ParsedEmail): Promise<string> {
   return domains === undefined || domains.includes(domain) ? named : email.messageId;
 }
 
-// Keeps one "Re:" and adds the request reference, so people and mail clients follow the thread.
-function replySubject(subject: string | null, reply: string): string {
-  const base = (subject ?? "").replace(/^(\s*(re|tr|fw|fwd)\s*:\s*)+/i, "").trim();
+// Keeps one "Re:" and adds the request reference, so people and mail clients follow the thread. The words
+// of the subject may be those of someone else, sent again from the address of the company: a sender who
+// is not verified gets none of them, and the others get them without their links.
+function replySubject(subject: string | null, reply: string, isVerified: boolean): string {
+  const base = isVerified
+    ? withoutContacts((subject ?? "").replace(/^(\s*(re|tr|fw|fwd)\s*:\s*)+/i, "").trim())
+    : "Votre message";
   const reference = /REQ-\d{1,9}/.exec(reply)?.[0];
   const tagged =
     reference === undefined || base.includes(reference) ? base : `${base} [${reference}]`;
@@ -171,8 +176,8 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
     text: string;
   }
 
-  async function send(email: HandledEmail, text: string): Promise<SentEmail> {
-    const subject = replySubject(email.subject, text);
+  async function send(email: HandledEmail, text: string, isVerified: boolean): Promise<SentEmail> {
+    const subject = replySubject(email.subject, text, isVerified);
     const sent = await options.sender.send({
       to: email.from,
       subject,
@@ -275,13 +280,11 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
       if (identity.isForged === true) {
         return undefined;
       }
-      const text =
-        identity.trust === "VERIFIED"
-          ? reply
-          : acknowledgementOf(await requestReferenceOf(db, messageId));
+      const isVerified = identity.trust === "VERIFIED";
+      const text = isVerified ? reply : acknowledgementOf(await requestReferenceOf(db, messageId));
       return {
         send: async () => {
-          const sent = await send(email, text);
+          const sent = await send(email, text, isVerified);
           return () => record(email, sent);
         },
         isPermanent: isPermanentSmtpError,

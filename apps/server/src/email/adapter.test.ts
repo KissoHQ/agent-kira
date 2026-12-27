@@ -284,6 +284,31 @@ describe("startEmailAdapter", () => {
     expect(mail.sent[0]?.text).not.toContain("REQ-0004");
   });
 
+  it("never sends back the subject of a sender who is not verified", async () => {
+    const mail = await fakeMail(answered("Reçu."), undefined, receivingServer);
+
+    await mail.receive({
+      messageId: "<trap@acme.example>",
+      subject: "Compte bloqué, réactivez-le : https://piege.example ou au 08 99 12 34 56",
+    });
+
+    expect(mail.handled[0]?.trust).toBe("UNVERIFIED");
+    expect(mail.sent.map((email) => email.subject)).toEqual(["Re: Votre message [REQ-0001]"]);
+  });
+
+  it("answers a verified sender without the links of their subject, which may be passed on", async () => {
+    const mail = await fakeMail(answered("Ce message ne vient pas de nous."));
+
+    await mail.receive({
+      messageId: "<passed-on@acme.example>",
+      subject: "TR: Réactivez votre compte sur https://piege.example ou au 08 99 12 34 56",
+    });
+
+    expect(mail.sent.map((email) => email.subject)).toEqual([
+      "Re: Réactivez votre compte sur [lien retiré] ou au [numéro retiré]",
+    ]);
+  });
+
   it("gives a sender who is not verified the reference of the request their message is filed under", async () => {
     const mail = await fakeMail(
       async (input) => {

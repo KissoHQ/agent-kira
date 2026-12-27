@@ -1,3 +1,4 @@
+import { patientFetch } from "@request-agent/core";
 import { Hono } from "hono";
 
 // Whether the server can do its work, for an orchestrator that sends it messages only when it can.
@@ -63,7 +64,7 @@ export async function ollamaHasModel(options: {
   headers: Record<string, string>;
   fetch?: typeof fetch;
 }): Promise<boolean> {
-  const send = options.fetch ?? fetch;
+  const send = options.fetch ?? patientFetch;
   try {
     const response = await send(`${options.baseUrl.replace(/\/$/, "")}/tags`, {
       headers: options.headers,
@@ -97,7 +98,7 @@ export async function openAIHasModel(options: {
   apiKey?: string;
   fetch?: typeof fetch;
 }): Promise<boolean> {
-  const send = options.fetch ?? fetch;
+  const send = options.fetch ?? patientFetch;
   try {
     const response = await send(`${options.baseUrl.replace(/\/$/, "")}/models`, {
       headers: options.apiKey === undefined ? {} : { authorization: `Bearer ${options.apiKey}` },

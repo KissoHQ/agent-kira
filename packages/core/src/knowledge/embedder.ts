@@ -86,7 +86,7 @@ const openAIResponseSchema = z.object({
 // It asks for the number of numbers the database stores: models that can shorten their vectors
 // (text-embedding-3 and later at OpenAI) do, and the check below refuses any other size.
 export function createOpenAIEmbedder(options: OpenAIEmbedderOptions): Embedder {
-  const send = options.fetch ?? fetch;
+  const send = options.fetch ?? patientFetch;
   return {
     model: options.model,
     embed: async (texts, kind) => {

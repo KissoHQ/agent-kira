@@ -1,8 +1,11 @@
-import { createServer, type RequestListener, type Server } from "node:http";
+import { createServer, type IncomingMessage, type RequestListener, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { createOllamaEmbedder, createOpenAIEmbedder } from "../knowledge/embedder.ts";
+import { askOllama } from "./ollama.ts";
+import { askOpenAI } from "./openai.ts";
 import { patientFetch } from "./patient-fetch.ts";
 
 let server: Server | undefined;
@@ -16,6 +19,7 @@ async function serve(answer: RequestListener): Promise<string> {
 }
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   server?.closeAllConnections();
   server?.close();
 });
@@ -63,8 +67,56 @@ describe("patientFetch", () => {
     const late = { signal: AbortSignal.timeout(200) };
 
     await expect(patientFetch(url, late)).rejects.toMatchObject({ name: "TimeoutError" });
-    const started = await patientFetch(`${url}/started`, { signal: AbortSignal.timeout(200) });
+    // Stopped once the answer has started, however slow this machine is.
+    const limit = new AbortController();
+    const started = await patientFetch(`${url}/started`, { signal: limit.signal });
+    limit.abort();
     await expect(started.json()).rejects.toThrow("aborted");
+  });
+
+  it("fails, without stopping the process, on an answer it cannot give", async () => {
+    const statuses = [999, 308];
+    const url = await serve((_request, response) => {
+      response.writeHead(statuses.shift() ?? 500, { location: "http://127.0.0.1:9/" }).end();
+    });
+
+    await expect(patientFetch(url)).rejects.toThrow(RangeError);
+    await expect(patientFetch(url)).rejects.toThrow("The service moved (308)");
+  });
+
+  it("speaks TLS to an https address", async () => {
+    const url = await serve(() => undefined);
+
+    // This server does not: with plain HTTP, the call would wait for its answer.
+    await expect(patientFetch(url.replace("http:", "https:"))).rejects.toMatchObject({
+      code: "EPROTO",
+    });
+  });
+
+  it("carries every call to a service that runs a model", async () => {
+    const url = await serve((_request, response) => {
+      response.setHeader("content-type", "application/json").end("{}");
+    });
+    const paths: string[] = [];
+    server?.on("request", (request: IncomingMessage) => paths.push(request.url ?? ""));
+    vi.stubGlobal("fetch", () => Promise.reject(new Error("The fetch of Node.js was called")));
+    const service = { baseUrl: url, model: "m", timeoutMs: 5000 };
+    const prompt = { system: "s", user: "u", format: {} };
+
+    // The answers are empty: only the address each call reached matters here.
+    await Promise.allSettled([
+      askOllama(service, prompt),
+      askOpenAI(service, prompt),
+      createOllamaEmbedder(service).embed(["Factures"], "query"),
+      createOpenAIEmbedder(service).embed(["Factures"], "query"),
+    ]);
+
+    expect(paths.toSorted()).toEqual([
+      "/api/chat",
+      "/api/chat/completions",
+      "/api/embed",
+      "/api/embeddings",
+    ]);
   });
 
   it("fails when nothing listens", async () => {

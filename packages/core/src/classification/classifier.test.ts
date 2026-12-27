@@ -173,6 +173,20 @@ describe("createClassifier", () => {
     expect(openai.requests[0]?.body).toMatchObject({ reasoning_effort: "none", temperature: 0 });
   });
 
+  it("tells the status alone when a proxy answers in the place of the OpenAI API", async () => {
+    const classify = createClassifier({
+      provider: "openai",
+      baseUrl: "https://api.openai.com/v1",
+      model: "gpt-6-sol",
+      timeoutMs: 1000,
+      fetch: () => Promise.resolve(new Response("<html>Bad Gateway</html>", { status: 502 })),
+    });
+
+    await expect(classify({ text: "Bonjour", context: "" })).rejects.toThrow(
+      /^The OpenAI API answered 502$/,
+    );
+  });
+
   it("knows the models that can reason by their name", () => {
     const reasoning = ["gpt-6-luna", "gpt-6.1-terra", "gpt-5.6", "openai/gpt-6-sol", "gpt-10"];
     expect(reasoning.map(reasoningEffortOf)).toEqual(reasoning.map(() => "none"));

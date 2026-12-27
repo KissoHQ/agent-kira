@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { ollamaHeaders, type Logprobs } from "./ollama.ts";
+import { patientFetch } from "./patient-fetch.ts";
 
 export interface OpenAIOptions {
   // OpenAI API endpoint, such as https://api.openai.com/v1, or any API that follows it.
@@ -60,7 +61,7 @@ export async function askOpenAI(
   options: OpenAIOptions,
   request: { system: string; user: string; format: unknown },
 ): Promise<{ content: string; logprobs: Logprobs }> {
-  const send = options.fetch ?? fetch;
+  const send = options.fetch ?? patientFetch;
   const response = await send(`${options.baseUrl.replace(/\/$/, "")}/chat/completions`, {
     method: "POST",
     headers: ollamaHeaders(options.apiKey),

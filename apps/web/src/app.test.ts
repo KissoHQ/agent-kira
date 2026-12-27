@@ -1078,7 +1078,8 @@ describe("actions", () => {
       await app.request(`/requests/${reference}`, { headers: { cookie } })
     ).text();
     expect(page).toContain("Nouvelle → En cours");
-    expect(page).toMatch(/type : (?:Bug|Support), priorité : /);
+    expect(page).toContain("type : Bug");
+    expect(page).toContain("priorité : Haute");
   });
 
   it("refuses an unknown status", async () => {

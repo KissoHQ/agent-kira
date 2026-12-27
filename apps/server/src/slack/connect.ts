@@ -83,6 +83,12 @@ export function keepConnected(
   };
 }
 
+type ClientOptions = NonNullable<ConstructorParameters<typeof WebClient>[1]>;
+
+// The client of Socket Mode, which leaves the reconnections to keepConnected.
+export const openSocket = (appToken: string, clientOptions: ClientOptions) =>
+  new SocketModeClient({ appToken, autoReconnectEnabled: false, clientOptions });
+
 // Opens the Socket Mode connection: the server connects to Slack, so no public address is needed.
 // Events arrive on a connection authenticated by the app token, so their sender is the Slack user.
 export async function connectSlack(
@@ -98,11 +104,7 @@ export async function connectSlack(
   if (identity.user_id === undefined || identity.team_id === undefined) {
     throw new Error("Slack did not return the identity of the bot");
   }
-  const socket = new SocketModeClient({
-    appToken: tokens.appToken,
-    autoReconnectEnabled: false,
-    clientOptions,
-  });
+  const socket = openSocket(tokens.appToken, clientOptions);
   return {
     botUserId: identity.user_id,
     teamId: identity.team_id,

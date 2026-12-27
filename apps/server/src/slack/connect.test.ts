@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 
 import { describe, expect, it } from "vitest";
 
-import { escapeForSlack, keepConnected } from "./connect.ts";
+import { escapeForSlack, keepConnected, openSocket } from "./connect.ts";
 
 describe("escapeForSlack", () => {
   it("keeps a text written by the model from notifying a channel or hiding a link", () => {
@@ -40,6 +40,20 @@ function fakeSocket(outcomes: ("connects" | "is refused" | "closes at once")[]) 
     },
   };
 }
+
+describe("openSocket", () => {
+  it("tells that a connection is lost, and does not open it again by itself", () => {
+    const socket = openSocket("xapp-test", {});
+    const events: string[] = [];
+    socket.on("disconnected", () => events.push("disconnected"));
+    socket.on("reconnecting", () => events.push("reconnecting"));
+
+    // What the client says when Slack closes the connection.
+    socket.emit("close");
+
+    expect(events).toEqual(["disconnected"]);
+  });
+});
 
 describe("keepConnected", () => {
   it("opens a lost connection again, however many times Slack refuses it", async () => {

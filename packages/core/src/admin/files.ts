@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { readdir, stat, unlink } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -174,6 +175,16 @@ export async function deleteStoredFiles(
   storageRefs: string[],
 ): Promise<FileDeletion> {
   const refs = storageRefs.filter((ref) => storageRef.safeParse(ref).success);
+  // With a wrong folder, every file would look like one already gone.
+  if (refs.length > 0 && !existsSync(folder)) {
+    return {
+      deleted: 0,
+      failed: refs.map((ref) => ({
+        storageRef: ref,
+        reason: `${join(folder, ref)}: the folder does not exist`,
+      })),
+    };
+  }
   const deletions = await Promise.allSettled(refs.map((ref) => deleteFile(join(folder, ref))));
   return {
     deleted: deletions.filter((each) => each.status === "fulfilled" && each.value).length,
@@ -189,18 +200,18 @@ export async function deleteStoredFiles(
 // Deletes the files listed to be deleted, or only those given, and takes off the list those that are
 // gone.
 export async function deleteForgottenFiles(
-  ownerDb: Database,
+  db: Database,
   folder: string,
   only?: string[],
 ): Promise<FileDeletion> {
-  const listed = await ownerDb
+  const listed = await db
     .select({ storageRef: filesToDelete.storageRef })
     .from(filesToDelete)
     .where(only && inArray(filesToDelete.storageRef, only));
   const refs = listed.map((row) => row.storageRef);
   const deletion = await deleteStoredFiles(folder, refs);
   const left = new Set(deletion.failed.map((failure) => failure.storageRef));
-  await ownerDb.delete(filesToDelete).where(
+  await db.delete(filesToDelete).where(
     inArray(
       filesToDelete.storageRef,
       refs.filter((ref) => !left.has(ref)),

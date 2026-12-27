@@ -204,6 +204,16 @@ describe("stored files", () => {
     expect(await readdir(folder)).toEqual([]);
   });
 
+  it("keeps the list when the folder does not exist, such as with a wrong setting", async () => {
+    const file = await storedFile(new Date());
+    await forgetStoredFile(getAppDatabase(), file.id);
+
+    const result = await deleteForgottenFiles(getPurgeDatabase(), join(folder, "missing"));
+
+    expect(result).toMatchObject({ deleted: 0, failed: [{ storageRef: file.storageRef }] });
+    expect(await getDatabase().select().from(filesToDelete)).toHaveLength(1);
+  });
+
   it("finds the files no message refers to, once they are as old as the retention", async () => {
     const now = new Date();
     const kept = await storedFile(now);

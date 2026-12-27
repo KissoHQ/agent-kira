@@ -297,6 +297,9 @@ describe("db:purge", () => {
     // A folder in its place cannot be deleted as a file.
     await unlink(join(folder, name));
     await mkdir(join(folder, name));
+    // Old enough to be taken for a file that no message refers to.
+    const lastMonth = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    await utimes(join(folder, name), lastMonth, lastMonth);
 
     const erased = await run("erase-contact", { args: ["--email", bruno, "--confirm"], env });
     const failed = await run("purge", { env });
@@ -306,6 +309,8 @@ describe("db:purge", () => {
 
     expect(erased).toMatchObject({ code: 1, errors: expect.stringContaining(name) });
     expect(failed).toMatchObject({ code: 1, errors: expect.stringContaining(name) });
+    // Named once.
+    expect(failed.errors.split("\n").filter((line) => line.includes(name))).toHaveLength(1);
     expect(purged).toMatchObject({
       code: 0,
       out: expect.stringContaining("Files deleted: 1 (1 old"),

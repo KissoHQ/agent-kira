@@ -54,9 +54,12 @@ try {
     await forgetOldFiles(db, { retentionDays });
     // With those whose deletion failed before.
     const old = await deleteForgottenFiles(db, attachmentsDir);
+    // Those that just failed are no longer known to a message either.
+    const tried = new Set(old.failed.map(({ storageRef }) => storageRef));
+    const unknown = await findOrphanFiles(db, attachmentsDir, { retentionDays });
     const orphans = await deleteStoredFiles(
       attachmentsDir,
-      await findOrphanFiles(db, attachmentsDir, { retentionDays }),
+      unknown.filter((name) => !tried.has(name)),
     );
     const total = old.deleted + orphans.deleted;
     console.info(`Files deleted: ${total} (${old.deleted} old, ${orphans.deleted} orphan).`);

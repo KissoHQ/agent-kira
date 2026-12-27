@@ -1,3 +1,4 @@
+import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 
 import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
@@ -134,6 +135,24 @@ describe("attachments", () => {
     const stored = await getDatabase().select().from(attachments);
     expect(stored.map((file) => [file.filename, file.contentType, file.sizeBytes])).toEqual([
       ["capture.png", "image/png", 2048],
+    ]);
+  });
+
+  it("adds those that only a later delivery names, unless the message was erased meanwhile", async () => {
+    const named = [{ filename: "capture.png", contentType: "image/png", sizeBytes: 2048 }];
+    const { messageId } = await storeInboundMessage(getAppDatabase(), slackMessage);
+    const other = { ...slackMessage, externalId: "C1:1793000000.000200" };
+    await storeInboundMessage(getAppDatabase(), other);
+    await getDatabase()
+      .update(messages)
+      .set({ sender: "erased" })
+      .where(eq(messages.externalId, other.externalId));
+
+    await storeInboundMessage(getAppDatabase(), { ...slackMessage, attachments: named });
+    await storeInboundMessage(getAppDatabase(), { ...other, attachments: named });
+
+    expect(await getDatabase().select().from(attachments)).toMatchObject([
+      { messageId, ...named[0] },
     ]);
   });
 });

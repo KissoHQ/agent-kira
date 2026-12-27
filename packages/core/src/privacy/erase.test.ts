@@ -384,4 +384,34 @@ describe("purgeOldData", () => {
       .where(eq(messages.direction, "OUTBOUND"));
     expect(answer).toEqual({ raw: {}, text: "Réponse" });
   });
+
+  it("keeps the payload of what still waits, and of the last day whatever the date asked", async () => {
+    const now = new Date();
+    const raw = { source: "…" };
+    const old = new Date("2025-01-01T00:00:00Z");
+    const stored = async (bodyText: string, values: Partial<typeof messages.$inferInsert>) => {
+      const id = await storeMessage(getDatabase(), { sender: bruno, bodyText });
+      await getDatabase()
+        .update(messages)
+        .set({ raw, ...values })
+        .where(eq(messages.id, id));
+    };
+    await stored("à traiter", { receivedAt: old });
+    await stored("réponse à envoyer", {
+      receivedAt: old,
+      handledAt: now,
+      pendingReply: "Bien reçu",
+    });
+    await stored("d'aujourd'hui", { receivedAt: now, handledAt: now });
+    await stored("fini", { receivedAt: old, handledAt: now });
+
+    const nextYear = new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000);
+    await getPurgeDatabase().execute(sql`select empty_message_sources(${nextYear.toISOString()})`);
+
+    const emptied = await getDatabase()
+      .select({ text: messages.bodyText })
+      .from(messages)
+      .where(sql`${messages.raw} = '{}'`);
+    expect(emptied).toEqual([{ text: "fini" }]);
+  });
 });

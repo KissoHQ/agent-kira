@@ -10,6 +10,7 @@ declare module "vitest" {
     testDatabaseUrl: string;
     testAppDatabaseUrl: string;
     testServerDatabaseUrl: string;
+    testPurgeDatabaseUrl: string;
   }
 }
 
@@ -61,13 +62,16 @@ export function useTestDatabase(): () => Database {
   return getDatabase;
 }
 
-// Connects to the same test database with the restricted application role. Use it next to
-// useTestDatabase, which empties the tables, to run the code under test with its real rights.
-export function useAppTestDatabase(): () => Database {
+// Connects to the same test database with one of the restricted roles. Use it next to useTestDatabase,
+// which empties the tables, to run the code under test with its real rights: a right it lacks fails
+// there first.
+function useRoleDatabase(
+  url: "testAppDatabaseUrl" | "testServerDatabaseUrl" | "testPurgeDatabaseUrl",
+): () => Database {
   let connection: DatabaseConnection | undefined;
 
   beforeAll(() => {
-    connection = connectDatabase(inject("testAppDatabaseUrl"));
+    connection = connectDatabase(inject(url));
   });
 
   afterAll(async () => {
@@ -82,23 +86,9 @@ export function useAppTestDatabase(): () => Database {
   };
 }
 
-// Connects to the same test database with the role of the agent server, which has fewer rights:
-// the code of the server runs under it in its tests, so a right it lacks fails there first.
-export function useServerTestDatabase(): () => Database {
-  let connection: DatabaseConnection | undefined;
-
-  beforeAll(() => {
-    connection = connectDatabase(inject("testServerDatabaseUrl"));
-  });
-
-  afterAll(async () => {
-    await connection?.close();
-  });
-
-  return () => {
-    if (connection === undefined) {
-      throw new Error("The test database is only available inside tests");
-    }
-    return connection.db;
-  };
-}
+// The web interface and the commands of the team.
+export const useAppTestDatabase = () => useRoleDatabase("testAppDatabaseUrl");
+// The server and the agent.
+export const useServerTestDatabase = () => useRoleDatabase("testServerDatabaseUrl");
+// The daily purge.
+export const usePurgeTestDatabase = () => useRoleDatabase("testPurgeDatabaseUrl");

@@ -34,6 +34,7 @@ export {
   parseEnv,
   timeoutSeconds,
   loadAppDatabaseEnv,
+  loadPurgeDatabaseEnv,
   loadServerDatabaseEnv,
   loadChatModel,
   loadClassifierEnv,

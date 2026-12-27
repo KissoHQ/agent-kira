@@ -18,6 +18,7 @@ import {
   createEmbedder,
   type DuplicateJudge,
   loadAppDatabaseEnv,
+  loadPurgeDatabaseEnv,
   loadClassifierEnv,
   loadEmbeddingModel,
   loadServerDatabaseEnv,
@@ -257,7 +258,12 @@ it("measures the agent with the real model", async () => {
   // A database left by an interrupted measure is dropped first.
   await dropDatabaseIfExists(databaseUrl);
   await createDatabaseIfMissing(databaseUrl);
-  await prepareDatabase(databaseUrl, loadAppDatabaseEnv().APP_DATABASE_URL, serverDatabaseUrl);
+  await prepareDatabase(
+    databaseUrl,
+    loadAppDatabaseEnv().APP_DATABASE_URL,
+    serverDatabaseUrl,
+    loadPurgeDatabaseEnv().PURGE_DATABASE_URL,
+  );
   const owner = connectDatabase(databaseUrl);
   const server = connectDatabase(asRole(databaseUrl, serverDatabaseUrl));
   // The agent of apps/agent, as the server reaches it in production, on the temporary database.

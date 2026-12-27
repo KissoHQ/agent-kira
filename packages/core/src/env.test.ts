@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   loadAppDatabaseEnv,
   loadChatModel,
+  loadPurgeDatabaseEnv,
   loadServerDatabaseEnv,
   loadClassifierEnv,
   loadDatabaseEnv,
@@ -216,5 +217,19 @@ describe("loadServerDatabaseEnv", () => {
         SERVER_DATABASE_URL: "postgresql://request_agent_app:secret@127.0.0.1:5433/request_agent",
       }),
     ).toThrow(/request_agent_server/);
+  });
+});
+
+describe("loadPurgeDatabaseEnv", () => {
+  it("returns the URL of the role of the purge, and refuses the owner of the database", () => {
+    const env = {
+      PURGE_DATABASE_URL: "postgresql://request_agent_purge:secret@127.0.0.1:5433/request_agent",
+    };
+    expect(loadPurgeDatabaseEnv(env)).toEqual(env);
+    expect(() =>
+      loadPurgeDatabaseEnv({
+        PURGE_DATABASE_URL: "postgresql://request_agent:secret@127.0.0.1:5433/request_agent",
+      }),
+    ).toThrow(/request_agent_purge/);
   });
 });

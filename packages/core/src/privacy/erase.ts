@@ -298,28 +298,19 @@ export interface Purge {
 // answers sent long ago, which name their recipient. Their text stays, so the requests keep their
 // messages.
 export async function purgeOldData(
-  ownerDb: Database,
+  purgeDb: Database,
   options: { sourceRetentionDays: number; now?: Date },
 ): Promise<Purge> {
   const now = options.now ?? new Date();
   const sessionLimit = new Date(now.getTime() - endedSessionRetentionMs);
   const sourceLimit = new Date(now.getTime() - options.sourceRetentionDays * 24 * 60 * 60 * 1000);
-  return ownerDb.transaction(async (tx) => {
+  return purgeDb.transaction(async (tx) => {
     const sessions = await tx.execute(
       sql`delete from staff_sessions where expires_at < ${sessionLimit} or revoked_at < ${sessionLimit}`,
     );
-    const sources = await tx
-      .update(messages)
-      .set({ raw: {} })
-      .where(
-        and(
-          or(eq(messages.direction, "OUTBOUND"), isNotNull(messages.handledAt)),
-          sql`${messages.pendingReply} is null`,
-          sql`${messages.receivedAt} < ${sourceLimit}`,
-          sql`${messages.raw} <> '{}'::jsonb`,
-        ),
-      )
-      .returning({ id: messages.id });
-    return { sessions: sessions.rowCount ?? 0, sources: sources.length };
+    const sources = await tx.execute<{ emptied: number }>(
+      sql`select empty_message_sources(${sourceLimit}) as emptied`,
+    );
+    return { sessions: sessions.rowCount ?? 0, sources: sources.rows[0]?.emptied ?? 0 };
   });
 }

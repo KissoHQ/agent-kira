@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { eq, inArray } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
+import { useAppTestDatabase, usePurgeTestDatabase, useTestDatabase } from "../../test/database.ts";
 import { bruno, storeMessage } from "../../test/fixtures.ts";
 import { attachments, events, filesToDelete, messages, requests } from "../db/schema.ts";
 import { seedDatabase } from "../db/seed.ts";
@@ -31,6 +31,7 @@ import {
 
 const getDatabase = useTestDatabase();
 const getAppDatabase = useAppTestDatabase();
+const getPurgeDatabase = usePurgeTestDatabase();
 
 let folder: string;
 
@@ -121,7 +122,7 @@ describe("stored files", () => {
   describe("forgetOldFiles, 7 days after the request is over", () => {
     const now = new Date("2026-11-20T12:00:00Z");
     const daysAgo = (days: number) => new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
-    const forget = () => forgetOldFiles(getDatabase(), { retentionDays: 7, now });
+    const forget = () => forgetOldFiles(getPurgeDatabase(), { retentionDays: 7, now });
 
     it.each(["RESOLVED", "CLOSED"] as const)("forgets those of a %s request", async (status) => {
       const received = daysAgo(60);
@@ -178,7 +179,7 @@ describe("stored files", () => {
     await unlink(join(folder, file.storageRef));
     await mkdir(join(folder, file.storageRef));
 
-    const first = await deleteForgottenFiles(getDatabase(), folder);
+    const first = await deleteForgottenFiles(getPurgeDatabase(), folder);
     expect(first).toEqual({
       deleted: 1,
       failed: [
@@ -191,11 +192,14 @@ describe("stored files", () => {
     await rmdir(join(folder, file.storageRef));
     await writeFile(join(folder, file.storageRef), "image");
 
-    expect(await deleteForgottenFiles(getDatabase(), folder, [other.storageRef])).toEqual({
+    expect(await deleteForgottenFiles(getPurgeDatabase(), folder, [other.storageRef])).toEqual({
       deleted: 0,
       failed: [],
     });
-    expect(await deleteForgottenFiles(getDatabase(), folder)).toEqual({ deleted: 1, failed: [] });
+    expect(await deleteForgottenFiles(getPurgeDatabase(), folder)).toEqual({
+      deleted: 1,
+      failed: [],
+    });
     expect(await getDatabase().select().from(filesToDelete)).toEqual([]);
     expect(await readdir(folder)).toEqual([]);
   });
@@ -215,8 +219,8 @@ describe("stored files", () => {
     await utimes(join(folder, receivedSinceTheCopy), daysAgo(6), daysAgo(6));
     const options = { retentionDays: 7, now };
 
-    expect(await findOrphanFiles(getAppDatabase(), folder, options)).toEqual([orphan]);
-    expect(await findOrphanFiles(getAppDatabase(), join(folder, "missing"), options)).toEqual([]);
+    expect(await findOrphanFiles(getPurgeDatabase(), folder, options)).toEqual([orphan]);
+    expect(await findOrphanFiles(getPurgeDatabase(), join(folder, "missing"), options)).toEqual([]);
   });
 
   it("reads the retention from the setting, 7 days unless set", () => {

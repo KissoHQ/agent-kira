@@ -63,7 +63,7 @@ A verified sender who is a known contact gets the thirteen tools on Slack, limit
 
 ## Database rights
 
-The web interface connects with the `request_agent_app` role and the agent server with the `request_agent_server` role, both created by the migrations. `request_agent_app` can read, add and update rows, and delete only the links between projects, people and channels. `request_agent_server` gets only the tables and columns the agent needs, and nothing on the accounts of the team. Neither can empty a table, change the schema or change the history. The owner role is only used by the migrations, the maintenance commands and the demo data. Tested on PostgreSQL 18.6 with the project schema, and checked by the tests.
+The web interface connects with the `request_agent_app` role, the agent server with the `request_agent_server` role and the daily purge with the `request_agent_purge` role, all created by the migrations. `request_agent_app` can read, add and update rows, and delete only the links between projects, people and channels. `request_agent_server` gets only the tables and columns the agent needs, and nothing on the accounts of the team. `request_agent_purge` deletes the ended sessions and forgets the old files; it cannot read a message, and empties the old original payloads through a function of the database that shows none of them. None can empty a table, change the schema or change the history. The owner role is only used by the migrations, the maintenance commands and the demo data. Tested on PostgreSQL 18.6 with the project schema, and checked by the tests.
 
 ## Consequences
 

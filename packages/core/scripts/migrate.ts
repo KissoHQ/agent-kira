@@ -5,13 +5,16 @@ import {
   appRole,
   loadAppDatabaseEnv,
   loadDatabaseEnv,
+  loadPurgeDatabaseEnv,
   loadServerDatabaseEnv,
+  purgeRole,
   serverRole,
 } from "../src/env.ts";
 
 const { DATABASE_URL } = loadDatabaseEnv();
 const { APP_DATABASE_URL } = loadAppDatabaseEnv();
 const { SERVER_DATABASE_URL } = loadServerDatabaseEnv();
+const { PURGE_DATABASE_URL } = loadPurgeDatabaseEnv();
 // A migration may build an index on a large table: it runs without the statement limit of the app.
 const { db, close } = connectDatabase(DATABASE_URL, {
   statementTimeoutMs: 0,
@@ -28,6 +31,7 @@ try {
   });
   await configureRole(db, appRole, APP_DATABASE_URL);
   await configureRole(db, serverRole, SERVER_DATABASE_URL);
+  await configureRole(db, purgeRole, PURGE_DATABASE_URL);
   console.info("Database migrations applied and the roles of the application configured.");
 } finally {
   await close();

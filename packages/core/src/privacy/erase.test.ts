@@ -1,7 +1,7 @@
 import { eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
+import { useAppTestDatabase, usePurgeTestDatabase, useTestDatabase } from "../../test/database.ts";
 import { staffAccount } from "../../test/staff-account.ts";
 import { alice, bruno, classified, storeMessage, testEmbedder } from "../../test/fixtures.ts";
 import {
@@ -23,6 +23,7 @@ import { erasedText, erasePerson, personInput, purgeOldData } from "./erase.ts";
 
 const getDatabase = useTestDatabase();
 const getAppDatabase = useAppTestDatabase();
+const getPurgeDatabase = usePurgeTestDatabase();
 
 beforeEach(async () => {
   await seedDatabase(getDatabase());
@@ -318,7 +319,7 @@ describe("purgeOldData", () => {
       .set({ raw: { source: "…" }, handledAt: now })
       .where(eq(messages.id, recentMessage));
 
-    const purged = await purgeOldData(getDatabase(), { sourceRetentionDays: 365, now });
+    const purged = await purgeOldData(getPurgeDatabase(), { sourceRetentionDays: 365, now });
 
     expect(purged).toEqual({ sessions: 1, sources: 1 });
     expect(await getDatabase().select().from(staffSessions)).toHaveLength(2);
@@ -346,7 +347,7 @@ describe("purgeOldData", () => {
       .set({ receivedAt: new Date("2025-01-01T00:00:00Z") })
       .where(eq(messages.direction, "OUTBOUND"));
 
-    await purgeOldData(getDatabase(), { sourceRetentionDays: 365, now });
+    await purgeOldData(getPurgeDatabase(), { sourceRetentionDays: 365, now });
 
     const [answer] = await getDatabase()
       .select({ raw: messages.raw, text: messages.bodyText })

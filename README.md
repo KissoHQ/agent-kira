@@ -52,7 +52,7 @@ The agent works only through thirteen typed tools: `identify_contact`, `identify
 - The project is identified by fixed rules before the model runs: a channel dedicated to a project, then a project key written in the message, then the only project of the sender. When several projects remain possible, the result is ambiguous and the model cannot pick one at random.
 - The model makes at most 8 steps per message, within a time limit, tool inputs have bounded sizes, a message is filed only once, and every change is written to the request history.
 - The agent writes the answer, and the code checks it before it is sent: no request that no tool returned, no codes, no promise that nobody keeps, no false claim that a question was passed to the team, no link that neither the sender nor a help article gave. When no answer passes, the code writes it from what the tools did. A question the data cannot answer is passed to the team, and a message the agent leaves unhandled is filed for a review, so none is lost.
-- Each part connects to the database with its own restricted role. The server and the agent use `request_agent_server`: it cannot read or write the accounts of the team, change what a message said, nor delete anything. The web interface uses `request_agent_app`, which cannot change the schema or rewrite the history, and only deletes the links between contacts or channels and projects. Their passwords are sent to the database as SCRAM-SHA-256 verifiers, never in clear.
+- Each part connects to the database with its own restricted role. The server and the agent use `request_agent_server`: it cannot read or write the accounts of the team, change what a message said, nor delete anything. The web interface uses `request_agent_app`, which cannot change the schema or rewrite the history, and only deletes the links between contacts or channels and projects. The daily purge uses `request_agent_purge`, which deletes what is too old and can read no message. Their passwords are sent to the database as SCRAM-SHA-256 verifiers, never in clear.
 
 The parts of the system, the path of a message and how to add a channel are described in [`docs/architecture.md`](docs/architecture.md). The reasons behind the main technical choices are recorded in [`docs/decisions/`](docs/decisions/).
 
@@ -98,6 +98,7 @@ cp .env.example .env
 | `DATABASE_URL`                                                             | Connection to the development database, as its owner. Used by the migrations and the demo data                                                                                                                                                                | `postgresql://request_agent:change-me@127.0.0.1:5433/request_agent`              |
 | `APP_DATABASE_URL`                                                         | Connection used by the application, with the restricted `request_agent_app` role                                                                                                                                                                              | `postgresql://request_agent_app:change-me-too@127.0.0.1:5433/request_agent`      |
 | `SERVER_DATABASE_URL`                                                      | Connection used by the server and the agent, with the `request_agent_server` role, which has fewer rights still                                                                                                                                               | `postgresql://request_agent_server:change-me-three@127.0.0.1:5433/request_agent` |
+| `PURGE_DATABASE_URL`                                                       | Connection used by the daily purge, with the `request_agent_purge` role, which deletes what is too old and can read no message                                                                                                                                | `postgresql://request_agent_purge:change-me-four@127.0.0.1:5433/request_agent`   |
 | `TEST_DATABASE_URL`                                                        | Connection to the test database. Its name must end with `_test`                                                                                                                                                                                               | `postgresql://request_agent:change-me@127.0.0.1:5433/request_agent_test`         |
 | `OLLAMA_BASE_URL`                                                          | Ollama API endpoint, needed only when the chat or the embedding model is on Ollama. Must end with `/api`                                                                                                                                                      | `http://127.0.0.1:11434/api`                                                     |
 | `MODEL_PROVIDER`                                                           | Optional. Where the chat model of the classifier and the agent runs: `ollama`, or `openai` for any API that follows the OpenAI one                                                                                                                            | `ollama` (default)                                                               |
@@ -138,7 +139,7 @@ cp .env.example .env
 
 Set a password of your choice, and use the same password and port in `DATABASE_URL` and `TEST_DATABASE_URL`. Docker Compose refuses to start the database without a password. This password is applied only when the database is created, at the first start: changing it later has no effect on the existing database.
 
-Choose other passwords, of printable ASCII characters, for `APP_DATABASE_URL` and `SERVER_DATABASE_URL`. `pnpm db:migrate` applies them to the `request_agent_app` and `request_agent_server` roles each time it runs, so they can be changed later.
+Choose other passwords, of printable ASCII characters, for `APP_DATABASE_URL`, `SERVER_DATABASE_URL` and `PURGE_DATABASE_URL`. `pnpm db:migrate` applies them to the `request_agent_app`, `request_agent_server` and `request_agent_purge` roles each time it runs, so they can be changed later.
 
 The server refuses to start and names the faulty variable when one of them is missing or invalid.
 
@@ -152,7 +153,7 @@ pnpm db:up
 
 The database keeps its data in a Docker volume. `pnpm db:down` stops both without deleting it. The local mail server keeps emails in memory only.
 
-Create the tables and the two roles of the applications, then insert the fictitious demo data. Both commands can be run again safely:
+Create the tables and the three restricted roles, then insert the fictitious demo data. Both commands can be run again safely:
 
 ```bash
 pnpm db:migrate
@@ -194,19 +195,19 @@ The web interface (port 4112) and the widget (port 4113) open no port of the ser
 
 These variables differ from a local install. Everything else comes from `.env.example`:
 
-| Variable                                                                  | Value on the server                                                                                                                            |
-| ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `DATABASE_URL`, `APP_DATABASE_URL`, `SERVER_DATABASE_URL`                 | Host `postgres:5432`, the database service of the Compose file, such as `postgresql://request_agent_app:…@postgres:5432/request_agent`         |
-| `POSTGRES_PASSWORD`                                                       | A new random value, also written in `DATABASE_URL`. It only counts when the database is created: to change it later, see [Updating](#updating) |
-| `OLLAMA_BASE_URL`, `OLLAMA_API_KEY`                                       | Address of Ollama as the containers reach it, and the key of the proxy in front of it, if any                                                  |
-| `MODEL_PROVIDER`, `OPENAI_*`, `EMBEDDING_*`                               | `openai` and the address, model and key (if any) of the service, to run the chat or the embedding model there instead of in Ollama             |
-| `AGENT_PASSWORD`                                                          | A new random value, such as the output of `openssl rand -hex 32`, never the one of a local install                                             |
-| `WEB_PUBLIC_ORIGIN`, `WEB_TRUST_PROXY`                                    | Address of the interface, such as `https://kira.example.com`, and `true`                                                                       |
-| `WIDGET_ALLOWED_ORIGINS`, `WIDGET_IDENTITY_SECRETS`, `WIDGET_TRUST_PROXY` | Origins and secrets of the applications that embed the widget, and `true`                                                                      |
-| `EMAIL_*`                                                                 | The real mailbox, over TLS (see [Connecting email](#connecting-email)), or removed to run without email                                        |
-| `LOCAL_MAIL_*`, `TEST_*`, `POSTGRES_PORT`                                 | Removed: they serve the local mail server, the tests and the local database only                                                               |
+| Variable                                                                        | Value on the server                                                                                                                            |
+| ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DATABASE_URL`, `APP_DATABASE_URL`, `SERVER_DATABASE_URL`, `PURGE_DATABASE_URL` | Host `postgres:5432`, the database service of the Compose file, such as `postgresql://request_agent_app:…@postgres:5432/request_agent`         |
+| `POSTGRES_PASSWORD`                                                             | A new random value, also written in `DATABASE_URL`. It only counts when the database is created: to change it later, see [Updating](#updating) |
+| `OLLAMA_BASE_URL`, `OLLAMA_API_KEY`                                             | Address of Ollama as the containers reach it, and the key of the proxy in front of it, if any                                                  |
+| `MODEL_PROVIDER`, `OPENAI_*`, `EMBEDDING_*`                                     | `openai` and the address, model and key (if any) of the service, to run the chat or the embedding model there instead of in Ollama             |
+| `AGENT_PASSWORD`                                                                | A new random value, such as the output of `openssl rand -hex 32`, never the one of a local install                                             |
+| `WEB_PUBLIC_ORIGIN`, `WEB_TRUST_PROXY`                                          | Address of the interface, such as `https://kira.example.com`, and `true`                                                                       |
+| `WIDGET_ALLOWED_ORIGINS`, `WIDGET_IDENTITY_SECRETS`, `WIDGET_TRUST_PROXY`       | Origins and secrets of the applications that embed the widget, and `true`                                                                      |
+| `EMAIL_*`                                                                       | The real mailbox, over TLS (see [Connecting email](#connecting-email)), or removed to run without email                                        |
+| `LOCAL_MAIL_*`, `TEST_*`, `POSTGRES_PORT`                                       | Removed: they serve the local mail server, the tests and the local database only                                                               |
 
-`SERVER_HOST`, `AGENT_URL`, `WIDGET_HOST`, `WEB_HOST`, the ports and `ATTACHMENTS_DIR` are set by the images and the Compose file, whatever `.env` says. Each service receives only the variables that `compose.production.yaml` names for it: the web interface gets no secret of Slack, of the mailbox or of the models, and only `migrate`, `purge` and `tools` get `DATABASE_URL`, the owner of the database. A variable left empty counts as not set. The server does not start with a mistake in its settings, such as a channel set only in part, and its logs tell every mistake at once. The passwords of the database and of the agent given in `.env.example` are refused. Both trust settings are `true` because the reverse proxy replaces any `X-Forwarded-For` the person sends with their real address: Traefik does so by default.
+`SERVER_HOST`, `AGENT_URL`, `WIDGET_HOST`, `WEB_HOST`, the ports and `ATTACHMENTS_DIR` are set by the images and the Compose file, whatever `.env` says. Each service receives only the variables that `compose.production.yaml` names for it: the web interface gets no secret of Slack, of the mailbox or of the models, and only `migrate` and `tools` get `DATABASE_URL`, the owner of the database. A variable left empty counts as not set. The server does not start with a mistake in its settings, such as a channel set only in part, and its logs tell every mistake at once. The passwords of the database and of the agent given in `.env.example` are refused. Both trust settings are `true` because the reverse proxy replaces any `X-Forwarded-For` the person sends with their real address: Traefik does so by default.
 
 ### With Dokploy
 
@@ -265,7 +266,8 @@ docker compose -f compose.production.yaml exec web node -e "fetch('http://127.0.
 An update stops the server first, then the agent. A message in progress has 25 seconds to end; a longer one, such as with a model on a CPU, is cut, and handled from its start once the server is back. The emails received meanwhile wait in the mailbox. So do the messages sent on Slack, which KIRA reads once it is back ([Connecting Slack](#connecting-slack)). The widget and the web interface do not answer for a minute or so: choose a quiet moment.
 
 1. [Copy the database](#maintenance), and wait for the end of the copy: the migrations cannot run during one. They wait for it for about 10 minutes, then give up.
-2. Check the settings: KIRA refuses to start with these, which earlier versions accepted.
+2. Add `PURGE_DATABASE_URL` to the settings if it is missing, like `SERVER_DATABASE_URL` but with the `request_agent_purge` user and a new password: the update creates this role and sets its password. Without it, `docker compose` refuses to start.
+3. Check the settings: KIRA refuses to start with these, which earlier versions accepted.
    - A password of `.env.example` in `APP_DATABASE_URL`, `SERVER_DATABASE_URL` or `AGENT_PASSWORD`: write another one, the update applies it.
    - The one of `.env.example` in `DATABASE_URL`: set another one in the database first, then write it in `POSTGRES_PASSWORD` and in `DATABASE_URL`:
 
@@ -276,7 +278,7 @@ An update stops the server first, then the agent. A message in progress has 25 s
    - `EMAIL_` settings without `EMAIL_IMAP_HOST`, which used to turn email off: remove them all.
    - `WIDGET_IDENTITY_SECRETS` without `WIDGET_ALLOWED_ORIGINS`: remove it, or set both.
 
-3. With Dokploy, press Deploy. On another server, get the new version, then:
+4. With Dokploy, press Deploy. On another server, get the new version, then:
 
    ```bash
    docker compose -f compose.production.yaml build &&
@@ -660,7 +662,7 @@ agent-kira/
 │       │   │   ├── client.ts       Database connection
 │       │   │   ├── errors.ts       PostgreSQL error codes the code expects
 │       │   │   ├── migrate.ts      Migration runner
-│       │   │   ├── app-role.ts     Passwords of the two restricted roles of the applications
+│       │   │   ├── app-role.ts     Passwords of the three restricted roles
 │       │   │   └── seed.ts         Fictitious demo data
 │       │   └── requests/
 │       │       ├── turn.ts         Sender and project of the message, computed before the model

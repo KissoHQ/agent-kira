@@ -33,6 +33,8 @@ export const appRole = "request_agent_app";
 // Database role of the agent server, which reads messages from outside: it has fewer rights still,
 // and none on the accounts of the team.
 export const serverRole = "request_agent_server";
+// Database role of the daily purge, which deletes what is too old and reads no message.
+export const purgeRole = "request_agent_purge";
 
 // The migrations set the password of the role, and only take these characters (see app-role.ts). Read
 // before they start: they would otherwise change the database, then fail on the password.
@@ -60,6 +62,7 @@ const roleUrl = (role: string) =>
 const databaseEnvSchema = z.object({ DATABASE_URL: postgresUrl });
 const appDatabaseEnvSchema = z.object({ APP_DATABASE_URL: roleUrl(appRole) });
 const serverDatabaseEnvSchema = z.object({ SERVER_DATABASE_URL: roleUrl(serverRole) });
+const purgeDatabaseEnvSchema = z.object({ PURGE_DATABASE_URL: roleUrl(purgeRole) });
 const testDatabaseEnvSchema = z.object({ TEST_DATABASE_URL: postgresUrl });
 
 // An origin alone, such as https://portal.example.com: no path, no trailing slash.
@@ -178,6 +181,7 @@ export interface ClassifierEnv {
 export type DatabaseEnv = z.infer<typeof databaseEnvSchema>;
 export type AppDatabaseEnv = z.infer<typeof appDatabaseEnvSchema>;
 export type ServerDatabaseEnv = z.infer<typeof serverDatabaseEnvSchema>;
+export type PurgeDatabaseEnv = z.infer<typeof purgeDatabaseEnvSchema>;
 export type TestDatabaseEnv = z.infer<typeof testDatabaseEnvSchema>;
 
 export function loadDatabaseEnv(source: NodeJS.ProcessEnv = process.env): DatabaseEnv {
@@ -190,6 +194,10 @@ export function loadAppDatabaseEnv(source: NodeJS.ProcessEnv = process.env): App
 
 export function loadServerDatabaseEnv(source: NodeJS.ProcessEnv = process.env): ServerDatabaseEnv {
   return parseEnv(serverDatabaseEnvSchema, source);
+}
+
+export function loadPurgeDatabaseEnv(source: NodeJS.ProcessEnv = process.env): PurgeDatabaseEnv {
+  return parseEnv(purgeDatabaseEnvSchema, source);
 }
 
 export function loadTestDatabaseEnv(source: NodeJS.ProcessEnv = process.env): TestDatabaseEnv {

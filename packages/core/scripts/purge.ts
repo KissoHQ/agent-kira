@@ -4,8 +4,8 @@
 // ATTACHMENT_RETENTION_DAYS, 7 by default. The texts of the messages, and the name, type and size of
 // each file, stay. Files left in the folder that no message refers to are deleted too, at the same age.
 // Meant to run once a day, as the service purge of compose.production.yaml does.
-// It connects as the owner of the database (DATABASE_URL), and deletes the files from
-// ATTACHMENTS_DIR.
+// It connects with the request_agent_purge role (PURGE_DATABASE_URL), which can do this and nothing
+// else, and deletes the files from ATTACHMENTS_DIR.
 // Usage: pnpm db:purge [--source-retention-days 365]
 import { isAbsolute } from "node:path";
 import { parseArgs } from "node:util";
@@ -20,7 +20,7 @@ import {
   forgetOldFiles,
 } from "../src/admin/files.ts";
 import { connectDatabase } from "../src/db/client.ts";
-import { loadDatabaseEnv } from "../src/env.ts";
+import { loadPurgeDatabaseEnv } from "../src/env.ts";
 import { purgeOldData } from "../src/privacy/erase.ts";
 
 const { values } = parseArgs({
@@ -42,8 +42,8 @@ if (attachmentsDir !== undefined && attachmentsDir !== "" && !isAbsolute(attachm
   process.exit(1);
 }
 
-const { DATABASE_URL } = loadDatabaseEnv();
-const { db, close } = connectDatabase(DATABASE_URL, { statementTimeoutMs: 0 });
+const { PURGE_DATABASE_URL } = loadPurgeDatabaseEnv();
+const { db, close } = connectDatabase(PURGE_DATABASE_URL, { statementTimeoutMs: 0 });
 try {
   const purged = await purgeOldData(db, { sourceRetentionDays: sourceDays.data });
   console.info(`Sessions deleted: ${purged.sessions}. Message sources emptied: ${purged.sources}.`);

@@ -1,9 +1,15 @@
 import { eq, sql } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 
-import { useAppTestDatabase, useServerTestDatabase, useTestDatabase } from "../../test/database.ts";
+import {
+  useAppTestDatabase,
+  usePurgeTestDatabase,
+  useServerTestDatabase,
+  useTestDatabase,
+} from "../../test/database.ts";
 import { scramVerifier } from "./app-role.ts";
 import {
+  attachments,
   contacts,
   conversations,
   events,
@@ -21,6 +27,7 @@ import {
 useTestDatabase();
 const getAppDatabase = useAppTestDatabase();
 const getServerDatabase = useServerTestDatabase();
+const getPurgeDatabase = usePurgeTestDatabase();
 
 const permissionDenied = { cause: { code: "42501" } };
 
@@ -168,6 +175,53 @@ describe("role of the agent server", () => {
     await expect(db.update(organizations).set({ name: "x" })).rejects.toMatchObject(
       permissionDenied,
     );
+  });
+});
+
+// Its work is checked where it is done: purgeOldData, forgetOldFiles and the command db:purge run with it.
+describe("role of the purge", () => {
+  it.each([
+    [
+      "the text of a message",
+      () => getPurgeDatabase().select({ c: messages.bodyText }).from(messages),
+    ],
+    ["its original", () => getPurgeDatabase().select({ c: messages.raw }).from(messages)],
+    ["its sender", () => getPurgeDatabase().select({ c: messages.sender }).from(messages)],
+    [
+      "the title of a request",
+      () => getPurgeDatabase().select({ c: requests.title }).from(requests),
+    ],
+    [
+      "the name of a file",
+      () => getPurgeDatabase().select({ c: attachments.filename }).from(attachments),
+    ],
+    [
+      "the session of a person",
+      () => getPurgeDatabase().select({ c: staffSessions.tokenHash }).from(staffSessions),
+    ],
+    ["the people", () => getPurgeDatabase().select().from(contacts)],
+    ["the accounts of the team", () => getPurgeDatabase().select().from(staffAccounts)],
+  ])("cannot read %s", async (_, read) => {
+    await expect(read()).rejects.toMatchObject(permissionDenied);
+  });
+
+  it.each([
+    ["delete a message", () => getPurgeDatabase().delete(messages)],
+    ["delete a request", () => getPurgeDatabase().delete(requests)],
+    ["delete the history", () => getPurgeDatabase().delete(events)],
+    ["delete the trace of a file", () => getPurgeDatabase().delete(attachments)],
+    ["empty any message", () => getPurgeDatabase().update(messages).set({ raw: {} })],
+    ["close a request", () => getPurgeDatabase().update(requests).set({ status: "CLOSED" })],
+  ])("cannot %s", async (_, change) => {
+    await expect(change()).rejects.toMatchObject(permissionDenied);
+  });
+
+  it("is the only one, with the owner, to empty the old original messages", async () => {
+    const empty = sql`select empty_message_sources(now())`;
+
+    await expect(getPurgeDatabase().execute(empty)).resolves.toBeDefined();
+    await expect(getAppDatabase().execute(empty)).rejects.toMatchObject(permissionDenied);
+    await expect(getServerDatabase().execute(empty)).rejects.toMatchObject(permissionDenied);
   });
 });
 

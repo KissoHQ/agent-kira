@@ -51,6 +51,7 @@ async function run(script: string, { args = [], env = {}, input = "" }: Run = {}
         DATABASE_URL: inject("testDatabaseUrl"),
         APP_DATABASE_URL: inject("testAppDatabaseUrl"),
         SERVER_DATABASE_URL: inject("testServerDatabaseUrl"),
+        PURGE_DATABASE_URL: inject("testPurgeDatabaseUrl"),
         ...env,
       },
     },

@@ -193,9 +193,21 @@ export function loadSlackTokens(source: NodeJS.ProcessEnv = process.env): SlackT
   return { botToken: env.SLACK_BOT_TOKEN, appToken: env.SLACK_APP_TOKEN };
 }
 
+// A channel is off when none of its settings is given. Some without the one that turns it on are a
+// mistake, such as a misspelled name: the server would run without a channel the team counts on.
+function isChannelOn(source: NodeJS.ProcessEnv, needed: string, others: string[]): boolean {
+  const given = others.filter((name) => source[name]);
+  if (!source[needed] && given.length > 0) {
+    throw new Error(
+      `Invalid environment configuration:\n${needed} is missing, while ${given.join(", ")} ${given.length > 1 ? "are" : "is"} set: set it, or remove the others`,
+    );
+  }
+  return Boolean(source[needed]);
+}
+
 // The mailbox settings, or undefined when email is not configured.
 export function loadEmailEnv(source: NodeJS.ProcessEnv = process.env): EmailEnv | undefined {
-  if (!source.EMAIL_IMAP_HOST) {
+  if (!isChannelOn(source, "EMAIL_IMAP_HOST", Object.keys(emailEnvSchema.shape))) {
     return undefined;
   }
   return parseEnv(emailEnvSchema, source);
@@ -203,7 +215,7 @@ export function loadEmailEnv(source: NodeJS.ProcessEnv = process.env): EmailEnv 
 
 // The widget settings, or undefined when the widget is not configured.
 export function loadWidgetEnv(source: NodeJS.ProcessEnv = process.env): WidgetEnv | undefined {
-  if (!source.WIDGET_ALLOWED_ORIGINS) {
+  if (!isChannelOn(source, "WIDGET_ALLOWED_ORIGINS", ["WIDGET_IDENTITY_SECRETS"])) {
     return undefined;
   }
   return parseEnv(widgetEnvSchema, source);

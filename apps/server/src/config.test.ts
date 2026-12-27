@@ -190,6 +190,15 @@ describe("loadEmailEnv", () => {
 
   it("is undefined when no mailbox is configured", () => {
     expect(loadEmailEnv({})).toBeUndefined();
+    expect(loadEmailEnv({ EMAIL_IMAP_HOST: "", EMAIL_USER: "" })).toBeUndefined();
+  });
+
+  it("refuses the settings of a mailbox without its server, such as a misspelled name", () => {
+    const { EMAIL_IMAP_HOST: host, ...others } = local;
+
+    expect(() => loadEmailEnv({ ...others, EMAIL_IMAPHOST: host })).toThrow(
+      /EMAIL_IMAP_HOST is missing, while EMAIL_USER, .* are set/,
+    );
   });
 
   it("reads the mailbox settings, with TLS and no sender trust by default", () => {
@@ -267,6 +276,12 @@ describe("loadWidgetEnv", () => {
   it("is undefined when no origin is set, so the server runs without the widget", () => {
     expect(loadWidgetEnv({})).toBeUndefined();
     expect(loadWidgetEnv({ WIDGET_ALLOWED_ORIGINS: "" })).toBeUndefined();
+  });
+
+  it("refuses the secrets of the applications without their origins", () => {
+    expect(() => loadWidgetEnv({ WIDGET_IDENTITY_SECRETS: "PORTAL=secret" })).toThrow(
+      /WIDGET_ALLOWED_ORIGINS is missing, while WIDGET_IDENTITY_SECRETS is set/,
+    );
   });
 
   it("reads the origins, and no secret when none is set", () => {

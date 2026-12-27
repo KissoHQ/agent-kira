@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import type { Database, Transaction } from "../db/client.ts";
 import { events, projects, requests } from "../db/schema.ts";
+import { isBeyondLimit } from "./commands.ts";
 import { parseReference } from "./reference.ts";
 import {
   fail,
@@ -89,12 +90,13 @@ export interface ReviewQueuePage {
   page: number;
 }
 
-// Requests waiting for a person, oldest first, a page at a time, with the reasons of the review.
+// Requests waiting for a person, oldest first, a page at a time, with the reasons of the review. Those
+// of people who wrote too much come last: a flood does not hide the others.
 export async function listReviewQueue(db: Database, page = 1): Promise<ReviewQueuePage> {
   const waiting = eq(requests.needsReview, true);
   const [rows, [counted]] = await Promise.all([
     selectRequestViews(db, waiting)
-      .orderBy(asc(requests.createdAt), asc(requests.number))
+      .orderBy(asc(isBeyondLimit), asc(requests.createdAt), asc(requests.number))
       .limit(reviewPageSize)
       .offset((page - 1) * reviewPageSize),
     db.select({ value: count() }).from(requests).where(waiting),

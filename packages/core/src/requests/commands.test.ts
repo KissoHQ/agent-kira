@@ -10,6 +10,7 @@ import {
   addMessageToRequest,
   createRequest,
   fileFailedMessage,
+  fileMessageBeyondLimit,
   fileUnhandledMessage,
   forwardToTeam,
   maxClarifications,
@@ -641,6 +642,70 @@ describe("requestClarification under concurrency", () => {
       .from(events)
       .where(eq(events.type, "CLARIFICATION_REQUESTED"));
     expect(asked).toHaveLength(maxClarifications);
+  });
+});
+
+const requestIdsOf = async (sender: string) => {
+  const rows = await getDatabase()
+    .select({ requestId: messages.requestId })
+    .from(messages)
+    .where(eq(messages.sender, sender));
+  return new Set(rows.map((row) => row.requestId));
+};
+const fileBeyondLimit = async (...args: Parameters<typeof turnFor>) =>
+  fileMessageBeyondLimit(getAppDatabase(), await turnFor(...args));
+
+describe("fileMessageBeyondLimit", () => {
+  const eve = "eve@evil.example";
+  it("gathers the messages of one sender in one request, and keeps those of others apart", async () => {
+    await fileBeyondLimit(eve, { trust: "UNVERIFIED", thread: "t-1" });
+    await fileBeyondLimit(eve, { trust: "UNVERIFIED", thread: "t-2" });
+    await fileBeyondLimit(eve, { trust: "UNVERIFIED", thread: "t-3" });
+    await fileBeyondLimit("paul@shop.example", { trust: "UNVERIFIED", thread: "t-4" });
+
+    expect(await getDatabase().select().from(requests)).toHaveLength(2);
+    expect((await requestIdsOf(eve)).size).toBe(1);
+    const added = await getDatabase().select().from(events).where(eq(events.type, "MESSAGE_ADDED"));
+    expect(added).toHaveLength(2);
+  });
+
+  it("never adds a message written under the name of a client to the request of this client", async () => {
+    await fileBeyondLimit(bruno, { thread: "t-1" });
+    await fileBeyondLimit(bruno, { trust: "UNVERIFIED", thread: "t-1" });
+
+    expect((await requestIdsOf(bruno)).size).toBe(2);
+  });
+
+  it("adds a message to the open request of its conversation, which waits for a person again", async () => {
+    const turn = await turnFor(bruno, { thread: "t-1" });
+    const created = await createRequest(getAppDatabase(), turn, {});
+    await fileBeyondLimit(bruno, { thread: "t-1", text: "Voici les détails demandés." });
+
+    expect(created.ok && created.value.request.needsReview).toBe(false);
+    const [request, ...others] = await getDatabase().select().from(requests);
+    expect(others).toEqual([]);
+    expect(request).toMatchObject({ needsReview: true });
+  });
+
+  it("starts another request once the first one is closed, or a day later", async () => {
+    await fileBeyondLimit(eve, { trust: "UNVERIFIED", thread: "t-1" });
+    await getDatabase().update(requests).set({ status: "CLOSED" });
+    await fileBeyondLimit(eve, { trust: "UNVERIFIED", thread: "t-2" });
+    await getDatabase()
+      .update(requests)
+      .set({ createdAt: new Date(Date.now() - 25 * 60 * 60 * 1000) });
+    await fileBeyondLimit(eve, { trust: "UNVERIFIED", thread: "t-3" });
+
+    expect((await requestIdsOf(eve)).size).toBe(3);
+  });
+
+  it("changes nothing for a message already filed", async () => {
+    const turn = await turnFor(eve, { trust: "UNVERIFIED" });
+    await fileMessageBeyondLimit(getAppDatabase(), turn);
+    await fileMessageBeyondLimit(getAppDatabase(), turn);
+
+    expect(await getDatabase().select().from(requests)).toHaveLength(1);
+    expect(await getDatabase().select().from(events)).toHaveLength(2);
   });
 });
 

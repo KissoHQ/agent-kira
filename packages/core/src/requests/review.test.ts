@@ -10,6 +10,7 @@ import {
   addMessageToRequest,
   createRequest,
   fileFailedMessage,
+  fileMessageBeyondLimit,
   fileUnhandledMessage,
   forwardToTeam,
 } from "./commands.ts";
@@ -69,6 +70,19 @@ describe("listReviewQueue", () => {
     expect(queue.items.map((item) => item.request.reference)).toEqual([first, second]);
     expect(queue.items[0]?.reasons).toEqual(["PROJECT_AMBIGUOUS", "UNHANDLED"]);
     expect(queue).toMatchObject({ total: 2, page: 1 });
+  });
+
+  it("puts the messages of people who wrote too much after all the others", async () => {
+    await fileMessageBeyondLimit(
+      getAppDatabase(),
+      classified(await turnFor(bruno, "Encore un message.")),
+    );
+    const later = await reviewedLater();
+
+    const { items } = await listReviewQueue(getAppDatabase());
+
+    expect(items[0]?.request.reference).toBe(later);
+    expect(items[1]?.reasons).toContain("TOO_MANY_MESSAGES");
   });
 
   it("adds a question passed to the team since the last review to the reasons", async () => {

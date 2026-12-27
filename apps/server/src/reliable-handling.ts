@@ -3,6 +3,7 @@ import {
   countAttempt,
   type Database,
   fileFailedMessage,
+  fileMessageBeyondLimit,
   fileUnhandledMessage,
   handledAtOf,
   markHandled,
@@ -74,10 +75,13 @@ export function createHandling(
 
   async function attempt(): Promise<HandlingOutcome> {
     if (withoutAgent !== undefined) {
-      await file((turn) => fileUnhandledMessage(db, turn, withoutAgent));
+      if (withoutAgent === "UNREADABLE") {
+        await file((turn) => fileUnhandledMessage(db, turn, withoutAgent));
+        return { kind: "handled", reply: null };
+      }
+      await file((turn) => fileMessageBeyondLimit(db, turn));
       // Read from the database: the message may have been filed before a restart.
-      const reference =
-        withoutAgent === "UNREADABLE" ? undefined : await requestReferenceOf(db, input.messageId);
+      const reference = await requestReferenceOf(db, input.messageId);
       const reply = reference === undefined ? null : filedForReviewReply(reference);
       return { kind: "handled", reply };
     }

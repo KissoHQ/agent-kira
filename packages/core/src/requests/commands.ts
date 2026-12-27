@@ -1,4 +1,4 @@
-import { and, count, eq } from "drizzle-orm";
+import { and, count, desc, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
 
 import type { Database, Transaction } from "../db/client.ts";
 import { events, messages, projects, requests } from "../db/schema.ts";
@@ -40,6 +40,8 @@ async function lockTurnMessage(tx: Transaction, turn: Turn) {
       channel: messages.channel,
       requestId: messages.requestId,
       handledAt: messages.handledAt,
+      sender: messages.sender,
+      conversationId: messages.conversationId,
     })
     .from(messages)
     .where(eq(messages.id, turn.messageId))
@@ -260,7 +262,7 @@ export function createRequest(
 export function fileUnhandledMessage(
   db: Database,
   turn: ClassifiedTurn,
-  reason: "UNHANDLED" | "UNREADABLE" | "TOO_MANY_MESSAGES" = "UNHANDLED",
+  reason: "UNHANDLED" | "UNREADABLE" = "UNHANDLED",
 ): Promise<RequestView | undefined> {
   return db.transaction(async (tx) => {
     const message = await lockTurnMessage(tx, turn);
@@ -270,6 +272,79 @@ export function fileUnhandledMessage(
     const project = turn.project.status === "identified" ? turn.project.projectId : null;
     const requestId = await insertRequest(tx, turn, message, project, "NEW", [reason]);
     return loadView(tx, requestId);
+  });
+}
+
+// Someone who writes too much has their messages beyond the limit gathered for this long.
+const gatheringMs = 24 * 60 * 60 * 1000;
+
+export const isBeyondLimit = sql`exists (
+  select from ${events}
+  where ${events.requestId} = ${requests.id} and ${events.type} = 'CLASSIFIED'
+    and ${events.data} @> '{"reviewReasons": ["TOO_MANY_MESSAGES"]}'
+)`;
+
+// The open request of the same sender that a message beyond the limit joins: the one of its
+// conversation, or the one that gathers their messages of the day beyond the limit.
+async function requestToJoin(
+  tx: Transaction,
+  turn: Turn,
+  message: TurnMessage,
+): Promise<{ id: string; needsReview: boolean } | undefined> {
+  const [request] = await tx
+    .select({ id: requests.id, needsReview: requests.needsReview })
+    .from(requests)
+    .innerJoin(messages, eq(messages.requestId, requests.id))
+    .where(
+      and(
+        eq(messages.channel, message.channel),
+        eq(messages.sender, message.sender),
+        turn.actor.kind === "contact"
+          ? eq(requests.requesterContactId, turn.actor.contactId)
+          : isNull(requests.requesterContactId),
+        inArray(requests.status, [...openStatuses]),
+        or(
+          eq(messages.conversationId, message.conversationId),
+          and(gt(requests.createdAt, new Date(Date.now() - gatheringMs)), isBeyondLimit),
+        ),
+      ),
+    )
+    .orderBy(desc(eq(messages.conversationId, message.conversationId)), desc(messages.receivedAt))
+    .limit(1)
+    .for("update", { of: requests });
+  return request;
+}
+
+// Files a message beyond the limit of its sender for a person, without the model. Those of one sender
+// are gathered in one request, so a flood does not hide the requests of everyone else.
+export function fileMessageBeyondLimit(db: Database, turn: ClassifiedTurn): Promise<void> {
+  return db.transaction(async (tx) => {
+    const message = await lockTurnMessage(tx, turn);
+    if (message.requestId !== null) {
+      return;
+    }
+    const joined = await requestToJoin(tx, turn, message);
+    if (joined === undefined) {
+      const project = turn.project.status === "identified" ? turn.project.projectId : null;
+      await insertRequest(tx, turn, message, project, "NEW", ["TOO_MANY_MESSAGES"]);
+      return;
+    }
+    const origin = {
+      requestId: joined.id,
+      actorType: "SYSTEM" as const,
+      channel: message.channel,
+      messageId: message.id,
+      data: { reason: "TOO_MANY_MESSAGES" },
+    };
+    await tx.update(messages).set({ requestId: joined.id }).where(eq(messages.id, message.id));
+    await tx
+      .update(requests)
+      .set({ needsReview: true, updatedAt: new Date() })
+      .where(eq(requests.id, joined.id));
+    await tx.insert(events).values({ ...origin, type: "MESSAGE_ADDED" });
+    if (!joined.needsReview) {
+      await tx.insert(events).values({ ...origin, type: "REVIEW_REQUESTED" });
+    }
   });
 }
 

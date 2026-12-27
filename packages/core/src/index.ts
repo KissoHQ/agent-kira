@@ -71,6 +71,7 @@ export {
   addMessageToRequest,
   createRequest,
   fileFailedMessage,
+  fileMessageBeyondLimit,
   fileUnhandledMessage,
   forwardToTeam,
   maxClarifications,

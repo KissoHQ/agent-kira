@@ -250,6 +250,16 @@ describe("a message written in the widget", () => {
     expect(page.read()).toContain(lost);
   });
 
+  it("is listed by its beginning, without cutting an emoji in two", async () => {
+    const page = openWidget([], accepted);
+    await page.click("Nouvelle demande");
+    await page.send(`${"a".repeat(79)}😀 et la suite`);
+    await page.click("Mes demandes");
+
+    expect(page.read()).toContain(`${"a".repeat(79)}😀`);
+    expect(page.read()).not.toContain("et la suite");
+  });
+
   it("does not take a file the server would refuse", async () => {
     let form: unknown;
     const page = openWidget([], (url, init) => {

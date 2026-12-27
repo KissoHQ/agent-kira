@@ -528,7 +528,8 @@ export const widgetScript = String.raw`(() => {
           payload.append("files", file);
         }
         const { conversation } = await send(url, payload);
-        saveConversation(conversation, text.value.slice(0, 80));
+        // By characters: an emoji, which takes two places in a text, is not cut in two.
+        saveConversation(conversation, [...text.value].slice(0, 80).join(""));
         // Someone who went to another page meanwhile stays there.
         if (asked === view) {
           showConversation(conversation);

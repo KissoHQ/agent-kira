@@ -113,6 +113,7 @@ export function openWidget(
     src: "https://kira.example/widget/widget.js",
     dataset,
   });
+  let stored = JSON.stringify(conversations);
   let clock = 0;
   let lastTimer = 0;
   const timers = new Map<number, { at: number; run: () => void }>();
@@ -129,7 +130,12 @@ export function openWidget(
       createElement: (tag: string) => new FakeElement(tag),
       createElementNS: (_namespace: string, tag: string) => new FakeElement(tag),
     },
-    localStorage: { getItem: () => JSON.stringify(conversations), setItem: () => undefined },
+    localStorage: {
+      getItem: () => stored,
+      setItem: (_key: string, value: string) => {
+        stored = value;
+      },
+    },
     navigator: {},
     fetch: fetchPage,
     // On the clock of the test.

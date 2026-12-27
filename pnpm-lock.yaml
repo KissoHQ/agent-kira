@@ -171,11 +171,11 @@ catalogs:
       specifier: 2.1.13
       version: 2.1.13
     '@slack/socket-mode':
-      specifier: 3.1.0
-      version: 3.1.0
+      specifier: 3.2.1
+      version: 3.2.1
     '@slack/web-api':
-      specifier: 8.2.0
-      version: 8.2.0
+      specifier: 8.10.0
+      version: 8.10.0
     '@types/node':
       specifier: 26.6.5
       version: 26.6.5
@@ -308,10 +308,10 @@ importers:
         version: link:../../packages/core
       '@slack/socket-mode':
         specifier: 'catalog:'
-        version: 3.1.0(undici@8.12.4)
+        version: 3.2.1(undici@8.12.4)
       '@slack/web-api':
         specifier: 'catalog:'
-        version: 8.2.0
+        version: 8.10.0
       email-reply-parser:
         specifier: 'catalog:'
         version: 3.0.1
@@ -1197,18 +1197,18 @@ packages:
     resolution: {integrity: sha512-VGXhmmgsAo9shdQYh4tFDndd+7nsgp0Y5h0UPDaUp8K359pBasI6YdkMqFW3mCOxLQkq09qj7o7cq6f3DuXcJQ==}
     engines: {node: '>= 20', npm: '>=9.6.4'}
 
-  '@slack/socket-mode@3.1.0':
-    resolution: {integrity: sha512-F9T+FKbtsYRKV23X8l6WW1fx7ncqsMufg+HLA4ffHf/MvZSCvPunFw576ekmY0Q03kgTAIByTKDJxnM+wn1okg==}
+  '@slack/socket-mode@3.2.1':
+    resolution: {integrity: sha512-SGCIvBiDGZI/iwrV3qkL5qnbcpq9aO1/JcutUYCVxNPBYXG+XAodVnoTldtSP53e8c/5/is+XJaJjrgWc8qLsw==}
     engines: {node: '>=20', npm: '>=9.6.4'}
     peerDependencies:
       undici: ^7.0.0 || ^8.0.0
 
-  '@slack/types@3.2.0':
-    resolution: {integrity: sha512-IN4gdtlzQt8UJoj+1v+qAHeR4TxHO0KMlIs841SFfDQAcFFnsrWaGsEAE4goxVt8O/JOAFaGGdrFTzhNBop/Fg==}
+  '@slack/types@3.6.0':
+    resolution: {integrity: sha512-6It3maxpJFEwTyAJV8JN1ndz8egTo/p94+GnMvUB6v1g3oA872TUUDzyHg9u277F2819szodSpmXpNHeOYmwsA==}
     engines: {node: '>= 20', npm: '>=9.6.4'}
 
-  '@slack/web-api@8.2.0':
-    resolution: {integrity: sha512-bIW8/8BLD/HLuHLIA2LfA7AhSokzui4swCbMJuwoRJxn/kzHVla6YEKLvN1nCFHK/DfX7g+4Wj3ess/ZSh/tWQ==}
+  '@slack/web-api@8.10.0':
+    resolution: {integrity: sha512-MuLiYxql02pbyaT60/DQVAklY/TMh9vifprFzTeWkv2gDqoECEzkf1FvWRIDqcPFUU8TyHeQgZyglnxrpBp6QA==}
     engines: {node: '>= 20', npm: '>=9.6.4'}
 
   '@standard-schema/spec@1.1.0':
@@ -2919,20 +2919,20 @@ snapshots:
     dependencies:
       '@types/node': 26.6.5
 
-  '@slack/socket-mode@3.1.0(undici@8.12.4)':
+  '@slack/socket-mode@3.2.1(undici@8.12.4)':
     dependencies:
       '@slack/logger': 5.0.0
-      '@slack/web-api': 8.2.0
+      '@slack/web-api': 8.10.0
       '@types/node': 26.6.5
       eventemitter3: 5.0.4
       undici: 8.12.4
 
-  '@slack/types@3.2.0': {}
+  '@slack/types@3.6.0': {}
 
-  '@slack/web-api@8.2.0':
+  '@slack/web-api@8.10.0':
     dependencies:
       '@slack/logger': 5.0.0
-      '@slack/types': 3.2.0
+      '@slack/types': 3.6.0
       '@types/node': 26.6.5
       '@types/retry': 0.12.5
       eventemitter3: 5.0.4

@@ -34,6 +34,9 @@ function openAIModel() {
     name: "openai-compatible",
     baseURL: process.env.OPENAI_BASE_URL || defaultOpenAIBaseUrl,
     apiKey: process.env.OPENAI_API_KEY || undefined,
+    // Without it, the service does not count the tokens of an answer it streams: eve would never know
+    // that the window is full, nor the log what a message costs.
+    includeUsage: true,
   });
   return openai.chatModel(openAIModelName);
 }

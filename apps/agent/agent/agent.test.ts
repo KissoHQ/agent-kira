@@ -1,5 +1,5 @@
 import { modelContextTokens } from "@request-agent/core";
-import { generateText, type LanguageModel } from "ai";
+import { generateText, type LanguageModel, streamText } from "ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 // The agent reads MODEL_PROVIDER when its file loads, and the tests read the .env of the project:
@@ -9,6 +9,20 @@ async function loadAgent(provider: "ollama" | "openai") {
   vi.resetModules();
   const loaded = await import("./agent.ts");
   return loaded.default;
+}
+
+// The answer of a service of the OpenAI kind, streamed: the tokens come last, only when asked for.
+function streamedAnswer(request: { stream_options?: { include_usage?: boolean } }): Response {
+  const events: object[] = [
+    { choices: [{ delta: { content: "Bonjour" }, finish_reason: "stop" }] },
+    ...(request.stream_options?.include_usage === true
+      ? [{ choices: [], usage: { prompt_tokens: 12, completion_tokens: 3, total_tokens: 15 } }]
+      : []),
+  ];
+  const lines = events.map((event) => `data: ${JSON.stringify(event)}\n\n`);
+  return new Response(`${lines.join("")}data: [DONE]\n\n`, {
+    headers: { "content-type": "text/event-stream" },
+  });
 }
 
 // eve describes a model with fewer properties than the AI SDK asks for.
@@ -68,6 +82,20 @@ describe("the agent", () => {
     expect(text).toBe("Bonjour");
     expect(calls[0]?.headers.has("authorization")).toBe(false);
     expect(await calls[0]?.json()).toMatchObject({ model: "gpt-6-luna", reasoning_effort: "none" });
+  });
+
+  it("gets the number of tokens of a streamed answer", async () => {
+    vi.stubEnv("OPENAI_MODEL", "gpt-6-sol");
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) =>
+      streamedAnswer(await new Request(url, init).json()),
+    );
+    const { model } = await loadAgent("openai");
+    if (!isLanguageModel(model)) {
+      throw new Error("The agent has no model that can be called");
+    }
+    const { usage } = streamText({ model, prompt: "Bonjour" });
+
+    expect(await usage).toMatchObject({ inputTokens: 12, outputTokens: 3 });
   });
 
   it("has none of the tools of eve, and has eve delete each session when it ends", async () => {

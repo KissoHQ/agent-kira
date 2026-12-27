@@ -38,7 +38,7 @@ The model and the Ollama address are read from environment variables (`OLLAMA_MO
 
 ## Consequences
 
-- No data leaves the machine and nothing is paid.
+- No data leaves the machine and nothing is paid, as long as the model runs on Ollama (see the revision of December 2026).
 - Each answer takes from about 20 s to 90 s on the CPU. This is acceptable for asynchronous channels such as Slack and email.
 - No model guessed correctly when a sender works on two projects. The project and the contact will therefore be identified in the code before the model is called, and an ambiguity will lead to a clarification question instead of a guess.
 - A hosted model can be evaluated later with fictitious data only, by changing the provider in `apps/server/src/mastra/index.ts`.
@@ -46,6 +46,12 @@ The model and the Ollama address are read from environment variables (`OLLAMA_MO
 ## Revision: the agent built with eve (November 2026)
 
 The agent now runs in its own process, built with eve ([decision 012](012-eve-agent.md)). The model is still `ornith:9b` on Ollama, through the same provider: a hosted model would be set in `apps/agent/agent/agent.ts`. eve sends no usage statistics (`EVE_TELEMETRY_DISABLED=1`) and no message leaves the machine.
+
+## Revision: models of OpenAI (December 2026)
+
+The team has an OpenAI key, and the quality of the answers comes before their price. `MODEL_PROVIDER=openai` runs the classifier and the agent on `gpt-6-sol`, chosen by [measures](../agent.md#measuring-the-classifier) against three other models. Ollama stays the default, for a KIRA whose texts must not leave its machines.
+
+With OpenAI, the texts of the messages leave the machine, and OpenAI may keep them up to 30 days. What is sent and for how long is written in the [README](../../README.md#personal-data).
 
 ## Sources
 

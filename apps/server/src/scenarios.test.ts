@@ -132,6 +132,7 @@ async function slackChannel(handle: Handler) {
         posted.push(message);
         return Promise.resolve({ ts: `1793000100.00000${posted.length}` });
       },
+      findInThread: () => Promise.resolve(undefined),
       addReaction: () => Promise.resolve(),
     },
     history: nothingWritten,
@@ -248,7 +249,7 @@ describe("Slack → Agent → Request", () => {
       text: "<@UBOT> les paiements par carte sont refusés depuis ce matin",
     });
 
-    expect(workspace.posted).toEqual([
+    expect(workspace.posted).toMatchObject([
       {
         channel: "C000000SHOP",
         threadTs: "1793000000.000100",

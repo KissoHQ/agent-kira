@@ -179,6 +179,12 @@ export interface Delivery {
   // Sends the answer through the channel, and gives what keeps the answer that went out in the
   // conversation, or undefined when nothing has to be kept.
   send: () => Promise<(() => Promise<void>) | undefined>;
+  // Finds an answer that already went out, and gives what keeps it, for a channel where a copy would be
+  // seen. Asked before an attempt that follows another one: that one may have gone out without a word
+  // from the channel, or the server may have stopped before it was recorded.
+  findSent?: () => Promise<(() => Promise<void>) | undefined>;
+  // The last run of the server may have sent it.
+  isResumed?: boolean;
   // Whether a failure will happen again whatever the wait, such as a Slack channel archived or an
   // address the mail server refuses: the answer is then given up at once.
   isPermanent?: (error: unknown) => boolean;
@@ -188,7 +194,7 @@ export interface Delivery {
 // when it was handled, so a channel that is down, or a restart, does not lose it. An answer that
 // cannot go out, refused for good or failing for a day since its message was handled, is given up
 // and reported: trying forever would fill the logs, and hurt the reputation of the mail server of
-// the agent. An answer that went out is never sent again: only what is left to record is tried again.
+// the agent. An answer known to be out is never sent again: only what is left to record is tried again.
 export function createReplyDelivery(
   db: Database,
   logger: DeliveryLogger,
@@ -202,7 +208,13 @@ export function createReplyDelivery(
     return handledAt !== undefined && now().getTime() - handledAt.getTime() >= maxSendDurationMs;
   }
 
-  return function deliveryTask({ messageId, send, isPermanent }: Delivery): Task {
+  return function deliveryTask({
+    messageId,
+    send,
+    findSent,
+    isResumed = false,
+    isPermanent,
+  }: Delivery): Task {
     let attempts = 0;
     let isOver = false;
     let isMarked = false;
@@ -216,7 +228,8 @@ export function createReplyDelivery(
         if (attempts > 1 && (await messageToResume(db, messageId))?.pendingReply == null) {
           return undefined;
         }
-        record = await send();
+        const mayBeSent = isResumed || attempts > 1;
+        record = (mayBeSent ? await findSent?.() : undefined) ?? (await send());
         return undefined;
       } catch (error) {
         if ((isPermanent?.(error) ?? false) || (await tooOld(messageId))) {

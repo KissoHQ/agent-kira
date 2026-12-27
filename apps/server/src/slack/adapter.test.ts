@@ -18,8 +18,11 @@ import type { HandledMessage } from "../agent/handle-message.ts";
 const getDatabase = useTestDatabase();
 const getAppDatabase = useServerTestDatabase();
 
-const slackWith = (handle: Parameters<typeof fakeSlack>[1], db: Database = getAppDatabase()) =>
-  fakeSlack(db, handle);
+const slackWith = (
+  handle: Parameters<typeof fakeSlack>[1],
+  db: Database = getAppDatabase(),
+  options: Parameters<typeof fakeSlack>[2] = {},
+) => fakeSlack(db, handle, options);
 
 // A mention of the agent stored before a restart.
 const storeMention = (ts: string) =>
@@ -52,7 +55,7 @@ describe("startSlackAdapter", () => {
     expect(slack.handled).toEqual([
       { messageId: expect.any(String), trust: "VERIFIED", channelAddress: "C1" },
     ]);
-    expect(slack.posted).toEqual([
+    expect(slack.posted).toMatchObject([
       {
         channel: "C1",
         threadTs: "1793000000.000100",
@@ -327,6 +330,45 @@ describe("startSlackAdapter", () => {
     expect(slack.posted).toMatchObject([
       { threadTs: "1793000000.000100", text: "Votre demande est REQ-0001." },
     ]);
+    expect(await listPendingReplies(getAppDatabase(), "SLACK")).toEqual([]);
+  });
+
+  it("does not post again an answer that Slack took without a word", async () => {
+    let isSilent = true;
+    const slack = await slackWith(answered("Votre demande est REQ-0001."), getAppDatabase(), {
+      isSilent: () => isSilent,
+    });
+
+    await slack.deliver("app_mention", { text: "<@UBOT> le panier se vide" });
+    isSilent = false;
+    await slack.deliver("app_mention", { text: "<@UBOT> merci", ts: "1793000005.000100" });
+
+    expect(slack.posted.map(({ threadTs }) => threadTs)).toEqual([
+      "1793000000.000100",
+      "1793000005.000100",
+    ]);
+    const stored = await getDatabase().select().from(messages).orderBy(messages.sentAt);
+    expect(stored.filter(({ direction }) => direction === "OUTBOUND")).toHaveLength(2);
+    expect(await listPendingReplies(getAppDatabase(), "SLACK")).toEqual([]);
+  });
+
+  it("does not post again at startup an answer posted just before the server stopped", async () => {
+    const stored = await storeMention("1793000000.000100");
+    await markHandled(getAppDatabase(), stored.messageId, "Votre demande est REQ-0001.");
+    const before = {
+      channel: "C1",
+      threadTs: "1793000000.000100",
+      messageId: stored.messageId,
+      text: "Votre demande est REQ-0001.",
+      ts: "1793000090.000100",
+    };
+
+    const slack = await slackWith(answered("not used"), getAppDatabase(), { posted: [before] });
+    await slack.idle();
+
+    expect(slack.posted).toEqual([before]);
+    const [, answer] = await getDatabase().select().from(messages).orderBy(messages.receivedAt);
+    expect(answer).toMatchObject({ direction: "OUTBOUND", externalId: "C1:1793000090.000100" });
     expect(await listPendingReplies(getAppDatabase(), "SLACK")).toEqual([]);
   });
 

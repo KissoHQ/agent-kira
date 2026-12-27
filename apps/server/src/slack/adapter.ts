@@ -20,12 +20,17 @@ export interface SlackEventSource {
   ): void;
 }
 
+export interface SlackAnswer {
+  channel: string;
+  threadTs: string;
+  messageId: string;
+}
+
 export interface SlackWebApi {
-  postInThread(message: {
-    channel: string;
-    threadTs: string;
-    text: string;
-  }): Promise<{ ts: string }>;
+  // The answer carries the internal ID of the message it answers, which people do not see.
+  postInThread(answer: SlackAnswer & { text: string }): Promise<{ ts: string }>;
+  // The answer to that message, when it is already in the thread.
+  findInThread(answer: SlackAnswer & { since: string }): Promise<{ ts: string } | undefined>;
   addReaction(reaction: { channel: string; ts: string; name: string }): Promise<void>;
 }
 
@@ -73,9 +78,9 @@ function isInvalidValue(error: unknown): boolean {
 const receivedReaction = "eyes";
 
 const conversationId = (message: SlackMessage) => `${message.channel}:${message.threadTs}`;
-const messageId = (channel: string, ts: string) => `${channel}:${ts}`;
+const slackId = (channel: string, ts: string) => `${channel}:${ts}`;
 // For the log: neither the place nor the time of a message says anything of its text.
-const nameOf = ({ channel, ts }: SlackMessage) => `The Slack message ${messageId(channel, ts)}`;
+const nameOf = ({ channel, ts }: SlackMessage) => `The Slack message ${slackId(channel, ts)}`;
 
 // Slack timestamps are seconds since the epoch, with microseconds after the dot.
 const sentAt = (ts: string) => new Date(Number(ts) * 1000);
@@ -90,13 +95,13 @@ export async function startSlackAdapter(options: SlackAdapterOptions): Promise<S
     await storeOutboundMessage(db, {
       channel: "SLACK",
       conversationExternalId: conversationId(message),
-      externalId: messageId(message.channel, posted.ts),
+      externalId: slackId(message.channel, posted.ts),
       sender: options.botUserId,
       bodyText: text,
       raw: { ts: posted.ts },
       sentAt: sentAt(posted.ts),
       // Ties the answer to the message it answers, and so to the request of that message.
-      inReplyTo: messageId(message.channel, message.ts),
+      inReplyTo: slackId(message.channel, message.ts),
     });
   }
 
@@ -108,18 +113,21 @@ export async function startSlackAdapter(options: SlackAdapterOptions): Promise<S
     identify: ({ sameTeam }) =>
       Promise.resolve({ trust: sameTeam ? "VERIFIED" : "UNVERIFIED", isKnown: sameTeam }),
     channelAddress: (message) => message.channel,
-    answer: ({ message, reply }) =>
-      Promise.resolve({
+    answer: ({ message, messageId, reply }) => {
+      const { channel, threadTs, ts: since } = message;
+      const answer = { channel, threadTs, messageId };
+      return Promise.resolve({
         send: async () => {
-          const posted = await web.postInThread({
-            channel: message.channel,
-            threadTs: message.threadTs,
-            text: reply,
-          });
+          const posted = await web.postInThread({ ...answer, text: reply });
           return () => record(message, reply, posted);
         },
+        findSent: async () => {
+          const posted = await web.findInThread({ ...answer, since });
+          return posted && (() => record(message, reply, posted));
+        },
         isPermanent: isPermanentSlackError,
-      }),
+      });
+    },
   });
 
   // Stores the message of an event and takes it, when it is one for the agent. Taken before Slack is
@@ -147,7 +155,7 @@ export async function startSlackAdapter(options: SlackAdapterOptions): Promise<S
     const stored = await storeInboundMessage(db, {
       channel: "SLACK",
       conversationExternalId: conversationId(message),
-      externalId: messageId(message.channel, message.ts),
+      externalId: slackId(message.channel, message.ts),
       sender: message.user,
       bodyText: message.text,
       raw: event,

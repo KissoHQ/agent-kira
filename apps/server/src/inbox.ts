@@ -94,7 +94,7 @@ export interface InboxOptions<Message> extends RetryDelays {
     messageId: string;
     identity: Identity;
     reply: string;
-  }) => Promise<Omit<Delivery, "messageId"> | undefined>;
+  }) => Promise<Omit<Delivery, "messageId" | "isResumed"> | undefined>;
   // Told when a message left the queue of the agent.
   onHandled?: (messageId: string) => void;
 }
@@ -268,7 +268,7 @@ export function createInbox<Message>(options: InboxOptions<Message>) {
   // Sends the answer kept with a handled message. Answers are sent apart from the handling, so a mail
   // server that is down does not stop it, and each one on its own: one that the channel refuses does
   // not hold back the next ones of the same person.
-  function sendAnswer(messageId: string, identity: Identity): void {
+  function sendAnswer(messageId: string, identity: Identity, isResumed = false): void {
     let deliver: ReturnType<typeof deliveryTask> | undefined;
     queue.push({ lane: lanes.answers, sender: messageId }, async () => {
       if (deliver !== undefined) {
@@ -281,6 +281,7 @@ export function createInbox<Message>(options: InboxOptions<Message>) {
       const delivery = await options.answer({ ...kept, messageId, identity });
       deliver = deliveryTask({
         messageId,
+        isResumed,
         ...(delivery ?? { send: () => Promise.resolve(undefined) }),
       });
       return deliver();
@@ -296,7 +297,7 @@ export function createInbox<Message>(options: InboxOptions<Message>) {
     ]);
     for (const { messageId, sender } of pending) {
       identified(messageId, sender, loadAnswered, (identity) => {
-        sendAnswer(messageId, identity);
+        sendAnswer(messageId, identity, true);
       });
     }
     // A message received since the start can be listed too: it is already held.

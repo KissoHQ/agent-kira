@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import { WebClient } from "@slack/web-api";
 import { describe, expect, it } from "vitest";
 
-import { escapeForSlack, keepConnected, openSocket, slackHistory } from "./connect.ts";
+import { escapeForSlack, keepConnected, openSocket, slackHistory, slackWebApi } from "./connect.ts";
 
 describe("escapeForSlack", () => {
   it("keeps a text written by the model from notifying a channel or hiding a link", () => {
@@ -43,7 +43,7 @@ function fakeSocket(outcomes: ("connects" | "is refused" | "closes at once")[]) 
 }
 
 // A Slack that gives these answers, one after the other.
-function historyWith(answers: Record<string, unknown>[]) {
+function slackThatAnswers(answers: Record<string, unknown>[]) {
   const calls: string[] = [];
   const client = new WebClient("xoxb-test", {
     retryConfig: { retries: 0 },
@@ -53,12 +53,58 @@ function historyWith(answers: Record<string, unknown>[]) {
       return Response.json(answers.shift() ?? { ok: true });
     },
   });
-  return { history: slackHistory(client), calls };
+  return { client, history: slackHistory(client), web: slackWebApi(client, "UBOT"), calls };
 }
+
+const mark = (messageId: string) => ({
+  event_type: "kira_answer",
+  event_payload: { message_id: messageId },
+});
+
+const reply = (user: string, ts: string, messageId?: string) => ({
+  user,
+  ts,
+  text: "Bien reçu",
+  ...(messageId !== undefined && { metadata: mark(messageId) }),
+});
+
+describe("slackWebApi", () => {
+  const answer = { channel: "C1", threadTs: "1793000000.000100", messageId: "m1" };
+  it("marks an answer with the message it answers", async () => {
+    const { web, calls } = slackThatAnswers([{ ok: true, ts: "1793000090.000100" }]);
+
+    expect(await web.postInThread({ ...answer, text: "Bien reçu" })).toEqual({
+      ts: "1793000090.000100",
+    });
+
+    const [path, body] = calls[0]?.split("?") ?? [];
+    expect(path).toBe("/api/chat.postMessage");
+    expect(JSON.parse(new URLSearchParams(body).get("metadata") ?? "")).toEqual(mark("m1"));
+  });
+
+  it("finds its own answer to that message, and not the mark of someone else", async () => {
+    const { web, calls } = slackThatAnswers([
+      { ok: true, messages: [reply("UALICE", "1"), reply("UBOT", "2"), reply("UBOT", "3", "m0")] },
+      { ok: true, messages: [reply("UOTHER", "4", "m1"), reply("UBOT", "5", "m1")] },
+      { ok: false, error: "thread_not_found" },
+      { ok: false, error: "internal_error" },
+    ]);
+    const find = () => web.findInThread({ ...answer, since: "1793000050.000100" });
+
+    expect(await find()).toBeUndefined();
+    expect(await find()).toEqual({ ts: "5" });
+    expect(await find()).toBeUndefined();
+    await expect(find()).rejects.toThrow("internal_error");
+
+    expect(calls[0]).toBe(
+      "/api/conversations.replies?channel=C1&ts=1793000000.000100&oldest=1793000050.000100&include_all_metadata=true&limit=200",
+    );
+  });
+});
 
 describe("slackHistory", () => {
   it("reads a channel and a thread to their last page, from the time given", async () => {
-    const { history, calls } = historyWith([
+    const { history, calls } = slackThatAnswers([
       { ok: true, messages: [{ ts: "2" }], response_metadata: { next_cursor: "next=" } },
       { ok: true, messages: [{ ts: "1" }], response_metadata: { next_cursor: "" } },
       { ok: true, messages: [{ ts: "3" }] },
@@ -76,7 +122,7 @@ describe("slackHistory", () => {
   });
 
   it("lists the channels, and tells when the app has no right to", async () => {
-    const { history } = historyWith([
+    const { history } = slackThatAnswers([
       {
         ok: true,
         channels: [

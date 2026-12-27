@@ -1,10 +1,11 @@
 import { SocketModeClient } from "@slack/socket-mode";
 import { WebClient } from "@slack/web-api";
+import { z } from "zod";
 
 import { retryUntilDone } from "../retry.ts";
 import type { SlackEventSource, SlackWebApi } from "./adapter.ts";
 import type { SlackChannel, SlackHistory } from "./catch-up.ts";
-import { isMissingRight } from "./errors.ts";
+import { isMissingRight, isUnreadableHere } from "./errors.ts";
 
 export interface SlackConnection {
   events: SlackEventSource;
@@ -170,6 +171,74 @@ export function slackHistory(client: WebClient): SlackHistory {
   };
 }
 
+// The name of the metadata of an answer. Any app of the workspace can read them: they only hold an
+// internal ID.
+const answerMark = "kira_answer";
+
+const answerOf = z.object({
+  user: z.string(),
+  ts: z.string(),
+  metadata: z.object({
+    event_type: z.literal(answerMark),
+    event_payload: z.object({ message_id: z.string() }),
+  }),
+});
+
+// Posts the answers, and finds them again.
+export function slackWebApi(client: WebClient, botUserId: string): SlackWebApi {
+  return {
+    postInThread: async ({ channel, threadTs, messageId, text }) => {
+      const message = {
+        channel,
+        thread_ts: threadTs,
+        text: escapeForSlack(text),
+        metadata: { event_type: answerMark, event_payload: { message_id: messageId } },
+      };
+      // This is the Slack Web API method, not the browser's window.postMessage the rule is about.
+      // oxlint-disable-next-line unicorn/require-post-message-target-origin
+      const posted = await client.chat.postMessage(message);
+      if (posted.ts === undefined) {
+        throw new Error("Slack did not return the timestamp of the posted message");
+      }
+      return { ts: posted.ts };
+    },
+    addReaction: async ({ channel, ts, name }) => {
+      await client.reactions.add({ channel, timestamp: ts, name });
+    },
+    findInThread: async ({ channel, threadTs, messageId, since }) => {
+      let replies: unknown[];
+      try {
+        replies = await everyPage(
+          (page) =>
+            client.conversations.replies({
+              channel,
+              ts: threadTs,
+              oldest: since,
+              include_all_metadata: true,
+              limit: pageSize,
+              ...page,
+            }),
+          (answer) => answer.messages,
+        );
+      } catch (error) {
+        // Nothing can be found there. Posting tells whether the answer can still go out.
+        if (isUnreadableHere(error)) {
+          return undefined;
+        }
+        throw error;
+      }
+      for (const reply of replies) {
+        const { data } = answerOf.safeParse(reply);
+        // Another app could write the same metadata.
+        if (data?.user === botUserId && data.metadata.event_payload.message_id === messageId) {
+          return { ts: data.ts };
+        }
+      }
+      return undefined;
+    },
+  };
+}
+
 // Opens the Socket Mode connection: the server connects to Slack, so no public address is needed.
 // Events arrive on a connection authenticated by the app token, so their sender is the Slack user.
 export async function connectSlack(
@@ -198,21 +267,7 @@ export async function connectSlack(
         socket.on(type, listener);
       },
     },
-    web: {
-      postInThread: async ({ channel, threadTs, text }) => {
-        const message = { channel, thread_ts: threadTs, text: escapeForSlack(text) };
-        // This is the Slack Web API method, not the browser's window.postMessage the rule is about.
-        // oxlint-disable-next-line unicorn/require-post-message-target-origin
-        const posted = await client.chat.postMessage(message);
-        if (posted.ts === undefined) {
-          throw new Error("Slack did not return the timestamp of the posted message");
-        }
-        return { ts: posted.ts };
-      },
-      addReaction: async ({ channel, ts, name }) => {
-        await client.reactions.add({ channel, timestamp: ts, name });
-      },
-    },
+    web: slackWebApi(client, identity.user_id),
     ...keepConnected(socket, events),
   };
 }

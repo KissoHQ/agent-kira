@@ -1,7 +1,11 @@
 import type { Database, TurnInput } from "@request-agent/core";
 
 import type { HandledMessage } from "../src/agent/handle-message.ts";
-import { type SlackEventSource, startSlackAdapter } from "../src/slack/adapter.ts";
+import {
+  type SlackAnswer,
+  type SlackEventSource,
+  startSlackAdapter,
+} from "../src/slack/adapter.ts";
 import type { SlackChannel, SlackHistory } from "../src/slack/catch-up.ts";
 
 export const botUserId = "UBOT";
@@ -60,16 +64,29 @@ export function writtenInSlack(channels: { channel: SlackChannel; messages: Writ
   return { history, reads };
 }
 
+type PostedAnswer = SlackAnswer & { text: string; ts: string };
+
 type Listener = Parameters<SlackEventSource["on"]>[1];
 
 // A Slack that delivers the events the test sends, and records what the adapter posts.
 export async function fakeSlack(
   db: Database,
   handle: (input: TurnInput) => Promise<HandledMessage>,
-  { history = nothingWritten, now }: { history?: SlackHistory; now?: () => Date } = {},
+  {
+    history = nothingWritten,
+    now,
+    isSilent = () => false,
+    posted = [],
+  }: {
+    history?: SlackHistory;
+    now?: () => Date;
+    // Whether Slack posts an answer without a word, so the call seems to fail.
+    isSilent?: () => boolean;
+    // What a server that ran before posted.
+    posted?: PostedAnswer[];
+  } = {},
 ) {
   const listeners = new Map<string, Listener>();
-  const posted: { channel: string; threadTs: string; text: string }[] = [];
   const reactions: string[] = [];
   const handled: TurnInput[] = [];
   const logged: string[] = [];
@@ -78,11 +95,23 @@ export async function fakeSlack(
   const adapter = await startSlackAdapter({
     events: { on: (type, listener) => listeners.set(type, listener) },
     web: {
-      postInThread: (message) => {
-        posted.push(message);
+      postInThread: (answer) => {
         next += 1;
-        return Promise.resolve({ ts: `1793000100.00000${next}` });
+        const ts = `1793000100.00000${next}`;
+        posted.push({ ...answer, ts });
+        return isSilent()
+          ? Promise.reject(new Error("The operation was aborted due to timeout"))
+          : Promise.resolve({ ts });
       },
+      findInThread: ({ channel, threadTs, messageId }) =>
+        Promise.resolve(
+          posted.find(
+            (answer) =>
+              answer.channel === channel &&
+              answer.threadTs === threadTs &&
+              answer.messageId === messageId,
+          ),
+        ),
       addReaction: ({ name }) => {
         reactions.push(name);
         return Promise.resolve();
@@ -106,6 +135,7 @@ export async function fakeSlack(
     // Retries come at once, so the tests do not wait.
     retryDelaysMs: [1, 1],
     unrecordedRetryDelayMs: 1,
+    sendRetryDelaysMs: [1],
   });
 
   async function deliver(type: "app_mention" | "message", event: Record<string, unknown>) {

@@ -100,11 +100,17 @@ export function createHandling(
       await forget();
       throw new Error("The server stops");
     }
-    stopping?.addEventListener("abort", forget, { once: true });
+    let forgotten: Promise<void> | undefined;
+    const onStop = () => {
+      forgotten = forget();
+    };
+    stopping?.addEventListener("abort", onStop, { once: true });
     try {
       return await handle(input);
     } finally {
-      stopping?.removeEventListener("abort", forget);
+      stopping?.removeEventListener("abort", onStop);
+      // Before the server closes its connections to the database.
+      await forgotten;
     }
   }
 

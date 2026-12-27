@@ -130,9 +130,9 @@ describe("createHandling", () => {
 
     expect(await attempt()).toMatchObject({ kind: "retry" });
     // One more, as if the server had started again: it is still the last one, and not one too many.
-    await expect
-      .poll(() => listUnhandledMessages(getAppDatabase(), "SLACK"))
-      .toMatchObject([{ handlingAttempts: maxHandlingAttempts - 1 }]);
+    expect(await listUnhandledMessages(getAppDatabase(), "SLACK")).toMatchObject([
+      { handlingAttempts: maxHandlingAttempts - 1 },
+    ]);
     expect(await getDatabase().select().from(requests)).toEqual([]);
   });
 

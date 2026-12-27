@@ -1,7 +1,8 @@
-import { and, eq, max, sql } from "drizzle-orm";
+import { and, eq, inArray, max, sql } from "drizzle-orm";
 
 import type { Database } from "../db/client.ts";
 import { conversations, messages, requests, slackCursors } from "../db/schema.ts";
+import { openStatuses } from "../requests/status.ts";
 
 // Until when every message sent to the agent in this workspace was received, or undefined before the
 // first connection.
@@ -46,7 +47,7 @@ export async function listSlackThreads(db: Database): Promise<SlackThread[]> {
     .select({
       externalId: conversations.externalId,
       lastMessageAt: max(messages.sentAt),
-      isOpen: sql<boolean>`coalesce(bool_or(${requests.status} not in ('RESOLVED', 'CLOSED')), false)`,
+      isOpen: sql<boolean>`coalesce(bool_or(${inArray(requests.status, [...openStatuses])}), false)`,
     })
     .from(conversations)
     .innerJoin(messages, eq(messages.conversationId, conversations.id))
@@ -77,7 +78,8 @@ export async function isKnownSlackMember(
         eq(messages.direction, "INBOUND"),
         eq(messages.sender, user),
         sql`coalesce(${messages.raw}->>'user_team', ${messages.raw}->>'team') = ${teamId}`,
-        sql`not ${messages.raw} ? 'is_team_unproved'`,
+        // A message read again shows only what was deduced from its channel.
+        sql`not ${messages.raw} ? 'is_read_again'`,
       ),
     )
     .limit(1);

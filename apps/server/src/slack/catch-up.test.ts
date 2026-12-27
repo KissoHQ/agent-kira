@@ -82,6 +82,7 @@ describe("the messages sent on Slack while the server is off", () => {
 
   it("handles a mention, its follow-up and a direct message, once, and answers in their threads", async () => {
     await saveSlackCursor(getServerDatabase(), teamId, cutAt);
+    await receivedBefore(today("09:00"), undefined, { user_team: teamId });
     const mention = today("10:30");
     const { history } = writtenInSlack([
       {
@@ -101,7 +102,7 @@ describe("the messages sent on Slack while the server is off", () => {
     await slack.connect();
     await slack.connect();
 
-    expect(await handledTexts()).toEqual([
+    expect((await handledTexts()).slice(1)).toEqual([
       "le panier se vide",
       "c'est urgent",
       "où en est REQ-0001 ?",
@@ -260,6 +261,7 @@ describe("the messages sent on Slack while the server is off", () => {
       ts: today("10:30"),
       channel: "C1",
       user_team: teamId,
+      is_read_again: true,
     });
   });
 
@@ -348,7 +350,7 @@ describe("the messages sent on Slack while the server is off", () => {
 
   it("goes on with the other channels when one is gone, and tries again after another failure", async () => {
     await saveSlackCursor(getServerDatabase(), teamId, cutAt);
-    const { history } = writtenInSlack([
+    const { history, reads } = writtenInSlack([
       { channel: { ...support, id: "C0" }, messages: [] },
       { channel: support, messages: [{ ts: today("10:30"), text: "<@UBOT> bonjour" }] },
       { channel: direct, messages: [{ ts: today("10:40"), text: "et ici" }] },
@@ -372,6 +374,8 @@ describe("the messages sent on Slack while the server is off", () => {
 
     expect(failures).toBe(2);
     expect(slack.failures).toEqual([new Error("Slack channels not read: C1: fetch failed")]);
+    // What was read is not read again.
+    expect(reads.filter((read) => read === "D1")).toHaveLength(2);
     expect(slack.logged.filter((line) => line.includes("read C0"))).toEqual([
       expect.stringContaining("not_in_channel"),
     ]);

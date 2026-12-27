@@ -143,7 +143,11 @@ export function slackHistory(client: WebClient): SlackHistory {
               channels.push({
                 id: channel.id,
                 isDirect: channel.is_im === true,
-                isInternal: channel.is_shared === false && channel.is_ext_shared === false,
+                // One that was shared before can still hold messages of the others.
+                isInternal:
+                  channel.is_shared === false &&
+                  channel.is_ext_shared === false &&
+                  !channel.unlinked,
               });
             }
           }

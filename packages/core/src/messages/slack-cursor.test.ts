@@ -85,8 +85,8 @@ describe("isKnownSlackMember", () => {
     ["the team of the event", { team: "T1" }, true],
     ["the team of the person, before that of the event", { team: "T1", user_team: "T2" }, false],
     [
-      "a message read again, whose team proves nothing",
-      { team: "T1", is_team_unproved: true },
+      "a message read again, whose team was only deduced",
+      { team: "T1", is_read_again: true },
       false,
     ],
     ["no team, such as an emptied payload", {}, false],

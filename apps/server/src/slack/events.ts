@@ -24,8 +24,6 @@ const slackEventSchema = z.object({
   channel: z.string(),
   channel_type: z.string().optional(),
   files: z.array(slackFileSchema).catch([]).default([]),
-  // Added by this server to a message read again whose team proves nothing (see catch-up.ts).
-  is_team_unproved: z.boolean().optional(),
 });
 
 export interface SlackMessage {
@@ -119,8 +117,6 @@ export function parseSlackEvent(
     // Slack sends a mention twice, as a mention and as a message of the channel: either one is enough.
     addressedToAgent:
       event.type === "app_mention" || event.channel_type === "im" || namesAgent(event.text),
-    // Slack documents the team of the sender for an event only: in a shared channel, that of a message
-    // read again proves nothing.
-    sameTeam: event.is_team_unproved !== true && (event.user_team ?? event.team) === context.teamId,
+    sameTeam: (event.user_team ?? event.team) === context.teamId,
   };
 }

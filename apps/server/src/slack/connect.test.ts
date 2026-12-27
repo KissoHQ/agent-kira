@@ -155,7 +155,9 @@ describe("slackHistory", () => {
       {
         ok: true,
         channels: [
-          { id: "C1", is_shared: false, is_ext_shared: false },
+          { id: "C1", is_shared: false, is_ext_shared: false, unlinked: 0 },
+          // Shared with another organization until then.
+          { id: "C4", is_shared: false, is_ext_shared: false, unlinked: 1_790_000_000 },
           { id: "C2", is_shared: true, is_ext_shared: true },
           // Slack does not say that it is internal.
           { id: "C3" },
@@ -168,6 +170,7 @@ describe("slackHistory", () => {
 
     expect(await history.channels()).toEqual([
       { id: "C1", isDirect: false, isInternal: true },
+      { id: "C4", isDirect: false, isInternal: false },
       { id: "C2", isDirect: false, isInternal: false },
       { id: "C3", isDirect: false, isInternal: false },
       { id: "D1", isDirect: true, isInternal: false },

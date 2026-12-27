@@ -256,7 +256,11 @@ export async function startSlackAdapter(options: SlackAdapterOptions): Promise<S
     history: options.history,
     db,
     teamId: options.teamId,
-    isFromPerson: (event) => parseSlackEvent(event, context) !== undefined,
+    // A message that starts a thread without naming the agent is not for it.
+    canBeForAgent: (event) => {
+      const message = parseSlackEvent(event, context);
+      return message !== undefined && (message.addressedToAgent || message.threadTs !== message.ts);
+    },
     take: async (event) => {
       const message = parseSlackEvent(event, context);
       if (message === undefined) {

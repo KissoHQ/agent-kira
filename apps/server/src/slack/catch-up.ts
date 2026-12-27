@@ -25,8 +25,8 @@ export interface SlackChannel {
   isInternal: boolean;
 }
 
-// Each list comes page by page, so a busy channel never fills the memory. Leaving a loop on it stops
-// the reading.
+// Each list comes page by page, so a busy channel is not held in memory. Leaving a loop on it stops the
+// reading.
 export interface SlackHistory {
   // The channels the agent is in, or undefined when the app has no right to list them.
   channels: () => Promise<SlackChannel[] | undefined>;
@@ -42,8 +42,8 @@ export interface CatchUpOptions {
   db: Database;
   // The workspace of the agent.
   teamId: string;
-  // Whether a person wrote this message, and not a program or Slack itself.
-  isFromPerson: (event: unknown) => boolean;
+  // Whether this message can be one for the agent: the others are not kept in memory.
+  canBeForAgent: (event: unknown) => boolean;
   // Stores the message of an event when it is one for the agent, as if Slack delivered it now. Tells
   // whether it is a new one.
   take: (event: unknown) => Promise<boolean>;
@@ -88,6 +88,15 @@ const readable = <T>(schema: z.ZodType<T>, page: unknown[]): T[] =>
     return parsed.success ? [parsed.data] : [];
   });
 
+// The event Slack would have sent for this message, without the team of its sender. It is marked: only
+// a real event proves the team of someone.
+const eventOf = (channel: SlackChannel, message: HistoryMessage) => ({
+  ...message,
+  channel: channel.id,
+  ...(channel.isDirect && { channel_type: "im" }),
+  is_read_again: true,
+});
+
 export interface CatchUp {
   // To call each time the connection opens.
   connected: () => void;
@@ -123,20 +132,13 @@ export function createCatchUp(options: CatchUpOptions): CatchUp {
     return [...known].map((id) => ({ id, isDirect: id.startsWith("D"), isInternal: false }));
   }
 
-  // The event Slack would have sent for this message. It documents the team of the sender in an event,
-  // not in a message read again: the sender is of this workspace when no one else can write there, or
-  // when an event already said so.
-  async function eventOf(channel: SlackChannel, message: HistoryMessage): Promise<unknown> {
-    const isMember =
-      message.user !== undefined &&
-      ((channel.isInternal && !channel.isDirect) ||
-        (await isKnownSlackMember(db, message.user, teamId)));
-    return {
-      ...message,
-      channel: channel.id,
-      ...(channel.isDirect && { channel_type: "im" }),
-      ...(isMember ? { user_team: teamId } : { is_team_unproved: true }),
-    };
+  // Slack documents the team of the sender in an event, not in a message read again: the sender is of this
+  // workspace when no one else can write there, or when an event already said so.
+  async function isMember(channel: SlackChannel, user: string | undefined): Promise<boolean> {
+    return (
+      user !== undefined &&
+      ((channel.isInternal && !channel.isDirect) || (await isKnownSlackMember(db, user, teamId)))
+    );
   }
 
   // Takes the messages written since that time, the oldest first. Returns how many are new.
@@ -153,9 +155,14 @@ export function createCatchUp(options: CatchUpOptions): CatchUp {
       found.push(
         ...readable(historyMessage, page).filter(
           (message) =>
-            timeOf(message.ts) > since && options.isFromPerson({ ...message, channel: channel.id }),
+            timeOf(message.ts) > since && options.canBeForAgent(eventOf(channel, message)),
         ),
       );
+    }
+    const members = new Map<string | undefined, boolean>();
+    for (const user of new Set(found.map((message) => message.user))) {
+      // oxlint-disable-next-line no-await-in-loop
+      members.set(user, await isMember(channel, user));
     }
     let taken = 0;
     // In their order: a reply is only recognized once the message before it is stored.
@@ -163,8 +170,12 @@ export function createCatchUp(options: CatchUpOptions): CatchUp {
       if (stopping.signal.aborted) {
         break;
       }
+      const event = {
+        ...eventOf(channel, message),
+        ...(members.get(message.user) === true && { user_team: teamId }),
+      };
       // oxlint-disable-next-line no-await-in-loop
-      if (await options.take(await eventOf(channel, message))) {
+      if (await options.take(event)) {
         taken += 1;
       }
     }
@@ -218,7 +229,8 @@ export function createCatchUp(options: CatchUpOptions): CatchUp {
     return [...new Set([...active, ...older.map(({ threadTs }) => threadTs)])];
   }
 
-  async function readMissed(connectedAt: Date): Promise<void> {
+  // Reads the channels that are not done yet, and adds to them those read to the end.
+  async function readMissed(connectedAt: Date, done: Set<string>): Promise<void> {
     const cursor = await getSlackCursor(db, teamId);
     if (cursor === undefined) {
       // The first connection: what was written before was not for this server.
@@ -253,7 +265,7 @@ export function createCatchUp(options: CatchUpOptions): CatchUp {
       }
     }
 
-    const channels = await channelsToRead();
+    const channels = (await channelsToRead()).filter(({ id }) => !done.has(id));
     // The new messages of every channel come first: looking for the replies in all the threads can take
     // minutes.
     for (const channel of channels) {
@@ -273,6 +285,9 @@ export function createCatchUp(options: CatchUpOptions): CatchUp {
         // oxlint-disable-next-line no-await-in-loop
         await attempt(channel, () => readThread(channel, threadTs, since));
       }
+      if (!failures.has(channel.id)) {
+        done.add(channel.id);
+      }
     }
     if (failures.size > 0) {
       const reasons = [...failures].map(([id, error]) => `${id}: ${describeError(error)}`);
@@ -290,10 +305,12 @@ export function createCatchUp(options: CatchUpOptions): CatchUp {
   async function readAll(): Promise<void> {
     for (let at = connectedAt; at !== undefined && !stopping.signal.aborted; at = connectedAt) {
       const since = at;
+      // What was read is not read again when another channel fails.
+      const done = new Set<string>();
       connectedAt = undefined;
       // One after the other: a connection opened meanwhile is read next.
       // oxlint-disable-next-line no-await-in-loop
-      await retryUntilDone(() => readMissed(since), {
+      await retryUntilDone(() => readMissed(since, done), {
         delaysMs: options.retryDelaysMs,
         stopped: () => stopping.signal.aborted,
         onFailure: (error, attempt) => {

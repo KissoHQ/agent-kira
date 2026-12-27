@@ -29,9 +29,9 @@ const maxIndent = 40;
 const joinedLines = /((?:^|\n)content-type:(?:[^\n]|\n[ \t])*?;\s*)format(?=\s*=\s*"?flowed)/i;
 
 // The start of the earlier messages, as Outlook writes it: a title, or the sender, the date and the
-// subject. Without a subject, it could be the text of the sender, such as "De : Paris", "Date : 12 mars".
+// subject. A long list of people can take many lines. Without a subject, it could be the text of the sender, such as "De : Paris", "Date : 12 mars".
 const outlookHistory =
-  /^(?:\*?-{2,30} ?(?:original message|message d['\u2019]origine|mensaje original|urspr\u00FCngliche nachricht|messaggio originale|oorspronkelijk bericht|mensagem original|ursprungligt meddelande) ?-{2,30}\*?$|\*?(?:from|de|von|da|van|fr\u00E5n)[ \u00A0]?:.*\n(?:.*\n)?\*?(?:sent|date|envoy\u00E9(?: le)?|gesendet|datum|enviad[oa](?: el| em)?|fecha|inviato|data|verzonden|skickat)[ \u00A0]?:.*\n(?:.*\n){0,6}?\*?(?:subject|objet|betreff|asunto|oggetto|onderwerp|assunto|\u00E4mne)[ \u00A0]?:)/im;
+  /^(?:\*?-{2,30} ?(?:original message|message d['\u2019]origine|mensaje original|urspr\u00FCngliche nachricht|messaggio originale|oorspronkelijk bericht|mensagem original|ursprungligt meddelande) ?-{2,30}\*?$|\*?(?:from|de|von|da|van|fr\u00E5n)[ \u00A0]?:.*\n(?:.*\n)?\*?(?:sent|date|envoy\u00E9(?: le)?|gesendet|datum|enviad[oa](?: el| em)?|fecha|inviato|data|verzonden|skickat)[ \u00A0]?:.*\n(?:(?:.*\n){0,6}?|(?:.+\n){0,60}?)\*?(?:subject|objet|betreff|asunto|oggetto|onderwerp|assunto|\u00E4mne)[ \u00A0]?:)/im;
 
 const scriptOrComment = /<(script|style)\b[^>]*>[\s\S]*?<\/\1>|<!--[\s\S]*?(?:-->|$)/gi;
 const tagWithAttributes = /<(\/?[a-z][a-z\d]*)\b(?:[^<>"']|"[^"]*"|'[^']*')*(>?)/gi;
@@ -155,7 +155,7 @@ function forwardedText(text: string): string | undefined {
   const comment = starts.length === 0 ? "" : text.slice(0, start).trim();
   return comment === ""
     ? undefined
-    : `${comment}\n\n${text.slice(start).trim().replaceAll(/^/gm, "> ")}`;
+    : `${comment}\n\nMessage transféré, écrit par quelqu'un d'autre :\n${text.slice(start).trim().replaceAll(/^/gm, "> ")}`;
 }
 
 // Without the earlier messages quoted in a reply, the classifier reads what the sender just wrote.

@@ -100,7 +100,9 @@ describe("parseEmail", () => {
       }),
     );
 
-    expect(text).toMatch(/^Pouvez-vous traiter ceci \?\n\n> /);
+    expect(text).toMatch(
+      /^Pouvez-vous traiter ceci \?\n\nMessage transféré, écrit par quelqu'un d'autre :\n> /,
+    );
     expect(text).toContain("\n> Le portail est en panne.");
   });
 
@@ -208,6 +210,7 @@ describe("parseEmail", () => {
     "Von: Eve\r\nGesendet: Montag, 2. November 2026 10:00\r\nAn: Alice\r\nBetreff: x",
     "De: Eve\r\nEnviado el: lunes, 2 de noviembre de 2026 10:00\r\nPara: Alice\r\nCC: Paul\r\nAsunto: x",
     "De: Eve\r\nEnviada em: segunda-feira, 2 de novembro de 2026 10:00\r\nPara: Alice\r\nAssunto: x",
+    `De : Eve\r\nEnvoyé : lundi 2 novembre 2026 10:00\r\nÀ : ${"Alice ;\r\n".repeat(20)}Paul\r\nObjet : x`,
     "Da: Eve\r\nInviato: lunedì 2 novembre 2026 10:00\r\nA: Alice\r\nOggetto: x",
     "Van: Eve\r\nVerzonden: maandag 2 november 2026 10:00\r\nAan: Alice\r\nOnderwerp: x",
     "Från: Eve\r\nSkickat: måndag 2 november 2026 10:00\r\nTill: Alice\r\nÄmne: x",

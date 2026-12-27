@@ -1,11 +1,13 @@
 // Measures the classifier on the labeled evaluation messages, with the real model. It is slow on a
-// CPU, so it is not part of the tests. Usage: pnpm eval:classification [dev|holdout]
+// CPU, so it is not part of the tests. Usage: pnpm eval:classification [dev|holdout] [--alone]
+// With --alone, the model does not get the requests that the sender already made.
 import { readFileSync } from "node:fs";
+import { parseArgs } from "node:util";
 
 import { z } from "zod";
 
 import { createClassifier } from "../src/classification/classifier.ts";
-import { requestType } from "../src/db/schema.ts";
+import { requestStatus, requestType } from "../src/db/schema.ts";
 import { loadClassifierEnv } from "../src/env.ts";
 
 const sampleSchema = z.array(
@@ -13,6 +15,13 @@ const sampleSchema = z.array(
     type: z.enum(requestType.enumValues),
     text: z.string(),
     context: z.string().optional(),
+    requests: z.array(
+      z.object({
+        reference: z.string(),
+        title: z.string(),
+        status: z.enum(requestStatus.enumValues),
+      }),
+    ),
   }),
 );
 
@@ -83,7 +92,11 @@ function report(set: string, outcomes: Outcome[], threshold: number): void {
 
 const env = loadClassifierEnv();
 const classify = createClassifier({ ...env.chatModel, timeoutMs: 600_000 });
-const sets = process.argv.slice(2).length > 0 ? process.argv.slice(2) : ["dev", "holdout"];
+const { values, positionals } = parseArgs({
+  allowPositionals: true,
+  options: { alone: { type: "boolean", default: false } },
+});
+const sets = positionals.length > 0 ? positionals : ["dev", "holdout"];
 
 for (const set of sets) {
   const samples = sampleSchema.parse(
@@ -96,7 +109,11 @@ for (const set of sets) {
     const started = performance.now();
     // Messages are classified one at a time, to measure the latency of one call.
     // oxlint-disable-next-line no-await-in-loop
-    const result = await classify({ text: sample.text, context: sample.context ?? "" });
+    const result = await classify({
+      text: sample.text,
+      context: sample.context ?? "",
+      requests: values.alone ? [] : sample.requests,
+    });
     outcomes.push({
       expected: sample.type,
       predicted: result.type,

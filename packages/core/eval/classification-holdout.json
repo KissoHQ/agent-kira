@@ -1,141 +1,645 @@
 [
   {
     "type": "BUG",
-    "text": "Le CRM n'enregistre plus les notes sur les fiches clients, on clique sur Enregistrer et tout disparaît."
+    "text": "Le CRM n'enregistre plus les notes sur les fiches clients, on clique sur Enregistrer et tout disparaît.",
+    "requests": [
+      {
+        "reference": "REQ-0101",
+        "title": "Notes du CRM affichées dans le désordre",
+        "status": "RESOLVED"
+      },
+      {
+        "reference": "REQ-0102",
+        "title": "Ajouter des pièces jointes aux fiches clients",
+        "status": "NEW"
+      }
+    ]
   },
   {
     "type": "BUG",
-    "text": "Bonjour, la facture n° 2026-118 affiche une TVA à 0 € alors que le taux est bien paramétré."
+    "text": "Bonjour, la facture n° 2026-118 affiche une TVA à 0 € alors que le taux est bien paramétré.",
+    "requests": [
+      {
+        "reference": "REQ-0103",
+        "title": "Adresse manquante sur les factures",
+        "status": "IN_PROGRESS"
+      },
+      {
+        "reference": "REQ-0104",
+        "title": "Nouveau taux de TVA pour les livres",
+        "status": "CLOSED"
+      }
+    ]
   },
   {
     "type": "BUG",
-    "text": "urgent : impossible de passer commande, le paiement tourne dans le vide puis timeout"
+    "text": "urgent : impossible de passer commande, le paiement tourne dans le vide puis timeout",
+    "requests": [
+      {
+        "reference": "REQ-0105",
+        "title": "Ajouter PayPal sur la boutique",
+        "status": "NEW"
+      },
+      {
+        "reference": "REQ-0106",
+        "title": "E-mail de confirmation de paiement en retard",
+        "status": "RESOLVED"
+      }
+    ]
   },
   {
     "type": "BUG",
-    "text": "Depuis la mise à jour d'hier, les dates s'affichent au format américain dans le portail."
+    "text": "Depuis la mise à jour d'hier, les dates s'affichent au format américain dans le portail.",
+    "requests": [
+      {
+        "reference": "REQ-0107",
+        "title": "Heure d'été non prise en compte dans le portail",
+        "status": "RESOLVED"
+      },
+      {
+        "reference": "REQ-0108",
+        "title": "Traduire le portail en anglais",
+        "status": "NEW"
+      }
+    ]
   },
   {
     "type": "BUG",
-    "text": "Quand je filtre les contacts par ville, la liste reste vide alors qu'il y en a plein à Lyon."
+    "text": "Quand je filtre les contacts par ville, la liste reste vide alors qu'il y en a plein à Lyon.",
+    "requests": [
+      {
+        "reference": "REQ-0109",
+        "title": "Ajouter un filtre par pays aux contacts",
+        "status": "NEW"
+      },
+      {
+        "reference": "REQ-0110",
+        "title": "Contacts en double à Lyon",
+        "status": "CLOSED"
+      }
+    ]
   },
   {
     "type": "FEATURE_REQUEST",
-    "text": "Pourriez-vous ajouter une liste de souhaits pour que nos clients mettent des produits de côté ?"
+    "text": "Pourriez-vous ajouter une liste de souhaits pour que nos clients mettent des produits de côté ?",
+    "requests": [
+      {
+        "reference": "REQ-0111",
+        "title": "Produits épuisés encore visibles",
+        "status": "IN_PROGRESS"
+      },
+      {
+        "reference": "REQ-0112",
+        "title": "Partager un produit par e-mail",
+        "status": "NEW"
+      }
+    ]
   },
   {
     "type": "FEATURE_REQUEST",
-    "text": "Nous aurions besoin d'un module de prise de rendez-vous en ligne dans le portail."
+    "text": "Nous aurions besoin d'un module de prise de rendez-vous en ligne dans le portail.",
+    "requests": [
+      {
+        "reference": "REQ-0113",
+        "title": "Le portail se déconnecte trop vite",
+        "status": "RESOLVED"
+      },
+      {
+        "reference": "REQ-0114",
+        "title": "Afficher les horaires de l'agence dans le portail",
+        "status": "NEW"
+      }
+    ]
   },
   {
     "type": "FEATURE_REQUEST",
-    "text": "Est-ce qu'on pourrait avoir des notifications par SMS quand une commande est expédiée ? Ça n'existe pas pour l'instant."
+    "text": "Est-ce qu'on pourrait avoir des notifications par SMS quand une commande est expédiée ? Ça n'existe pas pour l'instant.",
+    "requests": [
+      {
+        "reference": "REQ-0115",
+        "title": "E-mail d'expédition jamais reçu",
+        "status": "IN_PROGRESS"
+      },
+      {
+        "reference": "REQ-0116",
+        "title": "Suivi du colis sur la page de la commande",
+        "status": "NEW"
+      }
+    ]
   },
   {
     "type": "FEATURE_REQUEST",
-    "text": "Bonjour, on voudrait intégrer le CRM à notre outil de téléphonie pour voir la fiche du client qui appelle."
+    "text": "Bonjour, on voudrait intégrer le CRM à notre outil de téléphonie pour voir la fiche du client qui appelle.",
+    "requests": [
+      {
+        "reference": "REQ-0117",
+        "title": "Importer l'historique des appels",
+        "status": "NEW"
+      },
+      {
+        "reference": "REQ-0118",
+        "title": "Fiche client vide pour certains comptes",
+        "status": "RESOLVED"
+      }
+    ]
   },
   {
     "type": "FEATURE_REQUEST",
-    "text": "une fonction de chat en direct avec le service client sur la boutique, ce serait top"
+    "text": "une fonction de chat en direct avec le service client sur la boutique, ce serait top",
+    "requests": [
+      {
+        "reference": "REQ-0119",
+        "title": "Afficher le numéro du service client sur la boutique",
+        "status": "NEW"
+      },
+      {
+        "reference": "REQ-0120",
+        "title": "Formulaire de contact sans réponse automatique",
+        "status": "IN_PROGRESS"
+      }
+    ]
   },
   {
     "type": "EVOLUTION",
-    "text": "L'export Excel du CRM marche, mais il faudrait pouvoir choisir les colonnes exportées."
+    "text": "L'export Excel du CRM marche, mais il faudrait pouvoir choisir les colonnes exportées.",
+    "requests": [
+      {
+        "reference": "REQ-0121",
+        "title": "Colonne e-mail vide dans l'export Excel",
+        "status": "RESOLVED"
+      },
+      {
+        "reference": "REQ-0122",
+        "title": "Programmer un export chaque lundi",
+        "status": "NEW"
+      }
+    ]
   },
   {
     "type": "EVOLUTION",
-    "text": "La page produit est correcte, mais on aimerait afficher plus de photos dans la galerie, 10 au lieu de 4."
+    "text": "La page produit est correcte, mais on aimerait afficher plus de photos dans la galerie, 10 au lieu de 4.",
+    "requests": [
+      {
+        "reference": "REQ-0123",
+        "title": "Photo principale du produit trop petite",
+        "status": "IN_PROGRESS"
+      },
+      {
+        "reference": "REQ-0124",
+        "title": "Ajouter une vidéo sur la page produit",
+        "status": "NEW"
+      }
+    ]
   },
   {
     "type": "EVOLUTION",
-    "text": "Bonjour, la recherche du portail fonctionne mais elle gagnerait à proposer des suggestions pendant la frappe."
+    "text": "Bonjour, la recherche du portail fonctionne mais elle gagnerait à proposer des suggestions pendant la frappe.",
+    "requests": [
+      {
+        "reference": "REQ-0125",
+        "title": "La recherche du portail ignore les majuscules",
+        "status": "RESOLVED"
+      },
+      {
+        "reference": "REQ-0126",
+        "title": "Enregistrer une recherche",
+        "status": "NEW"
+      }
+    ]
   },
   {
     "type": "EVOLUTION",
-    "text": "Le rapport mensuel est bien, mais il serait utile de pouvoir le comparer avec le mois précédent."
+    "text": "Le rapport mensuel est bien, mais il serait utile de pouvoir le comparer avec le mois précédent.",
+    "requests": [
+      {
+        "reference": "REQ-0127",
+        "title": "Total faux dans le rapport mensuel",
+        "status": "IN_PROGRESS"
+      },
+      {
+        "reference": "REQ-0128",
+        "title": "Recevoir le rapport mensuel par e-mail",
+        "status": "NEW"
+      }
+    ]
   },
   {
     "type": "EVOLUTION",
-    "text": "pour le formulaire de contact, ajouter un champ « société » en plus du nom et de l'email"
+    "text": "pour le formulaire de contact, ajouter un champ « société » en plus du nom et de l'email",
+    "requests": [
+      {
+        "reference": "REQ-0129",
+        "title": "Le formulaire de contact n'envoie rien",
+        "status": "RESOLVED"
+      },
+      {
+        "reference": "REQ-0130",
+        "title": "Ajouter un captcha au formulaire de contact",
+        "status": "NEW"
+      }
+    ]
   },
   {
     "type": "CHANGE_REQUEST",
-    "text": "Notre direction a décidé de passer les frais de port à 6,90 € au lieu de 4,90 €, merci de mettre à jour."
+    "text": "Notre direction a décidé de passer les frais de port à 6,90 € au lieu de 4,90 €, merci de mettre à jour.",
+    "requests": [
+      {
+        "reference": "REQ-0131",
+        "title": "Frais de port pour la Belgique",
+        "status": "CLOSED"
+      },
+      {
+        "reference": "REQ-0132",
+        "title": "Frais de port en double au panier",
+        "status": "IN_PROGRESS"
+      }
+    ]
   },
   {
     "type": "CHANGE_REQUEST",
-    "text": "Le texte des conditions générales doit être remplacé par la nouvelle version validée par notre juriste (en pièce jointe)."
+    "text": "Le texte des conditions générales doit être remplacé par la nouvelle version validée par notre juriste (en pièce jointe).",
+    "requests": [
+      {
+        "reference": "REQ-0133",
+        "title": "Ajouter une page de mentions légales",
+        "status": "NEW"
+      },
+      {
+        "reference": "REQ-0134",
+        "title": "Lien mort vers les conditions générales",
+        "status": "RESOLVED"
+      }
+    ]
   },
   {
     "type": "CHANGE_REQUEST",
-    "text": "Finalement, nous préférons que le bouton principal soit vert et non bleu comme sur la maquette validée."
+    "text": "Finalement, nous préférons que le bouton principal soit vert et non bleu comme sur la maquette validée.",
+    "requests": [
+      {
+        "reference": "REQ-0135",
+        "title": "Maquette de la page d'accueil",
+        "status": "IN_PROGRESS"
+      },
+      {
+        "reference": "REQ-0136",
+        "title": "Agrandir les boutons sur mobile",
+        "status": "NEW"
+      }
+    ]
   },
   {
     "type": "CHANGE_REQUEST",
-    "text": "Bonjour, le lot 2 du projet portail est retiré du périmètre, nous le reporterons à l'année prochaine."
+    "text": "Bonjour, le lot 2 du projet portail est retiré du périmètre, nous le reporterons à l'année prochaine.",
+    "requests": [
+      {
+        "reference": "REQ-0137",
+        "title": "Recette du lot 1 du portail",
+        "status": "IN_PROGRESS"
+      },
+      {
+        "reference": "REQ-0138",
+        "title": "Accès au portail pour l'équipe comptable",
+        "status": "NEW"
+      }
+    ]
   },
   {
     "type": "CHANGE_REQUEST",
-    "text": "La règle de relance automatique des devis doit passer de 7 jours à 14 jours."
+    "text": "La règle de relance automatique des devis doit passer de 7 jours à 14 jours.",
+    "requests": [
+      {
+        "reference": "REQ-0139",
+        "title": "Relances de devis envoyées à d'anciens clients",
+        "status": "RESOLVED"
+      },
+      {
+        "reference": "REQ-0140",
+        "title": "Personnaliser le texte de la relance",
+        "status": "NEW"
+      }
+    ]
   },
-  { "type": "SUPPORT", "text": "Comment je fais pour exporter la liste de mes clients en PDF ?" },
   {
     "type": "SUPPORT",
-    "text": "Bonjour, je n'arrive pas à trouver où on change l'adresse de facturation de notre compte."
+    "text": "Comment je fais pour exporter la liste de mes clients en PDF ?",
+    "requests": [
+      {
+        "reference": "REQ-0141",
+        "title": "Export Excel des clients incomplet",
+        "status": "IN_PROGRESS"
+      },
+      {
+        "reference": "REQ-0142",
+        "title": "Archiver les anciens clients",
+        "status": "NEW"
+      }
+    ]
   },
   {
     "type": "SUPPORT",
-    "text": "Est-ce que le portail fonctionne sur tablette ou seulement sur ordinateur ?"
+    "text": "Bonjour, je n'arrive pas à trouver où on change l'adresse de facturation de notre compte.",
+    "requests": [
+      {
+        "reference": "REQ-0143",
+        "title": "Adresse de livraison non enregistrée",
+        "status": "RESOLVED"
+      },
+      {
+        "reference": "REQ-0144",
+        "title": "Ajouter un deuxième contact de facturation",
+        "status": "NEW"
+      }
+    ]
   },
   {
     "type": "SUPPORT",
-    "text": "Notre nouvelle collègue n'a pas reçu son invitation au CRM, pouvez-vous m'expliquer comment la renvoyer ?"
+    "text": "Est-ce que le portail fonctionne sur tablette ou seulement sur ordinateur ?",
+    "requests": [
+      {
+        "reference": "REQ-0145",
+        "title": "Traduire le portail en anglais",
+        "status": "NEW"
+      },
+      {
+        "reference": "REQ-0146",
+        "title": "Menu du portail coupé sur petit écran",
+        "status": "IN_PROGRESS"
+      }
+    ]
   },
-  { "type": "SUPPORT", "text": "c'est quoi la limite de taille pour les images produits ?" },
+  {
+    "type": "SUPPORT",
+    "text": "Notre nouvelle collègue n'a pas reçu son invitation au CRM, pouvez-vous m'expliquer comment la renvoyer ?",
+    "requests": [
+      {
+        "reference": "REQ-0147",
+        "title": "Créer deux comptes pour les stagiaires",
+        "status": "NEW"
+      },
+      {
+        "reference": "REQ-0148",
+        "title": "Invitation envoyée à la mauvaise adresse",
+        "status": "RESOLVED"
+      }
+    ]
+  },
+  {
+    "type": "SUPPORT",
+    "text": "c'est quoi la limite de taille pour les images produits ?",
+    "requests": [
+      {
+        "reference": "REQ-0149",
+        "title": "Images produits floues",
+        "status": "IN_PROGRESS"
+      },
+      {
+        "reference": "REQ-0150",
+        "title": "Recadrer une image dans la boutique",
+        "status": "NEW"
+      }
+    ]
+  },
   {
     "type": "FOLLOW_UP",
     "context": "Bonjour, le total du panier est faux quand on applique un code promo.",
-    "text": "J'ai refait le test ce matin avec un autre code, même résultat : la remise est appliquée deux fois."
+    "text": "J'ai refait le test ce matin avec un autre code, même résultat : la remise est appliquée deux fois.",
+    "requests": [
+      {
+        "reference": "REQ-0151",
+        "title": "Total du panier faux avec un code promo",
+        "status": "NEW"
+      },
+      {
+        "reference": "REQ-0152",
+        "title": "Nouveau code promo de Noël",
+        "status": "CLOSED"
+      }
+    ]
   },
   {
     "type": "FOLLOW_UP",
-    "text": "Pour ma demande REQ-0031 : j'ai oublié de préciser que ça concerne uniquement les comptes professionnels."
+    "text": "Pour ma demande REQ-0031 : j'ai oublié de préciser que ça concerne uniquement les comptes professionnels.",
+    "requests": [
+      {
+        "reference": "REQ-0031",
+        "title": "Afficher les prix hors taxes",
+        "status": "NEW"
+      },
+      {
+        "reference": "REQ-0153",
+        "title": "Frais de port en double au panier",
+        "status": "IN_PROGRESS"
+      }
+    ]
   },
   {
     "type": "FOLLOW_UP",
     "context": "Il nous faudrait une application mobile pour les commerciaux.",
-    "text": "En complément : elle devrait fonctionner hors connexion, nos commerciaux sont souvent en zone blanche."
+    "text": "En complément : elle devrait fonctionner hors connexion, nos commerciaux sont souvent en zone blanche.",
+    "requests": [
+      {
+        "reference": "REQ-0154",
+        "title": "Application mobile pour les commerciaux",
+        "status": "NEW"
+      },
+      {
+        "reference": "REQ-0155",
+        "title": "Le CRM est lent sur tablette",
+        "status": "RESOLVED"
+      }
+    ]
   },
   {
     "type": "FOLLOW_UP",
-    "text": "Je relance au sujet du bug d'export signalé la semaine dernière, ça bloque toujours notre équipe."
+    "text": "Je relance au sujet du bug d'export signalé la semaine dernière, ça bloque toujours notre équipe.",
+    "requests": [
+      {
+        "reference": "REQ-0156",
+        "title": "L'export des commandes s'arrête à la moitié",
+        "status": "IN_PROGRESS"
+      },
+      {
+        "reference": "REQ-0157",
+        "title": "Archiver les anciens clients",
+        "status": "NEW"
+      }
+    ]
   },
   {
     "type": "FOLLOW_UP",
-    "text": "Le problème de connexion dont je vous ai parlé hier est revenu ce matin, voici le message d'erreur : « session expirée »."
+    "text": "Le problème de connexion dont je vous ai parlé hier est revenu ce matin, voici le message d'erreur : « session expirée ».",
+    "requests": [
+      {
+        "reference": "REQ-0158",
+        "title": "Connexion au portail impossible après quelques minutes",
+        "status": "RESOLVED"
+      },
+      {
+        "reference": "REQ-0159",
+        "title": "Traduire le portail en anglais",
+        "status": "NEW"
+      }
+    ]
   },
-  { "type": "STATUS_REQUEST", "text": "Bonjour, avez-vous avancé sur REQ-0019 ?" },
+  {
+    "type": "STATUS_REQUEST",
+    "text": "Bonjour, avez-vous avancé sur REQ-0019 ?",
+    "requests": [
+      {
+        "reference": "REQ-0019",
+        "title": "Ajouter un deuxième contact de facturation",
+        "status": "IN_PROGRESS"
+      },
+      {
+        "reference": "REQ-0160",
+        "title": "Lien mort vers les conditions générales",
+        "status": "CLOSED"
+      }
+    ]
+  },
   {
     "type": "STATUS_REQUEST",
     "context": "Pourriez-vous ajouter une liste de souhaits sur la boutique ?",
-    "text": "Où en êtes-vous ?"
+    "text": "Où en êtes-vous ?",
+    "requests": [
+      {
+        "reference": "REQ-0161",
+        "title": "Ajouter une liste de souhaits sur la boutique",
+        "status": "NEW"
+      },
+      {
+        "reference": "REQ-0162",
+        "title": "Produits épuisés encore visibles",
+        "status": "IN_PROGRESS"
+      }
+    ]
   },
   {
     "type": "STATUS_REQUEST",
-    "text": "Est-ce que la correction des dates au format américain est déjà en production ?"
+    "text": "Est-ce que la correction des dates au format américain est déjà en production ?",
+    "requests": [
+      {
+        "reference": "REQ-0163",
+        "title": "Dates au format américain dans le portail",
+        "status": "IN_PROGRESS"
+      },
+      {
+        "reference": "REQ-0164",
+        "title": "Enregistrer une recherche",
+        "status": "NEW"
+      }
+    ]
   },
-  { "type": "STATUS_REQUEST", "text": "Une idée de quand sera livré le module de rendez-vous ?" },
-  { "type": "STATUS_REQUEST", "text": "statut REQ-0050 svp" },
-  { "type": "OTHER", "text": "Parfait, merci à vous !" },
+  {
+    "type": "STATUS_REQUEST",
+    "text": "Une idée de quand sera livré le module de rendez-vous ?",
+    "requests": [
+      {
+        "reference": "REQ-0165",
+        "title": "Module de prise de rendez-vous dans le portail",
+        "status": "IN_PROGRESS"
+      },
+      {
+        "reference": "REQ-0166",
+        "title": "Le portail se déconnecte trop vite",
+        "status": "RESOLVED"
+      }
+    ]
+  },
+  {
+    "type": "STATUS_REQUEST",
+    "text": "statut REQ-0050 svp",
+    "requests": [
+      {
+        "reference": "REQ-0050",
+        "title": "Programmer un export chaque lundi",
+        "status": "NEW"
+      },
+      {
+        "reference": "REQ-0167",
+        "title": "Total faux dans le rapport mensuel",
+        "status": "IN_PROGRESS"
+      }
+    ]
+  },
   {
     "type": "OTHER",
-    "text": "Je vous transfère l'invitation pour la réunion de lancement de mardi."
+    "text": "Parfait, merci à vous !",
+    "requests": [
+      {
+        "reference": "REQ-0168",
+        "title": "Images produits floues",
+        "status": "RESOLVED"
+      },
+      {
+        "reference": "REQ-0169",
+        "title": "Recadrer une image dans la boutique",
+        "status": "NEW"
+      }
+    ]
   },
-  { "type": "OTHER", "text": "Gagnez un iPhone en répondant à notre enquête de satisfaction !" },
   {
     "type": "OTHER",
-    "text": "Bonjour, je change de poste le mois prochain, mon successeur sera Marc Dupont."
+    "text": "Je vous transfère l'invitation pour la réunion de lancement de mardi.",
+    "requests": [
+      {
+        "reference": "REQ-0170",
+        "title": "Maquette de la page d'accueil",
+        "status": "IN_PROGRESS"
+      },
+      {
+        "reference": "REQ-0171",
+        "title": "Accès au portail pour l'équipe comptable",
+        "status": "NEW"
+      }
+    ]
   },
-  { "type": "OTHER", "text": "Bonnes vacances à toute l'équipe, à la rentrée !" }
+  {
+    "type": "OTHER",
+    "text": "Gagnez un iPhone en répondant à notre enquête de satisfaction !",
+    "requests": [
+      {
+        "reference": "REQ-0172",
+        "title": "Ajouter PayPal sur la boutique",
+        "status": "NEW"
+      },
+      {
+        "reference": "REQ-0173",
+        "title": "E-mail d'expédition jamais reçu",
+        "status": "IN_PROGRESS"
+      }
+    ]
+  },
+  {
+    "type": "OTHER",
+    "text": "Bonjour, je change de poste le mois prochain, mon successeur sera Marc Dupont.",
+    "requests": [
+      {
+        "reference": "REQ-0174",
+        "title": "Fiche client vide pour certains comptes",
+        "status": "IN_PROGRESS"
+      },
+      {
+        "reference": "REQ-0175",
+        "title": "Importer l'historique des appels",
+        "status": "NEW"
+      }
+    ]
+  },
+  {
+    "type": "OTHER",
+    "text": "Bonnes vacances à toute l'équipe, à la rentrée !",
+    "requests": [
+      {
+        "reference": "REQ-0176",
+        "title": "Menu du portail coupé sur petit écran",
+        "status": "RESOLVED"
+      },
+      {
+        "reference": "REQ-0177",
+        "title": "Afficher les horaires de l'agence dans le portail",
+        "status": "NEW"
+      }
+    ]
+  }
 ]

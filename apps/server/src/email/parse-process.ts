@@ -28,9 +28,10 @@ const maxIndent = 40;
 // A type that asks to join the lines that end with a space (RFC 3676).
 const joinedLines = /((?:^|\n)content-type:(?:[^\n]|\n[ \t])*?;\s*)format(?=\s*=\s*"?flowed)/i;
 
-// The start of the earlier messages, as Outlook writes it: a title, or the sender then the date.
+// The start of the earlier messages, as Outlook writes it: a title, or the sender, the date and the
+// subject. Without a subject, it could be the text of the sender, such as "De : Paris", "Date : 12 mars".
 const outlookHistory =
-  /^(?:\*?-{2,30} ?(?:original message|message d['\u2019]origine|mensaje original|urspr\u00FCngliche nachricht) ?-{2,30}\*?$|\*?(?:from|de|von)[ \u00A0]?:.*\n(?:.*\n)?\*?(?:sent|date|envoy\u00E9(?: le)?|gesendet|datum|enviado(?: el)?|fecha)[ \u00A0]?:)/im;
+  /^(?:\*?-{2,30} ?(?:original message|message d['\u2019]origine|mensaje original|urspr\u00FCngliche nachricht|messaggio originale|oorspronkelijk bericht|mensagem original|ursprungligt meddelande) ?-{2,30}\*?$|\*?(?:from|de|von|da|van|fr\u00E5n)[ \u00A0]?:.*\n(?:.*\n)?\*?(?:sent|date|envoy\u00E9(?: le)?|gesendet|datum|enviad[oa](?: el| em)?|fecha|inviato|data|verzonden|skickat)[ \u00A0]?:.*\n(?:.*\n){0,6}?\*?(?:subject|objet|betreff|asunto|oggetto|onderwerp|assunto|\u00E4mne)[ \u00A0]?:)/im;
 
 const scriptOrComment = /<(script|style)\b[^>]*>[\s\S]*?<\/\1>|<!--[\s\S]*?(?:-->|$)/gi;
 const tagWithAttributes = /<(\/?[a-z][a-z\d]*)\b(?:[^<>"']|"[^"]*"|'[^']*')*(>?)/gi;
@@ -57,6 +58,52 @@ function withQuoteMarks(html: string): string {
     .join("");
 }
 
+const namedCharacters = new Map([
+  ["nbsp", " "],
+  ["lt", "<"],
+  ["gt", ">"],
+  ["quot", '"'],
+  ["apos", "'"],
+  ["amp", "&"],
+  ["rsquo", "\u2019"],
+  ["lsquo", "\u2018"],
+  ["rdquo", "\u201D"],
+  ["ldquo", "\u201C"],
+  ["laquo", "\u00AB"],
+  ["raquo", "\u00BB"],
+  ["ndash", "\u2013"],
+  ["mdash", "\u2014"],
+  ["hellip", "\u2026"],
+  ["euro", "\u20AC"],
+  ["deg", "\u00B0"],
+  ["szlig", "\u00DF"],
+  ["oelig", "\u0153"],
+]);
+// The names of the letters with an accent: the letter, then its accent.
+const accents = new Map([
+  ["acute", "\u0301"],
+  ["grave", "\u0300"],
+  ["circ", "\u0302"],
+  ["uml", "\u0308"],
+  ["cedil", "\u0327"],
+  ["tilde", "\u0303"],
+  ["ring", "\u030A"],
+]);
+
+// The character that an HTML code stands for, or the code itself when it is not a usual one.
+function characterOf(code: string, name: string): string {
+  if (name.startsWith("#")) {
+    const point = /^#x/i.test(name) ? Number.parseInt(name.slice(2), 16) : Number(name.slice(1));
+    const character = point <= 0x10_ff_ff ? String.fromCodePoint(point) : code;
+    // A line break written this way is a blank for a browser: it must not end a line that is quoted.
+    return /^[\s\p{C}]$/u.test(character) ? " " : character;
+  }
+  const accent = accents.get(name.slice(1));
+  return accent === undefined
+    ? (namedCharacters.get(name) ?? code)
+    : `${name.charAt(0)}${accent}`.normalize("NFC");
+}
+
 // A plain text version of an HTML-only email, good enough for the classifier to read.
 function htmlToText(html: string): string {
   return (
@@ -72,12 +119,7 @@ function htmlToText(html: string): string {
       .replaceAll(/<br\s*\/?>|<\/(p|div|li|tr|h[1-6])>/gi, "\n")
       // A tag ends at the next bracket, so a run of "<" without ">" is not scanned again and again.
       .replaceAll(/<[^<>]+>/g, "")
-      .replaceAll("&nbsp;", " ")
-      .replaceAll("&lt;", "<")
-      .replaceAll("&gt;", ">")
-      .replaceAll("&quot;", '"')
-      .replaceAll("&#39;", "'")
-      .replaceAll("&amp;", "&")
+      .replaceAll(/&(#\d{1,7}|#x[\da-f]{1,6}|[a-z]{2,8});/gi, characterOf)
       .replaceAll(/\n{3,}/g, "\n\n")
       .trim()
   );
@@ -98,9 +140,31 @@ function asSigned(source: Uint8Array): Uint8Array {
   return email;
 }
 
+// An email that its sender passes on, and where the one they pass on starts.
+const forwardedSubject = /^\s*(?:tr|fwd?|wg|rv|enc|doorst|i)\s*:/i;
+const forwardedTitle =
+  /^(?:-{2,30} ?(?:forwarded message|message transf\u00E9r\u00E9|weitergeleitete nachricht|mensaje reenviado|messaggio inoltrato) ?-{2,30}|(?:begin forwarded message|d\u00E9but du message (?:r\u00E9exp\u00E9di\u00E9|transf\u00E9r\u00E9))[ \u00A0]?:)$/im;
+
+// The comment of the sender, then what they pass on, often the request itself. Its lines are marked as
+// quoted: someone else wrote them.
+function forwardedText(text: string): string | undefined {
+  const starts = [forwardedTitle, outlookHistory]
+    .map((title) => title.exec(text)?.index)
+    .filter((index) => index !== undefined);
+  const start = Math.min(...starts);
+  const comment = starts.length === 0 ? "" : text.slice(0, start).trim();
+  return comment === ""
+    ? undefined
+    : `${comment}\n\n${text.slice(start).trim().replaceAll(/^/gm, "> ")}`;
+}
+
 // Without the earlier messages quoted in a reply, the classifier reads what the sender just wrote.
-function newPart(fullText: string): string {
+function newPart({ text: fullText, subject }: ParsedEmail): string {
   const text = fullText.replaceAll("\r\n", "\n");
+  const forwarded = forwardedSubject.test(subject ?? "") ? forwardedText(text) : undefined;
+  if (forwarded !== undefined) {
+    return forwarded;
+  }
   // Outlook does not mark the lines of the history. A line of it that starts with ">" would end the
   // history for the library, and the rest would read like a text of the sender: cut it before.
   const own = text.slice(0, outlookHistory.exec(text)?.index).trim();
@@ -111,15 +175,18 @@ function newPart(fullText: string): string {
   return visible === "" ? text.trim() : visible;
 }
 
-// The longest identifier kept as it is: a line of an email holds 998 characters (RFC 5322, 2.1.1).
-// Beyond, PostgreSQL could not index it.
-const maxIdLength = 998;
+// The longest identifier kept as it is, in bytes: a line of an email holds 998 of them (RFC 5322,
+// 2.1.1), and PostgreSQL cannot index much more.
+const maxIdBytes = 998;
+const controlCharacter = /\p{Cc}/u;
 
 const hashOf = (data: string | Uint8Array) => createHash("sha256").update(data).digest("hex");
 
 // The identifier of an email or of its thread, always the same for the same email.
 function usualId(id: string): string {
-  return id.length <= maxIdLength ? id : `<${hashOf(id)}@long-message-id>`;
+  const isUsual =
+    Buffer.byteLength(id) <= maxIdBytes && !controlCharacter.test(id) && id.isWellFormed();
+  return isUsual ? id : `<${hashOf(id)}@unusual-message-id>`;
 }
 
 // The date an email gives. Undefined when there is no such day, or no such year in a real email: the
@@ -193,7 +260,7 @@ process.once("message", async (data) => {
     // Handed over before the slowest step, so an email whose quoted history cannot be found in time
     // is still read, with its whole text.
     await post({ email });
-    await post({ newText: newPart(email.text) });
+    await post({ newText: newPart(email) });
   } catch (error) {
     await post({ refusedBecause: error instanceof Error ? error.message : String(error) });
   }

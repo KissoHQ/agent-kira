@@ -17,7 +17,8 @@ import { useServerTestDatabase, useTestDatabase } from "@request-agent/core/test
 import { describe, expect, it } from "vitest";
 
 import { failingWhen } from "../test/failing-database.ts";
-import { createReplyDelivery, handleReliably, maxSendDurationMs } from "./reliable-handling.ts";
+import { maxFailures } from "./lasting-failure.ts";
+import { createHandling, createReplyDelivery, maxSendDurationMs } from "./reliable-handling.ts";
 
 const getDatabase = useTestDatabase();
 const getAppDatabase = useServerTestDatabase();
@@ -75,19 +76,17 @@ async function filesThenFails(turnInput: TurnInput): Promise<never> {
   throw new Error("Model unavailable");
 }
 
-describe("handleReliably", () => {
+describe("createHandling", () => {
   it("sends no answer for a message closed while the agent handled it, such as by an erasure", async () => {
     const messageId = await received();
 
-    const outcome = await handleReliably(
-      getAppDatabase(),
-      async () => {
+    const outcome = await createHandling(getAppDatabase(), input(messageId), {
+      handle: async () => {
         // Closed meanwhile, as an erasure does.
         await markHandled(getDatabase(), messageId);
         return { reply: "Votre demande est REQ-0001.", filedBySystem: false };
       },
-      input(messageId),
-    );
+    })();
 
     expect(outcome).toEqual({ kind: "handled", reply: null });
     expect(await listPendingReplies(getAppDatabase(), "SLACK")).toEqual([]);
@@ -95,8 +94,10 @@ describe("handleReliably", () => {
 
   it("waits longer after each failure, then files the message for a person with the cause", async () => {
     const messageId = await received();
-    const attempt = () =>
-      handleReliably(getAppDatabase(), isModelDown, input(messageId), [1000, 2000]);
+    const attempt = createHandling(getAppDatabase(), input(messageId), {
+      handle: isModelDown,
+      retryDelaysMs: [1000, 2000],
+    });
 
     expect(await attempt()).toMatchObject({ kind: "retry", delayMs: 1000 });
     expect(await attempt()).toMatchObject({ kind: "retry", delayMs: 2000 });
@@ -113,10 +114,14 @@ describe("handleReliably", () => {
 
   it("gives the sender the reference of the request filed before the agent failed", async () => {
     const messageId = await received();
+    const handling = createHandling(getAppDatabase(), input(messageId), {
+      handle: filesThenFails,
+      retryDelaysMs: [0],
+    });
     let last;
     for (let attempt = 1; attempt <= maxHandlingAttempts; attempt += 1) {
       // oxlint-disable-next-line no-await-in-loop
-      last = await handleReliably(getAppDatabase(), filesThenFails, input(messageId), [0]);
+      last = await handling();
     }
 
     const [request, ...others] = await getDatabase().select().from(requests);
@@ -137,14 +142,12 @@ describe("handleReliably", () => {
     }
     let calls = 0;
 
-    const outcome = await handleReliably(
-      getAppDatabase(),
-      () => {
+    const outcome = await createHandling(getAppDatabase(), input(messageId), {
+      handle: () => {
         calls += 1;
         return Promise.resolve({ reply: null, filedBySystem: false });
       },
-      input(messageId),
-    );
+    })();
 
     expect(calls).toBe(0);
     expect(outcome).toMatchObject({
@@ -155,7 +158,85 @@ describe("handleReliably", () => {
   });
 });
 
+describe("createHandling, when something cannot be stored", () => {
+  it("does not run the agent again when only the end of its work could not be stored", async () => {
+    const messageId = await received();
+    let calls = 0;
+    let isDown = false;
+    const db = failingWhen(getAppDatabase(), "update", () => isDown);
+    const handling = createHandling(db, input(messageId), {
+      handle: () => {
+        calls += 1;
+        isDown = true;
+        return Promise.resolve({ reply: "Votre demande est REQ-0001.", filedBySystem: false });
+      },
+    });
+
+    await expect(handling()).rejects.toThrow("Connection terminated");
+    isDown = false;
+
+    expect(await handling()).toEqual({ kind: "handled", reply: "Votre demande est REQ-0001." });
+    expect(calls).toBe(1);
+  });
+
+  it("files without its texts a message the database keeps refusing", async () => {
+    const messageId = await received();
+    let refusals = 0;
+    const db = failingWhen(getAppDatabase(), "transaction", () => (refusals += 1) <= maxFailures);
+    const handling = createHandling(db, input(messageId), {
+      handle: isModelDown,
+      isUnreadable: true,
+    });
+
+    await expect(handling()).rejects.toThrow("Connection terminated");
+    await expect(handling()).rejects.toThrow("Connection terminated");
+    expect(await handling()).toEqual({ kind: "handled", reply: null });
+
+    expect(await getDatabase().select().from(requests)).toMatchObject([
+      { title: "Message à lire dans sa conversation", needsReview: true },
+    ]);
+  });
+});
+
 describe("createReplyDelivery", () => {
+  it("does not send an answer erased while it waited", async () => {
+    const messageId = await handledWithReply("Votre demande est REQ-0001.");
+    let attempts = 0;
+    const deliver = createReplyDelivery(
+      getAppDatabase(),
+      recordingLogger().logger,
+      [1000],
+    )({
+      messageId,
+      send: () => {
+        attempts += 1;
+        return isSlackDown();
+      },
+    });
+
+    expect(await deliver()).toBe(1000);
+    await getDatabase().update(messages).set({ pendingReply: null });
+    expect(await deliver()).toBeUndefined();
+
+    expect(attempts).toBe(1);
+  });
+
+  it("counts the day from the database, so a restart does not try an old answer for a day more", async () => {
+    const messageId = await handledWithReply("Votre demande est REQ-0001.");
+    const { logger, errors } = recordingLogger();
+    const afterRestart = createReplyDelivery(
+      getAppDatabase(),
+      logger,
+      [1000],
+      1000,
+      () => new Date(Date.now() + maxSendDurationMs),
+    )({ messageId, send: isSlackDown });
+
+    expect(await afterRestart()).toBeUndefined();
+
+    expect(errors.at(-1)).toContain("was given up after 1 attempts");
+  });
+
   it("sends the answer again until the channel takes it, then no longer keeps it", async () => {
     const messageId = await handledWithReply("Votre demande est REQ-0001.");
     const { logger, errors } = recordingLogger();

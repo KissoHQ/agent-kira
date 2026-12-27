@@ -63,13 +63,13 @@ function startInbox(options: Partial<InboxOptions<string>> = {}) {
     unrecordedRetryDelayMs: 1,
     sendRetryDelaysMs: [1],
     ...options,
-    handle: async (input) => {
+    handle: async (input, identity) => {
       const [row] = await getDatabase()
         .select({ id: messages.id, name: messages.externalId })
         .from(messages)
         .then((rows) => rows.filter(({ id }) => id === input.messageId));
       handled.push(row?.name ?? "");
-      return options.handle?.(input) ?? { reply: "ok", filedBySystem: false };
+      return options.handle?.(input, identity) ?? { reply: "ok", filedBySystem: false };
     },
   });
   async function receive(name: string): Promise<string> {
@@ -205,7 +205,8 @@ describe("createInbox", () => {
     const inputs: TurnInput[] = [];
     let checks = 0;
     const inbox = startInbox({
-      identify: () => {
+      identify: () => Promise.resolve(undefined),
+      checkAgain: () => {
         checks += 1;
         return Promise.resolve(checks < 3 ? undefined : known);
       },
@@ -270,5 +271,81 @@ describe("createInbox", () => {
     await inbox.idle();
 
     expect(sent).toEqual(["anna 1", "paul 1"]);
+  });
+
+  it("sends the answer when the news that the message was handled got lost", async () => {
+    let isLost = true;
+    const inbox = startInbox({
+      handle: async ({ messageId }) => {
+        // The answer is kept, then the connection breaks before the server knows it.
+        await markHandled(getAppDatabase(), messageId, "ok");
+        if (isLost) {
+          isLost = false;
+          throw new Error("Connection terminated");
+        }
+        return { reply: "ok", filedBySystem: false };
+      },
+    });
+    await inbox.receive("paul 1");
+    await inbox.idle();
+
+    expect(inbox.handled).toEqual(["paul 1"]);
+    expect(inbox.sent).toEqual(["paul 1: ok"]);
+    expect(inbox.left).toHaveLength(1);
+  });
+
+  it("never makes a known person wait while the sender of another message is checked", async () => {
+    const dns = Promise.withResolvers<Identity>();
+    const inbox = startInbox({
+      identify: (name) => Promise.resolve(senderOf(name) === "stranger" ? undefined : known),
+      checkAgain: () => dns.promise,
+    });
+    await inbox.receive("stranger 1");
+    await inbox.receive("paul 1");
+
+    await expect.poll(() => inbox.sent).toEqual(["paul 1: ok"]);
+    dns.resolve(stranger);
+    await inbox.idle();
+
+    expect(inbox.sent).toEqual(["paul 1: ok", "stranger 1: ok"]);
+  });
+
+  it("sends the next answers to a person while one of them is refused", async () => {
+    let isRefused = true;
+    const sent: string[] = [];
+    const inbox = startInbox({
+      answer: ({ message }) =>
+        Promise.resolve({
+          send: () => {
+            if (isRefused && message === "paul 1") {
+              return Promise.reject(new Error("The channel refuses it"));
+            }
+            sent.push(message);
+            return Promise.resolve(undefined);
+          },
+        }),
+    });
+    await inbox.receive("paul 1");
+    await inbox.receive("paul 2");
+    await expect.poll(() => sent).toEqual(["paul 2"]);
+    isRefused = false;
+    await inbox.idle();
+
+    expect(sent).toEqual(["paul 2", "paul 1"]);
+  });
+
+  it("does not let an unreadable message hold back the next ones", async () => {
+    let refusals = 0;
+    // The database refuses to file the first one, twice.
+    const db = failingWhen(getAppDatabase(), "transaction", () => {
+      refusals += 1;
+      return refusals === 2 || refusals === 3;
+    });
+    const inbox = startInbox({ db, isUnreadable: () => true, unrecordedRetryDelayMs: 50 });
+    await Promise.all(["nobody 1", "nobody 2", "nobody 3"].map((name) => inbox.receive(name)));
+    await inbox.idle();
+
+    expect(inbox.handled).toEqual([]);
+    expect(await getDatabase().select().from(requests)).toHaveLength(3);
   });
 });

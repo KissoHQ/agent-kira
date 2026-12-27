@@ -10,11 +10,13 @@ import {
 
 import type { AgentClient } from "./agent/client.ts";
 import { type AgentRun, type HandledMessage, handleMessage } from "./agent/handle-message.ts";
+import { createAgentTurns } from "./agent-turns.ts";
 import { loadHandlingLimits } from "./config.ts";
+import type { Identity } from "./inbox.ts";
 
 export interface ChannelHandler {
   db: Database;
-  handle: (input: TurnInput) => Promise<HandledMessage>;
+  handle: (input: TurnInput, identity: Identity) => Promise<HandledMessage>;
 }
 
 export interface ChannelHandlerEvents {
@@ -40,20 +42,24 @@ export function createChannelHandler(
   const model = { ...classifierEnv.chatModel, timeoutMs: limits.classificationTimeoutMs };
   const classify = createClassifier(model);
   const judgeDuplicate = createDuplicateJudge(model);
+  const inTurn = createAgentTurns();
+  const isLocal = classifierEnv.chatModel.provider === "ollama";
+  const runAgent = (input: TurnInput) =>
+    handleMessage(agent, db, input, {
+      classify,
+      judgeDuplicate,
+      reviewThreshold: classifierEnv.CLASSIFICATION_REVIEW_THRESHOLD,
+      agentTimeoutMs: limits.agentTimeoutMs,
+      onAgentRun: (run) => {
+        if (run.cutBy !== undefined) {
+          events.onLimitCut(run);
+        }
+      },
+      onSessionNotEnded: events.onSessionNotEnded,
+    });
   return {
     db,
-    handle: (input) =>
-      handleMessage(agent, db, input, {
-        classify,
-        judgeDuplicate,
-        reviewThreshold: classifierEnv.CLASSIFICATION_REVIEW_THRESHOLD,
-        agentTimeoutMs: limits.agentTimeoutMs,
-        onAgentRun: (run) => {
-          if (run.cutBy !== undefined) {
-            events.onLimitCut(run);
-          }
-        },
-        onSessionNotEnded: events.onSessionNotEnded,
-      }),
+    handle: (input, { isKnown }) =>
+      isLocal ? inTurn(isKnown, () => runAgent(input)) : runAgent(input),
   };
 }

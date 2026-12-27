@@ -1,4 +1,5 @@
 import {
+  type ClassifiedTurn,
   countAttempt,
   type Database,
   fileFailedMessage,
@@ -6,8 +7,10 @@ import {
   handledAtOf,
   markHandled,
   markReplySent,
+  messageToResume,
   maxHandlingAttempts,
   prepareTurn,
+  textlessTurn,
   type TurnInput,
   unclassifiedTurn,
 } from "@request-agent/core";
@@ -15,6 +18,7 @@ import {
 import type { HandledMessage } from "./agent/handle-message.ts";
 import { filedForReviewReply } from "./agent/reply.ts";
 import type { Task } from "./fair-queue.ts";
+import { createFailureCheck } from "./lasting-failure.ts";
 
 // Waits before handling a failed message again: the model may be restarting or busy.
 export const defaultRetryDelaysMs = [60_000, 300_000];
@@ -28,48 +32,78 @@ export type HandlingOutcome =
   | { kind: "handled"; reply: string | null; failure?: unknown }
   | { kind: "retry"; delayMs: number; error: unknown };
 
+export interface HandlingOptions {
+  // Runs the agent on a stored message.
+  handle: (input: TurnInput) => Promise<HandledMessage>;
+  // The message could not be read: its text only says where to find it, so the agent has nothing to do
+  // with it, and its sender, who is not known, gets no answer.
+  isUnreadable?: boolean;
+  retryDelaysMs?: number[] | undefined;
+}
+
 // Handles a stored message, and makes sure it ends up somewhere: handled by the agent, retried
 // later, or, after the last attempt, given to a person, on the request an attempt filed for it or on
 // a new one without classification. Its sender then gets the reference, written by code. The message
-// is marked as handled only then, so a restart in between handles it again. It throws when the
-// database is down: nothing could be recorded, and the message must be given again later.
-export async function handleReliably(
+// is marked as handled only then, so a restart in between handles it again. An attempt throws when
+// nothing could be recorded, such as while the database is down: the next one goes on from there,
+// without running the agent again when it had finished.
+export function createHandling(
   db: Database,
-  handle: (input: TurnInput) => Promise<HandledMessage>,
   input: TurnInput,
-  retryDelaysMs: number[] = defaultRetryDelaysMs,
-): Promise<HandlingOutcome> {
-  const attempts = await countAttempt(db, input.messageId);
-  // More attempts than allowed: the last ones never ended, since the process stopped with them.
-  let failure: unknown = new Error("The process stopped each time it handled this message");
-  if (attempts <= maxHandlingAttempts) {
+  { handle, isUnreadable = false, retryDelaysMs = defaultRetryDelaysMs }: HandlingOptions,
+): () => Promise<HandlingOutcome> {
+  const isLasting = createFailureCheck(db);
+  let ended: { reply: string | null; failure?: unknown } | undefined;
+
+  // Files the message with its texts, or without them when they are what cannot be stored.
+  async function file<Filed>(save: (turn: ClassifiedTurn) => Promise<Filed>): Promise<Filed> {
+    const turn = await prepareTurn(db, input);
     try {
-      const handled = await handle(input);
-      // A message closed meanwhile, such as by an erasure, gets no answer.
-      const marked = await markHandled(db, input.messageId, handled.reply);
-      return { kind: "handled", reply: marked ? handled.reply : null };
+      return await save(await unclassifiedTurn(db, turn));
     } catch (error) {
-      if (attempts < maxHandlingAttempts) {
-        const delayMs = retryDelaysMs[attempts - 1] ?? retryDelaysMs.at(-1) ?? 0;
-        return { kind: "retry", delayMs, error };
+      if (await isLasting(error)) {
+        return save(textlessTurn(turn));
       }
-      failure = error;
+      throw error;
     }
   }
-  const turn = await unclassifiedTurn(db, await prepareTurn(db, input));
-  const { reference } = await fileFailedMessage(db, turn);
-  const reply = filedForReviewReply(reference);
-  const marked = await markHandled(db, input.messageId, reply);
-  return { kind: "handled", reply: marked ? reply : null, failure };
-}
 
-// Files for a person a message that could not be read. Its text only says where to find it, so the
-// agent has nothing to do with it, and its sender, who is not known, gets no answer.
-export async function fileUnreadable(db: Database, input: TurnInput): Promise<HandlingOutcome> {
-  const turn = await unclassifiedTurn(db, await prepareTurn(db, input));
-  await fileUnhandledMessage(db, turn, "UNREADABLE");
-  await markHandled(db, input.messageId);
-  return { kind: "handled", reply: null };
+  async function attempt(): Promise<HandlingOutcome> {
+    if (isUnreadable) {
+      await file((turn) => fileUnhandledMessage(db, turn, "UNREADABLE"));
+      return { kind: "handled", reply: null };
+    }
+    const attempts = await countAttempt(db, input.messageId);
+    // More attempts than allowed: the last ones never ended, since the process stopped with them.
+    let failure: unknown = new Error("The process stopped each time it handled this message");
+    if (attempts <= maxHandlingAttempts) {
+      try {
+        const { reply } = await handle(input);
+        return { kind: "handled", reply };
+      } catch (error) {
+        if (attempts < maxHandlingAttempts) {
+          const delayMs = retryDelaysMs[attempts - 1] ?? retryDelaysMs.at(-1) ?? 0;
+          return { kind: "retry", delayMs, error };
+        }
+        failure = error;
+      }
+    }
+    const { reference } = await file((turn) => fileFailedMessage(db, turn));
+    return { kind: "handled", reply: filedForReviewReply(reference), failure };
+  }
+
+  return async () => {
+    if (ended === undefined) {
+      const outcome = await attempt();
+      if (outcome.kind === "retry") {
+        return outcome;
+      }
+      ended = outcome;
+    }
+    // A message closed meanwhile, such as by an erasure, gets no answer.
+    const isMarked = await markHandled(db, input.messageId, ended.reply);
+    return { kind: "handled", ...ended, reply: isMarked ? ended.reply : null };
+  };
 }
 
 export interface DeliveryLogger {
@@ -122,6 +156,10 @@ export function createReplyDelivery(
     async function trySending(): Promise<number | undefined> {
       attempts += 1;
       try {
+        // Erased while it waited, such as with the person it is for: it must not go out.
+        if (attempts > 1 && (await messageToResume(db, messageId))?.pendingReply == null) {
+          return undefined;
+        }
         record = await send();
         return undefined;
       } catch (error) {

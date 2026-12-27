@@ -13,11 +13,10 @@ import {
 import type { HandledMessage } from "./agent/handle-message.ts";
 import { createFairQueue } from "./fair-queue.ts";
 import {
+  createHandling,
   createReplyDelivery,
   defaultRetryDelaysMs,
   type Delivery,
-  fileUnreadable,
-  handleReliably,
   unrecordedRetryDelayMs,
 } from "./reliable-handling.ts";
 import { retryUntilDone } from "./retry.ts";
@@ -25,8 +24,11 @@ import { retryUntilDone } from "./retry.ts";
 // The lanes of a channel move at the same time. A person the company knows never waits for the
 // messages of strangers, which are handled apart, one after the other, and never dropped.
 const lanes = {
-  // Finds who wrote the message, which can take a question to the DNS, and so the lane it goes to.
+  // Finds the lane of a message, from what is stored.
   sorting: "sorting",
+  // Checks again a sender who could not be checked at reception. It can take a question to a DNS server
+  // chosen by the sender, so a message whose sender is known never waits here.
+  checking: "checking",
   known: "known",
   unknown: "unknown",
   answers: "answers",
@@ -36,6 +38,8 @@ export interface Identity {
   trust: Trust;
   // A person the company knows, proved by the channel.
   isKnown: boolean;
+  // The channel found that the address belongs to someone else, who must get no answer.
+  isForged?: boolean;
 }
 
 export interface InboxLogger {
@@ -57,14 +61,16 @@ export interface InboxOptions<Message> extends RetryDelays {
   channel: Parameters<typeof listUnhandledMessages>[1];
   db: Database;
   // Runs the agent on a stored message: handleMessage, bound to the agent and the classifier.
-  handle: (input: TurnInput) => Promise<HandledMessage>;
+  handle: (input: TurnInput, identity: Identity) => Promise<HandledMessage>;
   logger: InboxLogger;
   // The message as its adapter stored it, or undefined when its original is gone, such as after an
   // erasure: the message is then closed.
   read: (stored: MessageToResume) => Message | undefined;
-  // Who wrote the message. Undefined when it cannot be told now, such as while DNS is down: it is
-  // asked again later, then the sender counts as not verified, so the team reviews their message.
-  identify: (message: Message, messageId: string) => Promise<Identity | undefined>;
+  // Who wrote the message, as found at reception. Undefined when it could not be told then.
+  identify: (message: Message) => Promise<Identity | undefined>;
+  // Finds it again. Undefined when it still cannot be told, such as while DNS is down: it is asked
+  // again later, then the sender counts as not verified, so the team reviews their message.
+  checkAgain?: (message: Message, messageId: string) => Promise<Identity | undefined>;
   // Whether the message could not be read: it goes to the team, without the agent.
   isUnreadable?: (message: Message) => boolean;
   // Slack channel or email address the message was sent to, to recognize a dedicated channel.
@@ -73,7 +79,7 @@ export interface InboxOptions<Message> extends RetryDelays {
   answer: (answer: {
     message: Message;
     messageId: string;
-    trust: Trust;
+    identity: Identity;
     reply: string;
   }) => Promise<Omit<Delivery, "messageId"> | undefined>;
   // Told when a message left the queue of the agent.
@@ -112,52 +118,103 @@ export function createInbox<Message>(options: InboxOptions<Message>) {
     return undefined;
   }
 
-  // The message, or undefined when there is nothing left to do with it.
-  async function load(messageId: string): Promise<Message | undefined> {
+  type Load = (messageId: string) => Promise<Message | undefined>;
+
+  // The message to handle, or undefined when there is nothing left to do with it.
+  async function loadUnhandled(messageId: string): Promise<Message | undefined> {
     const stored = await messageToResume(db, messageId);
-    if (stored === undefined || stored.isHandled) {
-      return undefined;
-    }
-    const message = options.read(stored);
+    const message = stored === undefined || stored.isHandled ? undefined : options.read(stored);
     if (message === undefined) {
-      await markHandled(db, messageId);
+      if (stored?.isHandled === false) {
+        await markHandled(db, messageId);
+      }
+      leave(messageId);
     }
     return message;
   }
 
-  function sort(messageId: string, sender: string): void {
+  // The answer kept with a message, or undefined when there is none to send.
+  async function keptAnswer(messageId: string) {
+    const stored = await messageToResume(db, messageId);
+    if (stored === undefined || stored.pendingReply === null) {
+      return undefined;
+    }
+    const message = options.read(stored);
+    if (message === undefined) {
+      await markReplySent(db, messageId);
+      return undefined;
+    }
+    return { message, reply: stored.pendingReply };
+  }
+
+  const loadAnswered: Load = async (messageId) => (await keptAnswer(messageId))?.message;
+
+  // Finds who wrote the message, then gives it to its next step.
+  function identified(
+    messageId: string,
+    sender: string,
+    load: Load,
+    next: (identity: Identity, message: Message) => void,
+  ): void {
     let checks = 0;
-    queue.push({ lane: lanes.sorting, sender }, async () => {
+    async function checkAgain(): Promise<number | undefined> {
       const message = await load(messageId);
       if (message === undefined) {
-        return leave(messageId);
+        return undefined;
       }
-      const identity = await options.identify(message, messageId);
+      const identity = await options.checkAgain?.(message, messageId);
       const delayMs = retryDelaysMs[checks];
       checks += 1;
       if (identity === undefined && delayMs !== undefined) {
         logger.info(`The sender of message ${messageId} will be checked again`);
         return delayMs;
       }
-      handle(messageId, sender, identity ?? unverified);
+      next(identity ?? unverified, message);
+      return undefined;
+    }
+    queue.push({ lane: lanes.sorting, sender }, async () => {
+      const message = await load(messageId);
+      if (message === undefined) {
+        return undefined;
+      }
+      const identity = await options.identify(message);
+      if (identity === undefined) {
+        queue.push({ lane: lanes.checking, sender }, checkAgain);
+      } else {
+        next(identity, message);
+      }
       return undefined;
     });
   }
 
+  function sort(messageId: string, sender: string): void {
+    identified(messageId, sender, loadUnhandled, (identity, message) => {
+      // The senders of unreadable messages are not known: each one is a sender of its own, so none
+      // waits for another.
+      const isUnreadable = options.isUnreadable?.(message) === true;
+      handle(messageId, isUnreadable ? messageId : sender, identity);
+    });
+  }
+
   function handle(messageId: string, sender: string, identity: Identity): void {
+    let handling: ReturnType<typeof createHandling> | undefined;
     queue.push({ lane: identity.isKnown ? lanes.known : lanes.unknown, sender }, async () => {
-      const message = await load(messageId);
+      const message = await loadUnhandled(messageId);
       if (message === undefined) {
-        return leave(messageId);
+        // Its answer is still to send when only the news that it was handled got lost.
+        sendAnswer(messageId, identity);
+        return undefined;
       }
-      const input: TurnInput = {
-        messageId,
-        trust: identity.trust,
-        channelAddress: options.channelAddress(message),
-      };
-      const outcome = await (options.isUnreadable?.(message) === true
-        ? fileUnreadable(db, input)
-        : handleReliably(db, options.handle, input, retryDelaysMs));
+      handling ??= createHandling(
+        db,
+        { messageId, trust: identity.trust, channelAddress: options.channelAddress(message) },
+        {
+          handle: (input) => options.handle(input, identity),
+          isUnreadable: options.isUnreadable?.(message) === true,
+          retryDelaysMs,
+        },
+      );
+      const outcome = await handling();
       if (outcome.kind === "retry") {
         logger.error(`Message ${messageId} will be handled again`, outcome.error);
         return outcome.delayMs;
@@ -166,42 +223,26 @@ export function createInbox<Message>(options: InboxOptions<Message>) {
         logger.error(`Message ${messageId} was filed for a person`, outcome.failure);
       }
       if (outcome.reply !== null) {
-        sendAnswer(messageId, sender, identity);
+        sendAnswer(messageId, identity);
       }
       return leave(messageId);
     });
   }
 
   // Sends the answer kept with a handled message. Answers are sent apart from the handling, so a mail
-  // server that is down does not stop it.
-  function sendAnswer(messageId: string, sender: string, known?: Identity): void {
+  // server that is down does not stop it, and each one on its own: one that the channel refuses does
+  // not hold back the next ones of the same person.
+  function sendAnswer(messageId: string, identity: Identity): void {
     let deliver: ReturnType<typeof deliveryTask> | undefined;
-    let checks = 0;
-    queue.push({ lane: lanes.answers, sender }, async () => {
+    queue.push({ lane: lanes.answers, sender: messageId }, async () => {
       if (deliver !== undefined) {
         return deliver();
       }
-      const stored = await messageToResume(db, messageId);
-      if (stored === undefined || stored.pendingReply === null) {
+      const kept = await keptAnswer(messageId);
+      if (kept === undefined) {
         return undefined;
       }
-      const message = options.read(stored);
-      if (message === undefined) {
-        await markReplySent(db, messageId);
-        return undefined;
-      }
-      const identity = known ?? (await options.identify(message, messageId));
-      const delayMs = retryDelaysMs[checks];
-      checks += 1;
-      if (identity === undefined && delayMs !== undefined) {
-        return delayMs;
-      }
-      const delivery = await options.answer({
-        message,
-        messageId,
-        trust: (identity ?? unverified).trust,
-        reply: stored.pendingReply,
-      });
+      const delivery = await options.answer({ ...kept, messageId, identity });
       deliver = deliveryTask({
         messageId,
         ...(delivery ?? { send: () => Promise.resolve(undefined) }),
@@ -218,7 +259,9 @@ export function createInbox<Message>(options: InboxOptions<Message>) {
       listUnhandledMessages(db, channel),
     ]);
     for (const { messageId, sender } of pending) {
-      sendAnswer(messageId, sender);
+      identified(messageId, sender, loadAnswered, (identity) => {
+        sendAnswer(messageId, identity);
+      });
     }
     // A message received since the start can be listed too: it is already held.
     const left = unhandled.filter(({ messageId }) => !held.has(messageId));

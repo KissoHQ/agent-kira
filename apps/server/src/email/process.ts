@@ -5,8 +5,9 @@ import { type Readable, pipeline } from "node:stream";
 export interface ReaderListener<Step> {
   // What the program sends, in its order.
   onStep: (step: Step) => void;
-  // The program is gone. Everything it sent was given to onStep before.
-  onStopped: (error: Error) => void;
+  // The program is gone. Everything it sent was given to onStep before. It was killed when it did not
+  // stop by itself, nor at the request of the server.
+  onStopped: (error: Error, wasKilled?: boolean) => void;
   // The program could not start: the cause is this server, and not what there is to read.
   onNotStarted: (error: Error) => void;
 }
@@ -48,7 +49,10 @@ export function startReader<Step>(
   reader.on("error", onNotStarted);
   // Comes after "exit", once everything the process sent and wrote was read.
   reader.on("close", (code, signal) => {
-    onStopped(new Error(`The process stopped (${signal ?? code}${causeIn(written)})`));
+    onStopped(
+      new Error(`The process stopped (${signal ?? code}${causeIn(written)})`),
+      signal === "SIGKILL",
+    );
   });
   // Not connected when the process could not start, such as when the server has too many files open:
   // the "error" event says so.

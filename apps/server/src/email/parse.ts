@@ -39,6 +39,13 @@ export type ReadingStep = { email: ParsedEmail } | { newText: string } | { refus
 // this server, and the email can be read later.
 export class UnreadableEmailError extends Error {
   override name = "UnreadableEmailError";
+  // The system stopped the reader, such as when the machine lacks memory: the email may be readable.
+  readonly wasKilled: boolean;
+
+  constructor(message: string, wasKilled = false) {
+    super(message);
+    this.wasKilled = wasKilled;
+  }
 }
 
 export interface ReadingLimits {
@@ -84,9 +91,9 @@ async function readApart(
       }, limits.readMs);
       let email: ParsedEmail | undefined;
       // A process that stops while it looks for the quoted history has already given the email.
-      const onStopped = (error: Error) => {
+      const onStopped = (error: Error, wasKilled = false) => {
         if (email === undefined) {
-          reject(new UnreadableEmailError(error.message));
+          reject(new UnreadableEmailError(error.message, wasKilled));
         } else {
           resolve({ ...email, historyKeptBecause: `the search failed: ${error.message}` });
         }

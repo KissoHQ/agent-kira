@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { Readable } from "node:stream";
 
 import {
+  contacts,
   attachments,
   connectDatabase,
   conversations,
@@ -28,9 +29,9 @@ import { type SigningOptions, signingCompany, useCompanyDns } from "../../test/c
 import { rawEmail } from "../../test/emails.ts";
 import { failingWhen } from "../../test/failing-database.ts";
 import type { HandledMessage } from "../agent/handle-message.ts";
+import { maxFailures } from "../lasting-failure.ts";
 import {
   acknowledgementOf,
-  maxStoreAttempts,
   type OutgoingEmail,
   type ReceivedEmail,
   startEmailAdapter,
@@ -760,7 +761,7 @@ describe("startEmailAdapter", () => {
     const mail = await fakeMail(answered("ok"), unreachableDatabase.db);
 
     // The failure reaches the mailbox, which then does not move past this email.
-    for (let attempt = 0; attempt <= maxStoreAttempts; attempt += 1) {
+    for (let attempt = 0; attempt <= maxFailures; attempt += 1) {
       // oxlint-disable-next-line no-await-in-loop
       await expect(mail.receive({})).rejects.toThrow("ECONNREFUSED");
     }
@@ -817,16 +818,12 @@ describe("startEmailAdapter", () => {
   it("gives to the team an email the database refuses, so the next ones are not stopped by it", async () => {
     let refusals = 0;
     // The first writes are refused while the database answers everything else.
-    const db = failingWhen(
-      getAppDatabase(),
-      "transaction",
-      () => (refusals += 1) <= maxStoreAttempts,
-    );
+    const db = failingWhen(getAppDatabase(), "transaction", () => (refusals += 1) <= maxFailures);
     const mail = await fakeMail(answered("ok"), db);
     const refused = await rawEmail({ messageId: "<refused@acme.example>", subject: "Panier" });
     const give = () => mail.deliverSource(refused, false, { uid: 7 });
 
-    for (let attempt = 1; attempt < maxStoreAttempts; attempt += 1) {
+    for (let attempt = 1; attempt < maxFailures; attempt += 1) {
       // oxlint-disable-next-line no-await-in-loop
       await expect(give()).rejects.toThrow("Connection terminated");
     }
@@ -869,6 +866,97 @@ describe("startEmailAdapter", () => {
     expect(stored?.sentAt).toEqual(arrival);
   });
 
+  it.each([
+    ["Message-ID", "=?utf-8?Q?=3Cx=00y=40evil.example=3E?="],
+    ["References", "=?utf-8?Q?=3Cx=00y=40evil.example=3E?="],
+    ["In-Reply-To", "=?utf-8?Q?=3Cx=00y=40evil.example=3E?="],
+    // Under the limit in characters, and over the one of PostgreSQL in bytes.
+    [
+      "Message-ID",
+      `<${Array.from(randomBytes(980), (byte) => String.fromCodePoint(0x4e_00 + byte * 40)).join("")}@evil.example>`,
+    ],
+  ])("does not let an identifier made to be refused stop the mailbox: %s", async (name, value) => {
+    const mail = await fakeMail(answered("ok"));
+
+    await mail.deliverSource(
+      Buffer.from(`From: alice.martin@acme.example\r\n${name}: ${value}\r\n\r\nBonjour`),
+    );
+    await mail.idle();
+
+    expect(mail.seen).toHaveLength(1);
+    expect(mail.handled).toHaveLength(1);
+  });
+
+  it("keeps an email for later, however often the database was down when it came", async () => {
+    let isDown = true;
+    // Neither the writes nor the check of the database answer.
+    const db = failingWhen(
+      failingWhen(getAppDatabase(), "transaction", () => isDown),
+      "execute",
+      () => isDown,
+    );
+    const mail = await fakeMail(answered("ok"), db);
+    const source = await rawEmail({ messageId: "<later@acme.example>" });
+    const give = () => mail.deliverSource(source, false, { uid: 7 });
+
+    for (let attempt = 0; attempt <= maxFailures; attempt += 1) {
+      // oxlint-disable-next-line no-await-in-loop
+      await expect(give()).rejects.toThrow("Connection terminated");
+    }
+    isDown = false;
+    await give();
+    await mail.idle();
+
+    expect(mail.handled).toHaveLength(1);
+    expect((await requestsOfTeam()).total).toBe(0);
+  });
+
+  it("sends nothing to an address found to be forged after a restart", async () => {
+    await storeInboundMessage(getAppDatabase(), {
+      channel: "EMAIL",
+      conversationExternalId: "<forged@acme.example>",
+      externalId: "<forged@acme.example>",
+      sender: "alice.martin@acme.example",
+      bodyText: "Bonjour",
+      // Its sender could not be checked at reception.
+      raw: {
+        headers: [
+          {
+            key: "authentication-results",
+            value: "mx.requests.example; dmarc=fail header.from=acme.example",
+          },
+        ],
+        recipients: [address],
+      },
+      sentAt: new Date(),
+    });
+
+    const mail = await fakeMail(answered("Votre demande."), undefined, receivingServer);
+    await mail.idle();
+
+    expect(mail.handled.map((input) => input.trust)).toEqual(["UNVERIFIED"]);
+    expect(mail.sent).toEqual([]);
+  });
+
+  it("never makes a contact wait for the emails of strangers", async () => {
+    await getDatabase()
+      .insert(contacts)
+      .values({ email: "alice.martin@acme.example", name: "Alice Martin" });
+    const work = Promise.withResolvers<HandledMessage>();
+    const mail = await fakeMail(
+      ({ trust }) => (trust === "VERIFIED" ? answered("ok")() : work.promise),
+      undefined,
+      receivingServer,
+    );
+
+    await mail.deliverOnly({ messageId: "<stranger@evil.example>", from: "eve@evil.example" });
+    await expect.poll(() => mail.handled).toHaveLength(1);
+    await mail.deliverSource(await signedByAcme({ messageId: "<alice@acme.example>" }));
+    await expect.poll(() => mail.sent.map(({ to }) => to)).toEqual(["alice.martin@acme.example"]);
+    work.resolve({ reply: null, filedBySystem: false });
+    await mail.idle();
+  });
+
   it("handles an email with a null character and identifiers of several kilobytes", async () => {
     const mail = await fakeMail(answered("ok"));
     // More than PostgreSQL can index, and not compressible.
@@ -885,7 +973,7 @@ describe("startEmailAdapter", () => {
     const [stored] = await getDatabase().select().from(messages).orderBy(messages.receivedAt);
     expect(stored).toMatchObject({
       subject: "a\u{FFFD}b",
-      externalId: expect.stringMatching(/^<[0-9a-f]{64}@long-message-id>$/),
+      externalId: expect.stringMatching(/^<[0-9a-f]{64}@unusual-message-id>$/),
     });
   });
 });

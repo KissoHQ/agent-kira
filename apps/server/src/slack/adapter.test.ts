@@ -261,6 +261,43 @@ describe("startSlackAdapter", () => {
     expect(slack.handled).toHaveLength(2);
   });
 
+  it("keeps a message received while the database is down, and handles it once it answers", async () => {
+    let refusals = 0;
+    const db = failingWhen(getAppDatabase(), "transaction", () => (refusals += 1) <= 2);
+    const slack = await fakeSlack(answered("ok"), db);
+
+    // Slack delivers it again meanwhile, as an event that was not acknowledged.
+    const mention = { text: "<@UBOT> le panier se vide" };
+    expect(await slack.deliver("app_mention", mention)).toBe(false);
+    expect(await slack.deliver("app_mention", mention)).toBe(true);
+    await slack.idle();
+
+    expect(slack.handled).toHaveLength(1);
+    expect(slack.reactions).toEqual(["eyes"]);
+    expect(slack.posted).toHaveLength(1);
+  });
+
+  it("never makes a colleague wait for the messages of other organizations", async () => {
+    const work = Promise.withResolvers<HandledMessage>();
+    const slack = await fakeSlack(({ trust }) =>
+      trust === "VERIFIED" ? answered("ok")() : work.promise,
+    );
+
+    const guest = slack.deliver("app_mention", {
+      text: "<@UBOT> bonjour",
+      user: "UGUEST",
+      team: "T2",
+      ts: "1793000000.000200",
+    });
+    await expect.poll(() => slack.handled).toHaveLength(1);
+    const colleague = slack.deliver("app_mention", { text: "<@UBOT> le panier se vide" });
+    await expect.poll(() => slack.posted.map(({ text }) => text)).toEqual(["ok"]);
+    work.resolve({ reply: null, filedBySystem: false });
+    await Promise.all([guest, colleague]);
+
+    expect(slack.handled.map(({ trust }) => trust)).toEqual(["UNVERIFIED", "VERIFIED"]);
+  });
+
   it("posts nothing when no answer is needed, such as for thanks", async () => {
     const slack = await fakeSlack(answered(null));
 

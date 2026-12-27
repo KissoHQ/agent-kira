@@ -11,7 +11,6 @@ import {
   readConversation,
   storeInboundMessage,
   storeOutboundMessage,
-  type TurnInput,
   worksOnProjectByEmail,
 } from "@request-agent/core";
 import { type Context, Hono } from "hono";
@@ -19,9 +18,8 @@ import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
 import { z } from "zod";
 
-import type { HandledMessage } from "../agent/handle-message.ts";
 import { statusLabels } from "../agent/reply.ts";
-import { createInbox, type RetryDelays } from "../inbox.ts";
+import { createInbox, type InboxOptions, type RetryDelays } from "../inbox.ts";
 import {
   createSlots,
   createWaitingCounter,
@@ -42,7 +40,7 @@ export interface WidgetLogger {
 export interface WidgetOptions extends RetryDelays {
   db: Database;
   // Runs the agent on a stored message: handleMessage, bound to the agent and the classifier.
-  handle: (input: TurnInput) => Promise<HandledMessage>;
+  handle: InboxOptions<unknown>["handle"];
   // Origins of the applications allowed to embed the widget, such as https://portal.example.com.
   allowedOrigins: string[];
   // The secret of each project's application, which signs the identity of the person signed in.
@@ -161,7 +159,7 @@ function all(value: unknown): unknown[] {
 }
 
 // The widget channel: an HTTP API for the script embedded in the applications. A message is stored,
-// then handled by the agent one at a time, and the answer is read with the conversation.
+// then handled by the agent in their turn (see inbox.ts), and the answer is read with the conversation.
 export async function createWidgetApp(options: WidgetOptions) {
   const { db, logger } = options;
   const now = options.now ?? (() => new Date());
@@ -242,7 +240,8 @@ export async function createWidgetApp(options: WidgetOptions) {
 
   // Messages left unhandled by a restart wait too.
   async function countResumed(): Promise<void> {
-    const messageIds = await inbox.resumed;
+    // One received meanwhile already has its place.
+    const messageIds = (await inbox.resumed).filter((messageId) => !addresses.has(messageId));
     waiting.add(messageIds.length);
     for (const messageId of messageIds) {
       addresses.set(messageId, null);

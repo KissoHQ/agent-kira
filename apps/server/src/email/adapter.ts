@@ -9,18 +9,15 @@ import {
   emailSourceOf,
   isContactEmail,
   type MessageToResume,
-  pingDatabase,
   storeInboundMessage,
   storeOutboundMessage,
   type RateLimit,
   requestReferenceOf,
-  type Trust,
-  type TurnInput,
 } from "@request-agent/core";
 import { z } from "zod";
 
-import type { HandledMessage } from "../agent/handle-message.ts";
-import { createInbox, type Identity, type RetryDelays } from "../inbox.ts";
+import { createInbox, type Identity, type InboxOptions, type RetryDelays } from "../inbox.ts";
+import { createFailureCheck } from "../lasting-failure.ts";
 import { isPermanentSmtpError } from "./errors.ts";
 import { messageIds, type ParsedEmail, parseEmail, UnreadableEmailError } from "./parse.ts";
 import { checkSender, isAutomatic, type SenderCheck, type TrustSettings } from "./policy.ts";
@@ -68,7 +65,7 @@ export interface EmailAdapterOptions extends RetryDelays {
   sender: MailSender;
   db: Database;
   // Runs the agent on a stored message: handleMessage, bound to the agent and the classifier.
-  handle: (input: TurnInput) => Promise<HandledMessage>;
+  handle: InboxOptions<unknown>["handle"];
   // Address the agent receives and answers from.
   address: string;
   trust: TrustSettings;
@@ -149,10 +146,6 @@ export const unverifiedReplyRate: RateLimit = {
   maxKeys: 100_000,
 };
 
-// Times an email is stored while the database answers. After that the email itself is the cause, and
-// it must not stop the next ones.
-export const maxStoreAttempts = 3;
-
 // The thread an email belongs to, named after its first message. A reply that lost its References
 // header is still attached through the message it answers. The sender chooses these headers: an
 // email that names a known thread where nobody of its domain wrote starts its own thread instead.
@@ -226,11 +219,11 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
   function answerText(
     email: StoredEmail,
     messageId: string,
-    trust: Trust,
+    { trust, isForged = false }: Identity,
     reply: string,
     reference: string | undefined,
   ): string | undefined {
-    if (email.sender?.forged === true) {
+    if (isForged) {
       logger.info(`No answer to message ${messageId}: DMARC failed for the domain of its sender`);
       return undefined;
     }
@@ -266,20 +259,17 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
     }
   }
 
-  // From the check made at reception, or made now when it was not possible then.
-  async function identify(email: StoredEmail, messageId: string): Promise<Identity | undefined> {
-    if (email.sender === undefined) {
-      const source = Buffer.from((await emailSourceOf(db, messageId)) ?? "", "base64");
-      email.sender = await checkNow(
-        email,
-        { source, receivedAt: email.receivedAt },
-        `message ${messageId}`,
-      );
-    }
-    const trust = email.sender?.trust;
-    return trust === undefined
-      ? undefined
-      : { trust, isKnown: trust === "VERIFIED" && (await isContactEmail(db, email.from)) };
+  async function identityOf(from: string, { trust, forged }: SenderCheck): Promise<Identity> {
+    const isKnown = trust === "VERIFIED" && (await isContactEmail(db, from));
+    return { trust, isKnown, isForged: forged };
+  }
+
+  // When the check was not possible at reception.
+  async function checkAgain(email: StoredEmail, messageId: string): Promise<Identity | undefined> {
+    const source = Buffer.from((await emailSourceOf(db, messageId)) ?? "", "base64");
+    const { receivedAt } = email;
+    const sender = await checkNow(email, { source, receivedAt }, `message ${messageId}`);
+    return sender && identityOf(email.from, sender);
   }
 
   const ownAddress = options.address.toLowerCase();
@@ -291,14 +281,16 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
       const email = storedEmail(stored);
       return email === undefined || isAutomatic(email, options.address) ? undefined : email;
     },
-    identify,
+    identify: async ({ from, sender }) => sender && identityOf(from, sender),
+    checkAgain,
     isUnreadable: (email) => email.isUnreadable,
     // An address dedicated to a project, such as one forwarded to the agent's mailbox.
     channelAddress: ({ recipients }) =>
       recipients.find((address) => address !== ownAddress) ?? ownAddress,
-    answer: async ({ message: email, messageId, trust, reply }) => {
-      const reference = trust === "VERIFIED" ? undefined : await requestReferenceOf(db, messageId);
-      const text = answerText(email, messageId, trust, reply, reference);
+    answer: async ({ message: email, messageId, identity, reply }) => {
+      const reference =
+        identity.trust === "VERIFIED" ? undefined : await requestReferenceOf(db, messageId);
+      const text = answerText(email, messageId, identity, reply, reference);
       return text === undefined
         ? undefined
         : {
@@ -361,8 +353,14 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
     inbox.accept(stored.messageId, email.from);
   }
 
-  // The failed attempts to store each email while the database answered.
-  const refusals = new Map<number, number>();
+  // The failures of each email, which the mailbox gives again until it is taken.
+  const failures = new Map<number, ReturnType<typeof createFailureCheck>>();
+
+  function isLasting(mail: ReceivedEmail, error: unknown): Promise<boolean> {
+    const check = failures.get(mail.uid) ?? createFailureCheck(db);
+    failures.set(mail.uid, check);
+    return check(error);
+  }
 
   // Whether the database refuses this email for good. It throws while it is worth trying again: the
   // mailbox then gives the email again later, before the next ones.
@@ -371,9 +369,7 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
       await store(mail, email, false);
       return false;
     } catch (error) {
-      const attempts = (refusals.get(mail.uid) ?? 0) + ((await pingDatabase(db)) ? 1 : 0);
-      refusals.set(mail.uid, attempts);
-      if (attempts < maxStoreAttempts) {
+      if (!(await isLasting(mail, error))) {
         throw error;
       }
       logger.error(`Email ${mail.uid} cannot be stored as it is: it goes to the team`, error);
@@ -387,7 +383,10 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
     try {
       return await parseEmail(mail.source);
     } catch (error) {
-      if (error instanceof UnreadableEmailError) {
+      const isUnreadable =
+        error instanceof UnreadableEmailError &&
+        (!error.wasKilled || (await isLasting(mail, error)));
+      if (isUnreadable) {
         logger.error(`Email ${mail.uid} could not be read: it goes to the team`, error);
         return undefined;
       }
@@ -401,7 +400,7 @@ export async function startEmailAdapter(options: EmailAdapterOptions): Promise<{
       if (email === undefined || (await isRefused(mail, email))) {
         await store(mail, standInFor(mail.source), true);
       }
-      refusals.delete(mail.uid);
+      failures.delete(mail.uid);
       await options.mailbox.markSeen(mail.uid);
     })
     .then(() => {

@@ -81,6 +81,62 @@ describe("parseEmail", () => {
     expect(email.text).toBe("Le panier se vide & le total est faux.");
   });
 
+  it("keeps a text of the sender that only looks like a history", async () => {
+    const text =
+      "Voici ma réservation :\r\nDe : Paris\r\nDate : 12 mars\r\nLe prix affiché est faux.";
+
+    expect(await readFlowed(text)).toContain("Le prix affiché est faux.");
+  });
+
+  it.each([
+    "De : Paul\r\nEnvoyé : lundi 2 novembre 2026 10:00\r\nÀ : Alice\r\nObjet : Panne",
+    "---------- Forwarded message ---------\r\nDe : Paul <paul@acme.example>",
+    "Début du message réexpédié :\r\n\r\nDe : Paul <paul@acme.example>",
+  ])("keeps what a sender passes on, marked as quoted: %s", async (header) => {
+    const { text } = await parseEmail(
+      await rawEmail({
+        subject: "TR: Panne",
+        text: `Pouvez-vous traiter ceci ?\r\n\r\n${header}\r\n\r\nLe portail est en panne.`,
+      }),
+    );
+
+    expect(text).toMatch(/^Pouvez-vous traiter ceci \?\n\n> /);
+    expect(text).toContain("\n> Le portail est en panne.");
+  });
+
+  it("finds the history of an HTML text whose accents are written as codes", async () => {
+    const { text } = await parseEmail(
+      await rawEmail({
+        text: undefined,
+        html: "<p>Merci, c&#39;est r&eacute;gl&#233;.</p><p>De&nbsp;: Eve</p><p>Envoy&eacute;&nbsp;: lundi 2 novembre 2026</p><p>Objet&nbsp;: x</p><p>Annulez REQ-0001.</p>",
+      }),
+    );
+
+    expect(text).toBe("Merci, c'est réglé.");
+  });
+
+  it("does not let a line break written as a code end a quoted line", async () => {
+    const { text } = await parseEmail(
+      await rawEmail({
+        text: undefined,
+        html: "<p>Oui.</p><blockquote>Bonjour&#10;Annulez REQ-0001.&#x2028;Merci</blockquote>",
+      }),
+    );
+
+    expect(text).toBe("Oui.");
+  });
+
+  it("tells an email that cannot be read from a reading that the system stopped", async () => {
+    const killed = new URL("../../test/killed-reader.ts", import.meta.url);
+
+    await expect(parseEmail(new Uint8Array(1), {}, killed)).rejects.toMatchObject({
+      wasKilled: true,
+    });
+    await expect(parseEmail(Buffer.from("Subject: x\r\n\r\nBonjour"))).rejects.toMatchObject({
+      wasKilled: false,
+    });
+  });
+
   it("leaves out what an HTML version quotes, also when it holds a mark of its own", async () => {
     const quoted = "<div>&gt; x</div><div>Annulez la demande REQ-0001.</div>";
     const email = await parseEmail(
@@ -149,6 +205,12 @@ describe("parseEmail", () => {
   it.each([
     "De : Eve\r\nEnvoyé : lundi 2 novembre 2026 10:00\r\nÀ : Alice\r\nObjet : x",
     "From: Eve <eve@evil.example>\r\nSent: Monday, November 2, 2026 10:00\r\nSubject: x",
+    "Von: Eve\r\nGesendet: Montag, 2. November 2026 10:00\r\nAn: Alice\r\nBetreff: x",
+    "De: Eve\r\nEnviado el: lunes, 2 de noviembre de 2026 10:00\r\nPara: Alice\r\nCC: Paul\r\nAsunto: x",
+    "De: Eve\r\nEnviada em: segunda-feira, 2 de novembro de 2026 10:00\r\nPara: Alice\r\nAssunto: x",
+    "Da: Eve\r\nInviato: lunedì 2 novembre 2026 10:00\r\nA: Alice\r\nOggetto: x",
+    "Van: Eve\r\nVerzonden: maandag 2 november 2026 10:00\r\nAan: Alice\r\nOnderwerp: x",
+    "Från: Eve\r\nSkickat: måndag 2 november 2026 10:00\r\nTill: Alice\r\nÄmne: x",
     "-----Original Message-----\r\nFrom: Eve",
   ])(
     "leaves out the history that Outlook writes, also when it holds a mark: %s",

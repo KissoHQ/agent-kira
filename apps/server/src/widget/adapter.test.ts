@@ -499,6 +499,36 @@ describe("the widget channel", () => {
     expect(accepted.status).toBe(202);
   });
 
+  it("counts the messages left by a restart among those that wait, and never twice", async () => {
+    const stored = Array.from({ length: maxWaitingMessages }, (_, index) =>
+      storeInboundMessage(getAppDatabase(), {
+        channel: "WIDGET",
+        conversationExternalId: `conversation-${index}`,
+        externalId: `message-${index}`,
+        sender: bruno,
+        bodyText: "Bonjour",
+        raw: { verified: true, project: "PORTAL" },
+        sentAt: new Date(),
+      }),
+    );
+    await Promise.all(stored);
+    const work = Promise.withResolvers<HandledMessage>();
+    const widget = await widgetFor(() => work.promise);
+    const send = () =>
+      widget.app.request(
+        "/widget/messages",
+        newMessage({ kind: "BUG", text: "Panne", ...signed() }),
+        fromAddress("203.0.113.7"),
+      );
+
+    await expect.poll(async () => (await send()).status).toBe(503);
+    work.resolve({ reply: answer, filedBySystem: false });
+    await widget.idle();
+
+    expect((await send()).status).toBe(202);
+    await widget.idle();
+  });
+
   it("handles at start the messages left unhandled by a restart", async () => {
     await storeInboundMessage(getAppDatabase(), {
       channel: "WIDGET",
@@ -602,7 +632,8 @@ describe("the widget channel", () => {
     );
 
     expect(refusals).toBe(2);
-    expect(calls).toBe(2);
+    // The answer was ready: only its record is tried again.
+    expect(calls).toBe(1);
     expect(await conversation.json()).toMatchObject({
       messages: [{ fromAgent: false }, { fromAgent: true, text: answer }],
       waiting: false,

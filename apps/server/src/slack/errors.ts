@@ -9,6 +9,8 @@ const permanentErrors = new Set([
   "cannot_reply_to_message",
   "posting_to_channel_denied",
   "messages_tab_disabled",
+  "ekm_access_denied",
+  "no_permission",
   "restricted_action",
   "restricted_action_read_only_channel",
   "restricted_action_thread_locked",

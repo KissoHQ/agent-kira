@@ -638,7 +638,7 @@ describe("the widget channel", () => {
     const send = () =>
       widget.app.request(
         "/widget/messages",
-        newMessage({ kind: "BUG", text: "Panne" }),
+        newMessage({ kind: "BUG", text: "Panne", email: "eve@evil.example" }),
         fromAddress("203.0.113.7"),
       );
 

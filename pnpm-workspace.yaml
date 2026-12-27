@@ -31,11 +31,11 @@ catalog:
   mailauth: 8.2.4
   nodemailer: 11.3.0
   ollama-ai-provider-v2: 4.1.0
-  oxlint: 1.89.0
-  oxlint-tsgolint: 7.0.2005
+  oxlint: 1.99.0
+  oxlint-tsgolint: 7.1.2000
   pg: 8.23.1
   postal-mime: 4.3.0
-  prettier: 3.9.10
+  prettier: 3.10.3
   typescript: 7.1.2
   vitest: 4.1.12
   zod: 4.6.7

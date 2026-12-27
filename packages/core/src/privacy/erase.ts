@@ -236,12 +236,13 @@ export async function erasePerson(
       );
     }
     if (requestIds.length > 0) {
-      // The meaning of a text is computed from it: it goes with it.
-      await tx.delete(requestEmbeddings).where(inArray(requestEmbeddings.requestId, requestIds));
       await tx
         .update(requests)
         .set({ title: erasedTitle, summary: null, description: null })
         .where(inArray(requests.id, requestIds));
+      // The meaning of a text is computed from it: it goes with it. After the text, so one computed
+      // meanwhile is either deleted here or refused.
+      await tx.delete(requestEmbeddings).where(inArray(requestEmbeddings.requestId, requestIds));
     }
     if (touchedEvents.length > 0) {
       // Removes the texts kept in the details: a title, a question, and changed texts.

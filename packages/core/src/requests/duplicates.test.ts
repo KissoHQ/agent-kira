@@ -324,6 +324,69 @@ describe("linkSimilarRequest", () => {
 
     expect(embedded.filter((text) => text !== "SHOP")).toEqual(["Panier vidé", "Panier plein"]);
     expect(await getDatabase().select().from(requestEmbeddings)).toHaveLength(1);
+
+    const model = "another-embedding";
+    await compare(turn, none, { ...embedder, model });
+    const [stored] = await getDatabase().select().from(requestEmbeddings);
+    expect(stored?.embeddingModel).toBe(model);
+  });
+
+  it("never stores the meaning of a text that changed while the model read it", async () => {
+    await reportedBy(alice, "Panier vidé", { projectKey: "SHOP", text: "SHOP" });
+    const { turn } = await reportedBy(chloe, "Autre souci", { projectKey: "SHOP", text: "SHOP" });
+    const embedder = {
+      ...testEmbedder,
+      embed: async (texts: string[]) => {
+        await getDatabase().update(requests).set({ title: "[effacé]" });
+        return testEmbedder.embed(texts, "document");
+      },
+    };
+
+    await compare(turn, none, embedder);
+
+    expect(await getDatabase().select().from(requestEmbeddings)).toEqual([]);
+  });
+
+  it("keeps the vectors already computed when a later call takes too long", async () => {
+    await reportedBy(alice, "Panier vidé", { projectKey: "SHOP", text: "SHOP" });
+    await getDatabase().execute(sql`
+      insert into requests (project_id, type, title, source_channel)
+      select project_id, 'BUG', 'Autre souci ' || n, 'EMAIL' from requests, generate_series(1, 20) n
+    `);
+    const { turn } = await reportedBy(chloe, "Autre souci", { projectKey: "SHOP", text: "SHOP" });
+    const sizes: number[] = [];
+    const embedder = {
+      ...testEmbedder,
+      embed: (texts: string[]) => {
+        sizes.push(texts.length);
+        return sizes.length === 1
+          ? testEmbedder.embed(texts, "document")
+          : Promise.reject(new Error("Too long"));
+      },
+    };
+
+    await compare(turn, none, embedder);
+
+    expect(sizes).toEqual([16, 5]);
+    expect(await getDatabase().select().from(requestEmbeddings)).toHaveLength(16);
+  });
+
+  it("makes no link to a request that a person closed while the model compared", async () => {
+    await reportedBy(alice, "Panier vidé", { projectKey: "SHOP", text: "SHOP" });
+    const { link } = await reportedBy(chloe, "Panier vidé", {
+      projectKey: "SHOP",
+      text: "SHOP",
+      judge: async (input) => {
+        await getDatabase()
+          .update(requests)
+          .set({ status: "CLOSED" })
+          .where(eq(requests.number, 1));
+        return firstCandidate(input);
+      },
+    });
+
+    expect(await link()).toBeUndefined();
+    expect((await linksOf())[1]).toEqual({ number: 2, ...unlinked });
   });
 });
 
@@ -411,5 +474,35 @@ describe("createRequest with a possible duplicate", () => {
       .from(events)
       .where(eq(events.type, "CLASSIFIED"));
     expect(classifiedEvents.at(-1)?.data).toMatchObject({ reviewReasons: ["POSSIBLE_DUPLICATE"] });
+  });
+
+  it("links the new request to the original when the candidate is a confirmed duplicate", async () => {
+    await file(chloe, "Panier vidé", "Le panier se vide.");
+    const own = await file(alice, "Panier vidé", "Le panier se vide.");
+    const pair = { reference: own, duplicateOf: "REQ-0001" };
+    await markDuplicate(getAppDatabase(), { contactId: null }, pair);
+    const turn = await turnFor(alice, "Sur le SHOP, le panier se vide encore.");
+
+    await createRequest(
+      getAppDatabase(),
+      { ...turn, duplicate: { reference: own, confidence: 0.6 } },
+      {},
+    );
+
+    expect((await linksOf())[2]).toMatchObject({ duplicateOf: 1, duplicateConfirmed: false });
+  });
+
+  it("adds a confident repeat to the request even when its project is not clear", async () => {
+    const cart = await file(alice, "Panier vidé", "Le panier se vide.");
+    const turn = await turnFor(alice, "Le panier se vide encore.");
+    expect(turn.project.status).toBe("ambiguous");
+
+    const result = await createRequest(
+      getAppDatabase(),
+      { ...turn, duplicate: { reference: cart, confidence: 0.9 } },
+      {},
+    );
+
+    expect(result).toMatchObject({ ok: true, value: { duplicate: true } });
   });
 });

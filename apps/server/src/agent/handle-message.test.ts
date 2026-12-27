@@ -71,6 +71,7 @@ async function run(
     thread?: string;
     articles?: KnowledgeHit[];
     agentTimeoutMs?: number;
+    timeZone?: string;
   } = {},
 ) {
   agent.scripted.play(steps, options.articles);
@@ -92,6 +93,7 @@ async function run(
       embedder: testEmbedder,
       reviewThreshold: testReviewThreshold,
       agentTimeoutMs: options.agentTimeoutMs ?? 60_000,
+      timeZone: options.timeZone,
       onComparisonFailed: (id) => notCompared.push(id),
       onAgentRun: (agentRun) => runs.push({ ...agentRun, modelCalls: agentRun.modelCalls.length }),
     },
@@ -297,6 +299,20 @@ describe("handleMessage", () => {
     expect(calls[0]?.messages.map((message) => message.text)).toContain(
       "<message>\nLe portail ne répond plus.\n</message>",
     );
+  });
+
+  it("gives the model the day of the time zone of the team", async () => {
+    // It is never the same day in these two places.
+    const zones = ["Pacific/Kiritimati", "Pacific/Pago_Pago"];
+    const days: string[] = [];
+    for (const timeZone of zones) {
+      // oxlint-disable-next-line no-await-in-loop
+      const { calls } = await run([{ text: "Bonjour" }], bruno, { timeZone });
+      days.push(/"today": "([\d-]+)"/.exec(calls[0]?.system ?? "")?.[1] ?? "none");
+    }
+
+    expect(days).toEqual(zones.map((timeZone) => dayIn(timeZone)));
+    expect(new Set(days).size).toBe(2);
   });
 
   it("gives the model the results of the tools in plain words, without the codes", async () => {

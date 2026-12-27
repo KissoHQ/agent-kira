@@ -116,8 +116,9 @@ export async function erasePerson(
       ),
     );
     // Before the messages, as when one is stored: locked the other way round, the two could wait for
-    // each other, and one would be given up.
-    await tx
+    // each other, and one would be given up. A conversation that starts meanwhile comes after the
+    // erasure.
+    const locked = await tx
       .select({ id: conversations.id })
       .from(conversations)
       .where(
@@ -136,7 +137,15 @@ export async function erasePerson(
         conversationId: messages.conversationId,
       })
       .from(messages)
-      .where(byPerson)
+      .where(
+        and(
+          byPerson,
+          inArray(
+            messages.conversationId,
+            locked.map(({ id }) => id),
+          ),
+        ),
+      )
       .for("update");
     const writtenIds = written.map((row) => row.id);
     const answers =

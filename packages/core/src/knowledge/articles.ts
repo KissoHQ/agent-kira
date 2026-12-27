@@ -3,8 +3,12 @@ import { z } from "zod";
 
 import type { Database } from "../db/client.ts";
 import { knowledgeArticles, projects } from "../db/schema.ts";
+import { cutText } from "../messages/inbox.ts";
 import type { Actor } from "../requests/turn.ts";
 import type { Embedder } from "./embedder.ts";
+
+// A long article mixes subjects and matches each question less well: its author splits it.
+const maxArticleLength = 8000;
 
 export const articleInput = z.object({
   projectKey: z
@@ -14,8 +18,7 @@ export const articleInput = z.object({
     .regex(/^[A-Z][A-Z0-9]{1,9}$/),
   source: z.string().trim().min(1).max(500),
   title: z.string().trim().min(1).max(200),
-  // A long article mixes subjects and matches each question less well: its author splits it.
-  body: z.string().trim().min(1).max(8000),
+  body: z.string().trim().min(1).max(maxArticleLength),
 });
 
 export type ArticleInput = z.infer<typeof articleInput>;
@@ -23,6 +26,13 @@ export type ArticleInput = z.infer<typeof articleInput>;
 // Articles given to the agent for a question: enough to hold the answer when the best match is
 // second or third, as measured in decision 010, and few enough to keep the prompt short.
 export const knowledgeResultCount = 3;
+
+// Characters of the articles given for a question, all together: the longest article is given whole,
+// and takes about 2100 tokens (decision 010). Three such articles would fill the context window of
+// the model (modelContextTokens) and push the message out of it.
+const knowledgeTextLength = maxArticleLength;
+// The beginning of an article is only worth giving from this length.
+const shortestExtract = 500;
 
 export interface KnowledgeHit {
   project: string;
@@ -131,10 +141,27 @@ export async function searchKnowledge(
       .orderBy(asc(distance))
       .limit(knowledgeResultCount);
   });
-  return rows.map((row) => ({
-    project: row.project,
-    title: row.title,
-    body: row.body,
-    relevance: Math.round((1 - row.distance) * 1000) / 1000,
-  }));
+  return withinLength(
+    rows.map((row) => ({
+      project: row.project,
+      title: row.title,
+      body: row.body,
+      relevance: Math.round((1 - row.distance) * 1000) / 1000,
+    })),
+  );
+}
+
+// The best articles first, whole as long as they fit, then the beginning of the next one.
+function withinLength(hits: KnowledgeHit[]): KnowledgeHit[] {
+  const given: KnowledgeHit[] = [];
+  let left = knowledgeTextLength;
+  for (const hit of hits) {
+    if (hit.body.length > left && left < shortestExtract) {
+      break;
+    }
+    const body = cutText(hit.body, left);
+    given.push({ ...hit, body });
+    left -= body.length;
+  }
+  return given;
 }

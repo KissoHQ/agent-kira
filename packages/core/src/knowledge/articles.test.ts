@@ -129,6 +129,26 @@ describe("searchKnowledge", () => {
     expect(embedder.calls).toBe(calls);
   });
 
+  it("gives the best articles whole, then the beginning of the next one, within the window of the model", async () => {
+    const embedder = wordEmbedder();
+    const search = async () =>
+      searchKnowledge(getAppDatabase(), embedder, await contactOf("PORTAL"), "Factures factures");
+    const long = (source: string, length: number) =>
+      saveArticle(getAppDatabase(), embedder, {
+        ...invoices,
+        source,
+        body: `Factures ${"x ".repeat(length)}`.slice(0, length),
+      });
+    await Promise.all([long("a", 5000), long("b", 5000), long("c", 5000)]);
+
+    const hits = await search();
+    expect(hits.map((hit) => hit.body.length)).toEqual([5000, 3000]);
+    expect(hits[1]?.body).toMatch(/ \[…\]$/);
+
+    await Promise.all([long("a", 7900), long("b", 7900), long("c", 7900)]);
+    expect((await search()).map((hit) => hit.body.length)).toEqual([7900]);
+  });
+
   it("only compares vectors of the same model", async () => {
     await saveArticle(getAppDatabase(), wordEmbedder("old-model"), invoices);
 

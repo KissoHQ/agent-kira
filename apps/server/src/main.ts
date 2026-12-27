@@ -34,7 +34,7 @@ const handler = () => {
     },
     onLimitCut: (run) => {
       // Expected for a message that makes the agent loop. Frequent cuts mean the limits do not fit
-      // the machine that runs Ollama, or the context window the prompts of the agent: docs/agent.md
+      // the machine that runs the model, or the context window the prompts of the agent: docs/agent.md
       // tells how to measure them again.
       logger.warn("The agent was stopped by a limit before it ended its answer", {
         messageId: run.messageId,

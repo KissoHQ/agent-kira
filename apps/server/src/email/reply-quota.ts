@@ -6,11 +6,13 @@ import { domainOf, mailboxOf } from "./address.ts";
 const hourMs = 60 * 60 * 1000;
 const dayMs = 24 * hourMs;
 
-// Answers sent to one mailbox. A verified sender may write often; a sender who is not verified,
+// Answers sent to one mailbox. A person the company knows may write often, and another verified
+// sender gets as many answers as the agent handles messages for them. A sender who is not verified,
 // whose address may be someone else's, gets at most one notice a day, so the agent cannot be used to
 // send many emails to a victim. These counts also stop a loop with another automatic system.
 export const replyRates = {
-  verified: { max: 30, windowMs: hourMs, maxKeys: 10_000, forgetsOldest: true },
+  known: { max: 30, windowMs: hourMs, maxKeys: 10_000, forgetsOldest: true },
+  verified: { max: 20, windowMs: dayMs, maxKeys: 10_000, forgetsOldest: true },
   unverified: { max: 1, windowMs: dayMs, maxKeys: 100_000 },
   // A stranger can name as many addresses of one domain as they want.
   unverifiedDomain: { max: 20, windowMs: dayMs, maxKeys: 100_000 },
@@ -21,7 +23,7 @@ export const replyRates = {
 } satisfies Record<string, RateLimit>;
 
 export function createReplyQuota() {
-  const known = createRateLimiter(replyRates.verified);
+  const known = createRateLimiter(replyRates.known);
   const verified = createRateLimiter(replyRates.verified);
   const verifiedStrangers = createRateLimiter(replyRates.verifiedStrangers);
   const unverified = createRateLimiter(replyRates.unverified);

@@ -395,7 +395,8 @@ The From address of an unverified email can be forged, to make the agent write t
 
 | Sender                                              | Answer                                                                                       |
 | --------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| Verified                                            | The answer of the agent, at most 30 an hour to one address                                   |
+| Verified, known by the company                      | The answer of the agent, at most 30 an hour to one address                                   |
+| Verified, not known                                 | The answer of the agent, at most 20 a day to one address                                     |
 | Unverified                                          | A fixed notice, "Nous avons bien reçu votre message…", with the reference, at most one a day |
 | DMARC failed for its domain at the receiving server | Nothing: the request is filed for a review                                                   |
 

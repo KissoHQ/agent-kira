@@ -29,6 +29,16 @@ describe("createReplyQuota", () => {
     expect(quota.take("person1@acme.example", verified)).toBe(true);
   });
 
+  it("does not let one verified stranger take the answers of the others", () => {
+    const quota = createReplyQuota();
+    const sent = (from: string, identity: Identity) =>
+      Array.from({ length: 200 }, () => quota.take(from, identity)).filter(Boolean).length;
+
+    expect(sent("eve@evil.example", verified)).toBe(20);
+    expect(quota.take("paul@shop.example", verified)).toBe(true);
+    expect(sent("bruno@globex.example", known)).toBe(30);
+  });
+
   it("keeps enough emails of the day for the people the company knows", () => {
     const quota = createReplyQuota();
     // As many strangers as one person can invent, each from a domain of its own.

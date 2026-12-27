@@ -88,17 +88,16 @@ export function createHandling(
     }
   }
 
-  const forget = () => {
+  const forget = () =>
     forgetAttempt(db, input.messageId).catch(() => {
       // The database is down as the server stops: the attempt counts, and the next start goes on.
     });
-  };
 
   // Runs the agent for an attempt already counted.
   async function handleOnce(): Promise<HandledMessage> {
     // Stopped while the attempt was being counted.
     if (stopping?.aborted === true) {
-      forget();
+      await forget();
       throw new Error("The server stops");
     }
     stopping?.addEventListener("abort", forget, { once: true });

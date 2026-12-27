@@ -136,6 +136,26 @@ describe("createHandling", () => {
     expect(await getDatabase().select().from(requests)).toEqual([]);
   });
 
+  it("does not run the agent when the server stopped while the attempt was counted", async () => {
+    const messageId = await received();
+    let calls = 0;
+
+    const outcome = await createHandling(getAppDatabase(), input(messageId), {
+      handle: () => {
+        calls += 1;
+        return Promise.resolve({ reply: null, filedBySystem: false });
+      },
+      stopping: AbortSignal.abort(),
+    })();
+
+    expect(outcome).toMatchObject({ kind: "retry" });
+    expect(calls).toBe(0);
+    // Taken back before the server closes its connections to the database.
+    expect(await listUnhandledMessages(getAppDatabase(), "SLACK")).toMatchObject([
+      { handlingAttempts: 0 },
+    ]);
+  });
+
   it("gives the sender the reference of the request filed before the agent failed", async () => {
     const messageId = await received();
     const handling = createHandling(getAppDatabase(), input(messageId), {

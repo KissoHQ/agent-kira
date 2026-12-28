@@ -11,6 +11,7 @@ import {
   storeAccount,
   storePassword,
 } from "./accounts.ts";
+import { lockLinks } from "./end-links.ts";
 import { hashPassword } from "./password.ts";
 import { createToken, hashToken } from "./sessions.ts";
 
@@ -34,11 +35,6 @@ type Purpose = (typeof staffLinkPurpose.enumValues)[number];
 const isOpen = () => and(isNull(staffLinks.closedAt), gt(staffLinks.expiresAt, sql`now()`));
 
 const lifetime = (durationMs: number) => sql`now() + ${durationMs / 1000} * interval '1 second'`;
-
-// One change of the links at a time, so two of them cannot both create the first administrator, nor
-// go beyond the limit of links for one email. Ends with the transaction.
-const lockLinks = (tx: Transaction) =>
-  tx.execute(sql`select pg_advisory_xact_lock(hashtext('staff_links'))`);
 
 // The enabled administrators.
 const administrators = (db: Database | Transaction) =>

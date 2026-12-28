@@ -1,10 +1,11 @@
-import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database, Transaction } from "../db/client.ts";
 import { isUniqueViolation } from "../db/errors.ts";
-import { contacts, staffAccounts, staffLinks, staffRole } from "../db/schema.ts";
+import { contacts, staffAccounts, staffRole } from "../db/schema.ts";
 import { fail, type Result, succeed } from "../requests/views.ts";
+import { endInvitationsBy, endInvitationsTo, endPasswordLinks, lockLinks } from "./end-links.ts";
 import { hashPassword, verifyPassword } from "./password.ts";
 import { closeSessionsOf } from "./sessions.ts";
 
@@ -52,6 +53,7 @@ export async function saveStaffAccount(
 ): Promise<Result<string, "LAST_ADMIN">> {
   const passwordHash = await hashPassword(input.password);
   return db.transaction(async (tx) => {
+    await lockLinks(tx);
     if (input.role === "MEMBER") {
       const administrators = await lockedAdministrators(tx);
       const [existing] = await tx
@@ -66,37 +68,10 @@ export async function saveStaffAccount(
   });
 }
 
-// Ends the links that would still change the password of the account: one asked for before it was
-// disabled, or before its password or email changed, may be in the hands of someone else.
-async function endPasswordLinks(tx: Transaction, contactId: string): Promise<void> {
-  const email = tx
-    .select({ email: contacts.email })
-    .from(contacts)
-    .where(eq(contacts.id, contactId));
-  await tx
-    .update(staffLinks)
-    .set({ closedAt: sql`now()` })
-    .where(
-      and(
-        eq(staffLinks.purpose, "NEW_PASSWORD"),
-        inArray(staffLinks.email, email),
-        isNull(staffLinks.closedAt),
-      ),
-    );
-}
-
-// Ends the invitations sent by someone who no longer manages the team, so they do not work again if
-// this person comes back.
-async function endInvitationsBy(tx: Transaction, contactId: string): Promise<void> {
-  await tx
-    .update(staffLinks)
-    .set({ closedAt: sql`now()` })
-    .where(and(eq(staffLinks.invitedBy, contactId), isNull(staffLinks.closedAt)));
-}
-
 type StoredAccount = Omit<StaffAccountInput, "password"> & { passwordHash: string };
 
-// Writes the account of this email, whether the contact or the account exists or not.
+// Writes the account of this email, whether the contact or the account exists or not. The caller holds
+// the lock of the links.
 export async function storeAccount(tx: Transaction, account: StoredAccount): Promise<string> {
   const { email, name, role, passwordHash } = account;
   const [contact] = await tx
@@ -116,6 +91,8 @@ export async function storeAccount(tx: Transaction, account: StoredAccount): Pro
     });
   await closeSessionsOf(tx, contact.id);
   await endPasswordLinks(tx, contact.id);
+  await endInvitationsBy(tx, contact.id);
+  await endInvitationsTo(tx, email);
   return contact.id;
 }
 
@@ -145,9 +122,13 @@ export async function createStaffAccount(
   input: StaffAccountInput,
 ): Promise<Result<string, NewAccountRefusal>> {
   const passwordHash = await hashPassword(input.password);
-  return db.transaction((tx) => addAccount(tx, { ...input, passwordHash }));
+  return db.transaction(async (tx) => {
+    await lockLinks(tx);
+    return addAccount(tx, { ...input, passwordHash });
+  });
 }
 
+// The caller holds the lock of the links.
 export async function addAccount(
   tx: Transaction,
   account: StoredAccount,
@@ -164,6 +145,7 @@ export async function addAccount(
   await tx
     .insert(staffAccounts)
     .values({ contactId: contact.id, passwordHash, role: role ?? "MEMBER" });
+  await endInvitationsTo(tx, email);
   return succeed(contact.id);
 }
 
@@ -181,6 +163,7 @@ export async function setStaffIdentity(
 ): Promise<Result<null, "NOT_FOUND" | "IDENTITY_TAKEN">> {
   try {
     return await db.transaction(async (tx) => {
+      await lockLinks(tx);
       const [current] = await tx
         .select({ email: contacts.email })
         .from(staffAccounts)
@@ -199,6 +182,7 @@ export async function setStaffIdentity(
         .where(eq(contacts.id, contactId));
       if (current.email !== input.email) {
         await closeSessionsOf(tx, contactId);
+        await endInvitationsTo(tx, input.email);
       }
       return succeed(null);
     });
@@ -349,7 +333,7 @@ export async function setStaffPassword(
   );
 }
 
-// Whether the account exists. Its sessions end.
+// Whether the account exists. Its sessions end, and the invitations it sent.
 export async function storePassword(
   tx: Transaction,
   contactId: string,
@@ -362,6 +346,7 @@ export async function storePassword(
     .returning({ contactId: staffAccounts.contactId });
   await closeSessionsOf(tx, contactId);
   await endPasswordLinks(tx, contactId);
+  await endInvitationsBy(tx, contactId);
   return row !== undefined;
 }
 
@@ -387,6 +372,7 @@ export async function changeOwnPassword(
       .where(eq(staffAccounts.contactId, member.contactId));
     await closeSessionsOf(tx, member.contactId, sessionToken);
     await endPasswordLinks(tx, member.contactId);
+    await endInvitationsBy(tx, member.contactId);
   });
   return succeed(null);
 }

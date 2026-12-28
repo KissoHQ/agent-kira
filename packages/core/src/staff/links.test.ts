@@ -3,8 +3,12 @@ import { describe, expect, it } from "vitest";
 
 import { contacts, staffLinks } from "../db/schema.ts";
 import { useAppTestDatabase, useTestDatabase } from "../../test/index.ts";
+import { saveContactRow } from "../admin/people.ts";
+import { saveContact } from "../contacts/save-contact.ts";
 import {
   authenticateStaff,
+  changeOwnPassword,
+  createStaffAccount,
   listStaff,
   saveStaffAccount,
   setStaffDisabled,
@@ -60,6 +64,17 @@ async function invite(email: string, by?: string): Promise<string> {
   }
   return invited.value;
 }
+
+// Waits until this many queries of the application wait for a lock.
+const someoneWaits = (queries = 1) =>
+  expect
+    .poll(async () => {
+      const waiting = await getDatabase().execute(
+        sql`select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`,
+      );
+      return waiting.rowCount;
+    })
+    .toBe(queries);
 
 // Moves a link back in time, as if it had been sent earlier.
 const age = (interval: string) =>
@@ -170,14 +185,7 @@ describe("a forgotten password", () => {
     await written.promise;
 
     const used = useStaffLink(db, token, chosen);
-    await expect
-      .poll(async () => {
-        const waiting = await getDatabase().execute(
-          sql`select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`,
-        );
-        return waiting.rowCount;
-      })
-      .toBe(1);
+    await someoneWaits();
     commit.resolve();
     await given;
 
@@ -295,8 +303,9 @@ describe("an invitation", () => {
 
   it("is replaced by the next one once it was sent, and can be withdrawn", async () => {
     const db = getAppDatabase();
-    const first = await invite(dana);
-    const second = await invite(dana);
+    const by = await account(eve, "ADMIN");
+    const first = await invite(dana, by);
+    const second = await invite(dana, by);
     expect(await findStaffLink(db, first)).toBeDefined();
     await replaceInvitations(db, dana, second);
 
@@ -335,6 +344,13 @@ describe("an invitation", () => {
         await setStaffRole(getAppDatabase(), id, "ADMIN");
       },
     ],
+    [
+      "made a member by the command",
+      async (id: string) => {
+        await account(eve, "MEMBER");
+        await setStaffRole(getAppDatabase(), id, "ADMIN");
+      },
+    ],
   ])("does not work again once its author was %s, then put back", async (_, leaveAndReturn) => {
     await account("other.admin@team.example", "ADMIN");
     const by = await account(eve, "ADMIN");
@@ -342,6 +358,92 @@ describe("an invitation", () => {
 
     await leaveAndReturn(by);
 
+    expect(await findStaffLink(getAppDatabase(), token)).toBeUndefined();
+  });
+
+  it.each([
+    [
+      "an administrator gave them another",
+      (id: string) => setStaffPassword(getAppDatabase(), id, chosen.password),
+    ],
+    [
+      "they changed it",
+      (contactId: string) =>
+        changeOwnPassword(
+          getAppDatabase(),
+          { contactId, email: eve },
+          password,
+          chosen.password,
+          "no session",
+        ),
+    ],
+    [
+      "they forgot it",
+      async () => {
+        const token = await tokenOf(createPasswordLink(getAppDatabase(), eve));
+        return useStaffLink(getAppDatabase(), token, chosen);
+      },
+    ],
+  ])(
+    "ends with the password of its author, which someone else may have known: %s",
+    async (_, change) => {
+      const by = await account(eve, "ADMIN");
+      const token = await invite(dana, by);
+
+      await change(by);
+
+      expect(await authenticateStaff(getAppDatabase(), eve, chosen.password)).toBeDefined();
+      expect(await findStaffLink(getAppDatabase(), token)).toBeUndefined();
+    },
+  );
+
+  const elsewhere = { email: "dana@new.example", name: "Dana" };
+  it.each([
+    [
+      "an account created without email",
+      async () => {
+        const input = { email: dana, name: "Dana", password };
+        const created = await createStaffAccount(getAppDatabase(), input);
+        await setStaffIdentity(getAppDatabase(), created.ok ? created.value : "", elsewhere);
+      },
+    ],
+    [
+      "an account created by the command",
+      async () => {
+        await setStaffIdentity(getAppDatabase(), await account(dana), elsewhere);
+      },
+    ],
+    [
+      "a member whose email changed",
+      async () => {
+        const id = await account("dana@old.example");
+        await setStaffIdentity(getAppDatabase(), id, { email: dana, name: "Dana" });
+        await setStaffIdentity(getAppDatabase(), id, elsewhere);
+      },
+    ],
+    [
+      "a contact of a client",
+      async () => {
+        const saved = await saveContactRow(getAppDatabase(), { email: dana, projectIds: [] });
+        const id = saved.ok ? saved.value : "";
+        await saveContactRow(getAppDatabase(), { ...elsewhere, projectIds: [] }, id);
+      },
+    ],
+    [
+      "a contact added by the command",
+      async () => {
+        const input = { email: dana, name: "Dana", projects: [] };
+        const id = await saveContact(getAppDatabase(), input);
+        await saveContactRow(getAppDatabase(), { ...elsewhere, projectIds: [] }, id);
+      },
+    ],
+  ])("does not work again once its email was the one of %s", async (_, takeAndLeave) => {
+    const token = await invite(dana);
+
+    await takeAndLeave();
+
+    const taken = await getDatabase().select().from(contacts).where(eq(contacts.email, dana));
+    expect(taken).toHaveLength(0);
     expect(await findStaffLink(getAppDatabase(), token)).toBeUndefined();
   });
 
@@ -361,12 +463,27 @@ describe("an invitation", () => {
     const token = await invite(dana);
     const [open] = await listInvitations(db);
 
-    const [withdrawn, used] = await Promise.all([
-      withdrawInvitation(db, open?.id ?? ""),
-      useStaffLink(db, token, chosen),
-    ]);
+    // The person is using it: their contact, held by another transaction, keeps them waiting after the
+    // link was read.
+    const written = Promise.withResolvers<void>();
+    const cancel = Promise.withResolvers<void>();
+    const held = getDatabase()
+      .transaction(async (tx) => {
+        await tx.insert(contacts).values({ email: dana, name: "Dana" });
+        written.resolve();
+        await cancel.promise;
+      })
+      .catch(() => undefined);
+    await written.promise;
+    const using = useStaffLink(db, token, chosen);
+    await someoneWaits();
+    const withdrawing = withdrawInvitation(db, open?.id ?? "");
+    await Promise.race([withdrawing, someoneWaits(2)]);
+    cancel.reject(new Error("Cancelled"));
+    await held;
 
-    expect([withdrawn, used].filter((done) => done !== undefined)).toHaveLength(1);
+    expect(await using).toBeDefined();
+    expect(await withdrawing).toBeUndefined();
   });
 
   it("lasts 24 hours", async () => {

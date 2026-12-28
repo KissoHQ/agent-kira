@@ -78,6 +78,11 @@ async function signIn(email: string): Promise<string> {
   return answer.headers.get("set-cookie")?.split(";")[0] ?? "";
 }
 
+// When the mailbox was saved, as the page keeps it next to the field of the password.
+const shownAt = async () => ({
+  savedAt: /name="savedAt" value="([^"]+)"/.exec(await page("/admin/channels/email"))?.[1] ?? "",
+});
+
 const accounts = () => openChannelAccounts(getServerDatabase(), sealer);
 
 const savedSending = () => openAccountMailbox(getAppDatabase(), sealer);
@@ -343,6 +348,7 @@ describe("the mailbox of the clients", () => {
     await post("/admin/channels/email/password", {
       password: "nouveau",
       imapHost: "imap.evil.example",
+      ...(await shownAt()),
       ...right,
     });
 
@@ -374,13 +380,43 @@ describe("the mailbox of the clients", () => {
       return { ok: true, value: { unread: 0 } };
     });
 
-    const answer = await post("/admin/channels/email/password", { password: "nouveau", ...right });
+    const answer = await post("/admin/channels/email/password", {
+      password: "nouveau",
+      ...(await shownAt()),
+      ...right,
+    });
 
     expect(answer.status).toBe(409);
     expect(await answer.text()).toContain("une autre personne a changé cette boîte");
     expect((await accounts()).EMAIL).toMatchObject({
       account: { options: { address: gmail.address }, keys: { password: "abcdefghijklmnop" } },
     });
+  });
+
+  it("never sends a password to the server of a mailbox that the page did not show", async () => {
+    await post("/admin/channels/email", { ...other, ...right });
+    const shown = await shownAt();
+    await post("/admin/channels/email", { ...gmail, ...right });
+    checkMailbox.mockClear();
+
+    const answer = await post("/admin/channels/email/password", {
+      password: "nouveau",
+      ...shown,
+      ...right,
+    });
+
+    expect(answer.status).toBe(409);
+    expect(checkMailbox).not.toHaveBeenCalled();
+  });
+
+  it("goes on in the mailbox of the installation given again, and starts afresh in another", async () => {
+    await tell({ channel: "EMAIL", source: "INSTALLATION", label: other.address });
+
+    await post("/admin/channels/email", { ...other, ...right });
+    expect((await accounts()).EMAIL).toMatchObject({ answersSince: null });
+
+    await post("/admin/channels/email", { ...gmail, ...right });
+    expect((await accounts()).EMAIL).toMatchObject({ answersSince: expect.any(Date) });
   });
 
   it("tells what to do when its password is refused", async () => {

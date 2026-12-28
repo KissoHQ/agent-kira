@@ -248,6 +248,7 @@ export function registerChannels(app: Hono<AdminEnv>, deps: ChannelsDependencies
         {
           status: email.status,
           saved: email.email,
+          savedAt: email.savedAt,
           provider: typed.provider,
           fields: typed,
           canSave,
@@ -264,7 +265,7 @@ export function registerChannels(app: Hono<AdminEnv>, deps: ChannelsDependencies
     c: Context<AdminEnv>,
     account: ChannelAccounts["EMAIL"],
     isUnreadAccepted: boolean,
-    // When the mailbox was saved, to give it a new password. Undefined for another mailbox.
+    // When the mailbox was saved, to give it a new password. Undefined for a whole account.
     savedAt?: Date,
   ): Promise<{ feedback: Feedback; status: Status } | undefined> {
     if (sealer === undefined) {
@@ -284,7 +285,11 @@ export function registerChannels(app: Hono<AdminEnv>, deps: ChannelsDependencies
       return { feedback: { error: unreadWaiting(checked.value.unread) }, status: 409 };
     }
     if (savedAt === undefined) {
-      await saveChannelAccount(db, sealer, "EMAIL", account, { isAnotherAccount: true });
+      // The mailbox of the installation, given again with a new password, goes on from where it was.
+      const { label } = (await accountStates()).email.status;
+      await saveChannelAccount(db, sealer, "EMAIL", account, {
+        isAnotherAccount: label?.toLowerCase() !== address.toLowerCase(),
+      });
     } else if (!(await renewMailboxPassword(db, sealer, account, savedAt))) {
       return { feedback: failure("CHANGED_MEANWHILE"), status: 409 };
     }
@@ -324,6 +329,10 @@ export function registerChannels(app: Hono<AdminEnv>, deps: ChannelsDependencies
     const refused = await deps.checkOwnPassword(c, form.confirm);
     if (refused !== undefined) {
       return showEmail(c, failure(refused), statusOf(refused), typed, false);
+    }
+    // Typed for the mailbox that the page showed: it must not be sent to the server of another one.
+    if (form.savedAt !== savedAt?.toISOString()) {
+      return showEmail(c, failure("CHANGED_MEANWHILE"), 409, typed, false);
     }
     const problem = await plugMailbox(c, account.data, true, savedAt);
     return problem === undefined

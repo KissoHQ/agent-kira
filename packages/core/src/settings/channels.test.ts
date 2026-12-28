@@ -26,6 +26,13 @@ const email = emailAccountInput.parse({
   password: "abcd efgh ijkl mnop",
 });
 
+const saveMailbox = async (options: Partial<typeof email.options>) => {
+  const account = { ...email, options: { ...email.options, ...options } };
+  await saveChannelAccount(getAppDatabase(), sealer, "EMAIL", account);
+  const { EMAIL } = await openChannelAccounts(getServerDatabase(), sealer);
+  return EMAIL?.kind === "ACCOUNT" ? EMAIL.answersSince : undefined;
+};
+
 describe("the accounts of the channels", () => {
   it("are saved by the web interface and opened by the server", async () => {
     await saveChannelAccount(getAppDatabase(), sealer, "SLACK", slack);
@@ -100,9 +107,21 @@ describe("the accounts of the channels", () => {
     await saveChannelAccount(getAppDatabase(), sealer, "SLACK", slack);
     expect(await since("SLACK")).toEqual(pluggedAgain);
 
+    // Instead of another mailbox, given by the installation.
     const another = { isAnotherAccount: true };
     await saveChannelAccount(getAppDatabase(), sealer, "EMAIL", email, another);
     expect(await since("EMAIL")).toBeInstanceOf(Date);
+  });
+
+  it("goes on in the same mailbox given again, and starts afresh in another one", async () => {
+    expect(await saveMailbox({})).toBeNull();
+    expect(await saveMailbox({ smtpHost: "smtp2.exemple.fr" })).toBeNull();
+    const other = await saveMailbox({ address: "autre@exemple.fr" });
+    expect(other).toBeInstanceOf(Date);
+    expect(await saveMailbox({ address: "autre@exemple.fr" })).toEqual(other);
+    expect(
+      await saveMailbox({ address: "autre@exemple.fr", imapHost: "imap2.exemple.fr" }),
+    ).not.toEqual(other);
   });
 
   it("take a new password only for the mailbox that is still plugged in", async () => {

@@ -114,6 +114,7 @@ export interface EmailPage {
   status: ChannelStatus;
   // The account given in the web interface, but for its password.
   saved: EmailOptions | undefined;
+  savedAt: Date | undefined;
   provider: Provider;
   fields: MailboxFields;
   canSave: boolean;
@@ -139,7 +140,7 @@ const todo = (provider: Provider | undefined): Record<ChannelProblem, string> =>
 };
 
 export function emailPage(view: ViewContext, page: EmailPage, feedback: Feedback = {}): Fragment {
-  const { status, saved, canSave, isChoosing } = page;
+  const { status, saved, savedAt, canSave, isChoosing } = page;
   const isOff = status.kind === "OFF";
   return adminPage(
     view,
@@ -180,6 +181,7 @@ export function emailPage(view: ViewContext, page: EmailPage, feedback: Feedback
                         : ""
                     }
                     <form method="post" action="/admin/channels/email/password">
+                      <input type="hidden" name="savedAt" value="${savedAt?.toISOString() ?? ""}" />
                       ${passwordOf(saved.provider, true)} ${confirmField}
                       <button class="primary" type="submit">Tester et remplacer</button>
                     </form>`

@@ -91,13 +91,26 @@ const seal = <Channel extends AccountChannel>(
   { options, keys }: ChannelAccounts[Channel],
 ) => sealer.seal(JSON.stringify(keys), sealingContext(channel, options));
 
-// Plugs the channel in. After it was unplugged, or into another account, the agent leaves to the team
-// what was written before.
+// Whether the account saved before reads the same messages: the server that sends can change.
+const isSameAccount = (options: Partial<EmailOptions>) =>
+  and(
+    channelSettings.hasKeys,
+    options.address === undefined
+      ? undefined
+      : sql`${channelSettings.options} ->> 'address' = ${options.address}`,
+    options.imapHost === undefined
+      ? undefined
+      : sql`${channelSettings.options} ->> 'imapHost' = ${options.imapHost}`,
+  );
+
+// Plugs the channel in. After it was unplugged, or into another mailbox, the agent leaves to the team
+// what was written before. Another Slack workspace is only known once the server connects to it.
 export async function saveChannelAccount<Channel extends AccountChannel>(
   db: Database,
   sealer: Sealer,
   channel: Channel,
   account: ChannelAccounts[Channel],
+  // Whether it takes the place of another account, given by the installation.
   { isAnotherAccount = false }: { isAnotherAccount?: boolean } = {},
 ): Promise<void> {
   const now = new Date();
@@ -113,9 +126,7 @@ export async function saveChannelAccount<Channel extends AccountChannel>(
       target: channelSettings.channel,
       set: {
         ...values,
-        answersSince: isAnotherAccount
-          ? now
-          : sql`case when ${channelSettings.hasKeys} then ${channelSettings.answersSince} else ${now.toISOString()}::timestamptz end`,
+        answersSince: sql`case when ${isSameAccount(account.options)} then ${channelSettings.answersSince} else ${now.toISOString()}::timestamptz end`,
       },
     });
 }

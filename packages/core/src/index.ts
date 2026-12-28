@@ -367,4 +367,5 @@ export {
   type OpenedMailbox,
   saveAccountMailbox,
 } from "./settings/account-mailbox.ts";
+export { slackAppLink } from "./settings/slack-app.ts";
 export { isRefusedMailbox, isRefusedSlackKey } from "./settings/refusals.ts";

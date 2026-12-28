@@ -432,11 +432,11 @@ pnpm demo:widget
 The agent connects to Slack in Socket Mode: the server opens the connection, so no public address or tunnel is needed. Use a test workspace, never a company workspace with real data.
 
 1. Create a free workspace at [slack.com/get-started](https://slack.com/get-started#/createnew).
-2. At [api.slack.com/apps](https://api.slack.com/apps), select **Create New App**, then **From a manifest**, choose the workspace, and paste the content of [`apps/server/slack-app-manifest.yaml`](apps/server/slack-app-manifest.yaml).
+2. At [api.slack.com/apps](https://api.slack.com/apps), select **Create New App**, then **From a manifest**, choose the workspace, and paste the content of [`packages/core/slack-app-manifest.yaml`](packages/core/slack-app-manifest.yaml).
 3. In **Basic Information**, under **App-Level Tokens**, generate a token with the `connections:write` scope, and set it as `SLACK_APP_TOKEN` in `.env`.
 4. In **Install App**, install the app to the workspace, and set the **Bot User OAuth Token** as `SLACK_BOT_TOKEN` in `.env`.
 5. Start the server with `pnpm dev`. The log shows `Slack adapter listening`.
-6. In Slack, invite the bot to a channel with `/invite @Request agent`, then mention it, or send it a direct message.
+6. In Slack, invite the bot to a channel with `/invite @KIRA`, then mention it, or send it a direct message.
 
 The agent handles mentions, in a channel or a group conversation it was added to, direct messages, messages with a file, and replies in the threads it already takes part in, from people who already wrote to it there: a colleague who answers in the thread without naming the agent is not handled. It ignores the other messages of a channel, without storing them. It adds 👀 to a message it handles, then answers in its thread, usually 2 to 7 minutes later on a CPU. Its answers are posted as plain text: they cannot notify a channel or hide a link.
 
@@ -584,7 +584,6 @@ agent-kira/
 │   │   │   └── lib/                Settings, turn of the session, tools and what they did
 │   │   └── test/                   The agent of the tests, with a scripted model, and its setup
 │   └── server/                     Server: channels, classification, answer check, delivery
-│       ├── slack-app-manifest.yaml Settings of the Slack app
 │       ├── scripts/demo-email.ts   Sends a demonstration email and waits for the answer
 │       ├── scripts/demo-widget.ts  Demo page of a customer portal that embeds the widget
 │       ├── eval/                   Fictitious messages to measure the agent with the real model
@@ -644,6 +643,7 @@ agent-kira/
 ├── packages/
 │   └── core/                       Business core, independent of any channel
 │       ├── drizzle/                SQL migrations, generated from the schema
+│       ├── slack-app-manifest.yaml Settings of the Slack app
 │       ├── eval/                   Labeled messages to measure the classifier
 │       ├── scripts/                Migration, demo data, team accounts, contacts, knowledge base, erasure, purge and evaluation commands
 │       ├── src/

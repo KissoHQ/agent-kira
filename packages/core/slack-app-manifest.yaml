@@ -1,7 +1,7 @@
-# Slack app for the request agent, in Socket Mode: the server opens the connection to Slack, so no
-# public URL is needed. Create the app from this manifest at https://api.slack.com/apps.
+# Slack app of KIRA, in Socket Mode: the server opens the connection to Slack, so no public URL is needed.
+# The web interface opens Slack with this manifest already filled in (Administration > Canaux > Slack).
 display_information:
-  name: Request agent
+  name: KIRA
   description: Files, finds and follows requests about the company's projects.
 features:
   app_home:
@@ -10,7 +10,7 @@ features:
     messages_tab_enabled: true
     messages_tab_read_only_enabled: false
   bot_user:
-    display_name: request-agent
+    display_name: KIRA
     always_online: true
 oauth_config:
   scopes:

@@ -526,7 +526,15 @@ describe("an invitation", () => {
     });
 
     const token = await invite(dana, by);
-    await getDatabase().insert(contacts).values({ email: dana, name: "Dana" });
+    // Writing to the agent does not end an invitation; being added as a contact of a client does.
+    await getDatabase()
+      .insert(contacts)
+      .values({ email: dana, name: "Dana", selfRegistered: true });
+    expect(await listInvitations(db)).toHaveLength(1);
+    await getDatabase()
+      .update(contacts)
+      .set({ selfRegistered: false })
+      .where(eq(contacts.email, dana));
     expect(await listInvitations(db)).toHaveLength(0);
     expect(await useStaffLink(db, token, chosen)).toBeUndefined();
     expect(await inviteStaff(db, { ...input, email: dana }, by)).toEqual({

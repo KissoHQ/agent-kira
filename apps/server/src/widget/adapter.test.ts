@@ -26,6 +26,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { streamedRequest, streamOf } from "../../test/streamed-request.ts";
 import { failingWhen } from "../../test/failing-database.ts";
+import { agentRates } from "../agent-quota.ts";
 import type { HandledMessage } from "../agent/handle-message.ts";
 import {
   conversationHeader,
@@ -398,6 +399,26 @@ describe("the widget channel", () => {
     ]);
   });
 
+  it("recognizes a signed person the team did not add, within the limits of the strangers", async () => {
+    const widget = await widgetFor();
+    const { max } = agentRates.stranger;
+    for (let index = 0; index <= max; index += 1) {
+      // oxlint-disable-next-line no-await-in-loop
+      await widget.app.request(
+        "/widget/messages",
+        newMessage({ kind: "QUESTION", text: "Bonjour", ...signed("paul@globex.example") }),
+        // Each message from another network address, which has a limit of its own.
+        fromAddress(`203.0.113.${index}`),
+      );
+      // oxlint-disable-next-line no-await-in-loop
+      await widget.idle();
+    }
+
+    expect(widget.inputs.map((input) => input.trust)).toEqual(
+      Array.from({ length: max }, () => "VERIFIED"),
+    );
+  });
+
   it("keeps the person and the trust of the conversation for a reply", async () => {
     const widget = await widgetFor();
     const token = await conversationOf(
@@ -601,6 +622,25 @@ describe("the widget channel", () => {
     expect((await send("203.0.113.7", { ...signed(), email: "eve@evil.example" })).status).toBe(
       503,
     );
+  });
+
+  it("never makes a client of the team wait for the other accounts of the site", async () => {
+    const widget = await widgetFor(() => new Promise(() => undefined));
+    const send = (email: string) =>
+      widget.app.request(
+        "/widget/messages",
+        placed(
+          announced(newMessage({ kind: "QUESTION", text: "Bonjour", ...signed(email) })),
+          signed(email),
+        ),
+        fromAddress("203.0.113.7"),
+      );
+    await Promise.all(
+      Array.from({ length: maxWaitingMessages }, async (_, index) => send(`${index}@open.example`)),
+    );
+
+    expect((await send("one.more@open.example")).status).toBe(503);
+    expect((await send(bruno)).status).toBe(202);
   });
 
   it("lets the colleagues of one company write together from one network address", async () => {

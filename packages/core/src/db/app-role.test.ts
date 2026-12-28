@@ -78,6 +78,23 @@ describe("application role", () => {
     await expect(getAppDatabase().delete(projectChannels)).resolves.toBeDefined();
   });
 
+  it("cannot remove a contact who has a request", async () => {
+    const [contact] = await getAppDatabase()
+      .insert(contacts)
+      .values({ email: "paul@acme.example" })
+      .returning({ id: contacts.id });
+    await getAppDatabase().insert(requests).values({
+      type: "BUG",
+      title: "Panne",
+      sourceChannel: "EMAIL",
+      requesterContactId: contact?.id,
+    });
+
+    await expect(getAppDatabase().delete(contacts)).rejects.toMatchObject({
+      cause: { code: "23503" },
+    });
+  });
+
   it("cannot rewrite the history", async () => {
     await insertRequestWithEvent();
 
@@ -212,6 +229,14 @@ describe("role of the agent server", () => {
     await expect(db.select().from(staffLinks)).rejects.toMatchObject(permissionDenied);
     await expect(
       db.insert(contacts).values({ email: "intruder@evil.example" }),
+    ).rejects.toMatchObject(permissionDenied);
+    await expect(db.update(contacts).set({ disabledAt: null })).rejects.toMatchObject(
+      permissionDenied,
+    );
+    await expect(
+      db.execute(
+        sql`insert into contacts (email, organization_id) values ('a@evil.example', null)`,
+      ),
     ).rejects.toMatchObject(permissionDenied);
   });
 

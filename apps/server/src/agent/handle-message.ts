@@ -26,6 +26,7 @@ import {
   maxAnswerRetries,
   parseReference,
   prepareTurn,
+  recognizeSender,
   type RequestView,
   type ToolOutcome,
   type TurnInput,
@@ -304,12 +305,13 @@ export async function handleMessage(
   settings: HandlingSettings,
 ): Promise<HandledMessage> {
   const classified = await classifyTurn(db, await prepareTurn(db, input), settings);
-  const turn = await assessDuplicate(db, classified, settings.judgeDuplicate);
+  const assessed = await assessDuplicate(db, classified, settings.judgeDuplicate);
   // Thanks or an advertisement needs no action: the agent is not run, which saves its calls. A
   // question gets an answer, even when it is not a request.
-  if (isNotARequest(turn) && !asksAQuestion(turn.messageText)) {
+  if (isNotARequest(assessed) && !asksAQuestion(assessed.messageText)) {
     return { reply: null, filedBySystem: false };
   }
+  const turn = await recognizeSender(db, assessed, input);
   const information = await describeTurn(db, turn, settings.timeZone ?? defaultTimeZone);
   const names = namesIn(information);
   const request: AgentTurnRequest = {

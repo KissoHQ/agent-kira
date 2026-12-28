@@ -11,6 +11,7 @@ import {
   readConversation,
   storeInboundMessage,
   storeOutboundMessage,
+  canVouchFor,
   worksOnProjectByEmail,
 } from "@request-agent/core";
 import { type Context, Hono } from "hono";
@@ -126,7 +127,13 @@ export const quotaRecountIntervalMs = 60 * 1000;
 
 // Kept with each message, so a reply and a message handled again after a restart keep the trust
 // and the project of the conversation.
-const rawSchema = z.object({ verified: z.boolean(), project: z.string().nullable() });
+const rawSchema = z.object({
+  verified: z.boolean(),
+  project: z.string().nullable(),
+  // Whether the team linked the person to the project. Absent from the messages of the version before,
+  // which verified nobody else.
+  isKnown: z.boolean().optional(),
+});
 type WidgetRaw = z.infer<typeof rawSchema>;
 
 // What the agent needs of a stored message to handle it and to answer it.
@@ -219,6 +226,7 @@ export async function createWidgetApp(options: WidgetOptions) {
   const trustProxy = options.trustProxy ?? false;
   const readLimiter = createRateLimiter(readRate);
   const known = createPlaces();
+  const vouchedFor = createPlaces();
   const strangers = createPlaces();
   const isOver = (lastMessageAt: Date) =>
     now().getTime() - lastMessageAt.getTime() >= conversationLifetimeMs;
@@ -228,8 +236,8 @@ export async function createWidgetApp(options: WidgetOptions) {
   let measuredAt = now().getTime();
 
   // A person is verified only by a valid signature of the application of the project, for someone
-  // who works on that project: an email typed in the widget proves nothing, and an application
-  // cannot vouch for the people of another client.
+  // who works on that project or whom the team did not add: an email typed in the widget proves
+  // nothing, and an application cannot vouch for the people of another client.
   async function isVerified(person: {
     email: string;
     project: string | null;
@@ -243,7 +251,14 @@ export async function createWidgetApp(options: WidgetOptions) {
     if (!verifyIdentity(options.identitySecrets, { email, project, expires, signature }, now())) {
       return false;
     }
-    return worksOnProjectByEmail(db, email, project);
+    return canVouchFor(db, email, project);
+  }
+
+  // What is kept with a message. Only the people the team knows escape the limits of the strangers.
+  async function rawOf(verified: boolean, project: string | null, email: string) {
+    const isKnown =
+      verified && project !== null && (await worksOnProjectByEmail(db, email, project));
+    return { verified, project, isKnown };
   }
 
   // The place each waiting message holds.
@@ -256,9 +271,9 @@ export async function createWidgetApp(options: WidgetOptions) {
       const { success, data } = rawSchema.safeParse(raw);
       return success ? { ...data, externalId, conversation } : undefined;
     },
-    // Decided when the message arrived. A verified person is a contact of the project.
-    identify: ({ verified }) =>
-      Promise.resolve({ trust: verified ? "VERIFIED" : "UNVERIFIED", isKnown: verified }),
+    // Decided when the message arrived.
+    identify: ({ verified, isKnown = verified }) =>
+      Promise.resolve({ trust: verified ? "VERIFIED" : "UNVERIFIED", isKnown }),
     channelAddress: ({ project }) => project,
     // Writes the answer into the conversation, where the widget reads it.
     answer: ({ message, reply }) => {
@@ -442,13 +457,16 @@ export async function createWidgetApp(options: WidgetOptions) {
   }
 
   // Where a message waits: a person an application vouches for is counted by their email, since a
-  // whole company can share one address, and anyone else by their address.
+  // whole company can share one address, and anyone else by their address. Those the team does not know
+  // are counted apart: accounts made on an open site cannot take the places of its real clients.
   async function placeFor(c: Context<Env>): Promise<Place & { sender: string }> {
     const fields = Object.fromEntries(new URLSearchParams(c.req.header(identityHeader) ?? ""));
     const { success, data } = identityFields.safeParse(fields);
-    return success && (await isVerified(data))
-      ? { among: known, sender: data.email }
-      : { among: strangers, sender: clientAddress(c, trustProxy) };
+    if (!success || !(await isVerified(data))) {
+      return { among: strangers, sender: clientAddress(c, trustProxy) };
+    }
+    const isKnown = await worksOnProjectByEmail(db, data.email, data.project);
+    return { among: isKnown ? known : vouchedFor, sender: data.email };
   }
 
   // Lets a new message in when it is not too large, its sender has not written too much, a place is
@@ -565,7 +583,7 @@ export async function createWidgetApp(options: WidgetOptions) {
         text: form.data.text,
         subject: subjects[form.data.kind],
         sender: email,
-        raw: { verified, project },
+        raw: await rawOf(verified, project, email),
       },
       files,
     );
@@ -613,7 +631,7 @@ export async function createWidgetApp(options: WidgetOptions) {
         text: form.data.text,
         subject: null,
         sender: origin.sender,
-        raw: { verified, project: raw.data.project },
+        raw: await rawOf(verified, raw.data.project, origin.sender),
       },
       files,
     );

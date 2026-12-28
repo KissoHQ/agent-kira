@@ -113,6 +113,9 @@ export const contacts = pgTable(
     email: text("email").unique(),
     slackUserId: text("slack_user_id").unique(),
     role: text("role"),
+    // Added by the agent at the first message of a person whose channel proved who they are, and not
+    // yet saved by the team: they only reach the requests they made.
+    selfRegistered: boolean("self_registered").notNull().default(false),
     // A disabled contact, such as a person who left the client, is treated as an unknown sender.
     disabledAt: timestamp("disabled_at", { withTimezone: true }),
     createdAt: createdAt(),

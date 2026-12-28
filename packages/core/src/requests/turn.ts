@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import type { Database } from "../db/client.ts";
 import { contacts, messages, projectChannels, projectContacts, projects } from "../db/schema.ts";
@@ -15,7 +15,7 @@ export type Trust = "VERIFIED" | "UNVERIFIED";
 export const reaches = ["PROJECTS", "OWN", "OWN_ON_SITE"] as const;
 export type Reach = (typeof reaches)[number];
 
-// Who the agent acts for while it handles one message. Only a verified, known contact has rights.
+// Who the agent acts for while it handles one message. Only a verified sender has rights.
 export type Actor =
   // In the widget, the projects are only the one of the site, whatever else the contact works on.
   | { kind: "contact"; contactId: string; projectIds: string[]; reach: Reach }
@@ -50,6 +50,12 @@ const reachOf: Record<Channel, Reach> = {
   WIDGET: "OWN_ON_SITE",
 };
 
+const identityColumn = (channel: Channel) =>
+  channel === "SLACK" ? contacts.slackUserId : contacts.email;
+
+const identityOf = (channel: Channel, sender: string): string =>
+  channel === "SLACK" ? sender : sender.toLowerCase();
+
 async function resolveActor(
   db: Database,
   channel: Channel,
@@ -59,17 +65,28 @@ async function resolveActor(
   if (trust !== "VERIFIED") {
     return { kind: "anonymous" };
   }
-  const identity =
-    channel === "SLACK"
-      ? eq(contacts.slackUserId, sender)
-      : eq(contacts.email, sender.toLowerCase());
-  // A disabled contact, such as a person who left the client, is treated as an unknown sender.
+  // A disabled contact, such as a person who left the client, is treated as an unverified sender.
   const [contact] = await db
-    .select({ id: contacts.id })
+    .select({ id: contacts.id, selfRegistered: contacts.selfRegistered })
     .from(contacts)
-    .where(and(identity, isNull(contacts.disabledAt)));
+    .where(
+      and(eq(identityColumn(channel), identityOf(channel, sender)), isNull(contacts.disabledAt)),
+    );
   if (contact === undefined) {
     return { kind: "anonymous" };
+  }
+  // The application of a site vouches for the people the team did not add: they are at home there.
+  if (channel === "WIDGET" && contact.selfRegistered && channelAddress !== null) {
+    const [site] = await db
+      .select({ id: projects.id })
+      .from(projects)
+      .where(and(eq(projects.key, channelAddress), isNull(projects.archivedAt)));
+    return {
+      kind: "contact",
+      contactId: contact.id,
+      projectIds: site === undefined ? [] : [site.id],
+      reach: reachOf[channel],
+    };
   }
   // An archived project is no longer one the contact works on: nothing new is filed under it.
   const links = await db
@@ -208,6 +225,37 @@ export async function prepareTurn(db: Database, input: TurnInput): Promise<Turn>
   const text = `${message.subject ?? ""}\n${message.bodyText}`;
   const project = await identifyProject(db, actor, message.channel, input.channelAddress, text);
   return { actor, messageId: input.messageId, project };
+}
+
+// Adds to the contacts a sender whose channel proved who they are, once their message is known to need an
+// answer: they can then ask about the requests they made, without the team adding them first. An
+// advertisement, or a message beyond the limits, adds nobody.
+export async function recognizeSender<T extends Turn>(
+  db: Database,
+  turn: T,
+  input: TurnInput,
+): Promise<T> {
+  if (turn.actor.kind !== "anonymous" || input.trust !== "VERIFIED") {
+    return turn;
+  }
+  await db.transaction(async (tx) => {
+    // Locked and still to handle: an erasure of the person meanwhile is not undone.
+    const [message] = await tx
+      .select({ channel: messages.channel, sender: messages.sender })
+      .from(messages)
+      .where(and(eq(messages.id, turn.messageId), isNull(messages.handledAt)))
+      .for("update");
+    if (message === undefined) {
+      return;
+    }
+    const { channel, sender } = message;
+    // The server may only fill these columns, so it is written without the others. Two first messages
+    // may be handled at the same time, and a disabled contact stays as it is.
+    await tx.execute(
+      sql`insert into ${contacts} (${sql.identifier(identityColumn(channel).name)}, ${sql.identifier(contacts.selfRegistered.name)}) values (${identityOf(channel, sender)}, true) on conflict do nothing`,
+    );
+  });
+  return { ...turn, ...(await prepareTurn(db, input)) };
 }
 
 // Projects a new request of this turn may be filed under: the projects of the contact, plus the

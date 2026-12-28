@@ -48,6 +48,7 @@ Add one script tag to the pages of the application:
 The server of the application, never the browser, computes the signature for the person signed in, each time it renders a page:
 
 - `email`: the address of the person, in lower case;
+- `email` must be an address that the application verified, such as with a confirmation link: the person who has it sees the requests made with it;
 - `expires`: a Unix time in seconds, at most 24 hours ahead;
 - `signature`: the HMAC-SHA256, in hexadecimal, of the email, a line break, the project key in capitals, a line break and the expiry, with the secret of that project in `WIDGET_IDENTITY_SECRETS`.
 
@@ -64,11 +65,13 @@ const signature = createHmac("sha256", process.env.PORTAL_WIDGET_SECRET)
   .digest("hex");
 ```
 
-The agent then recognizes the person as a verified contact, as for an email whose sender is verified. In the widget, the agent knows only the project of the site: it answers about the requests that this person made for that project, and with the help articles of that project. The person is unverified, and their message filed for a review, when:
+The agent then recognizes the person, as for an email whose sender is verified. In the widget, the agent knows only the project of the site: it answers about the requests that this person made for that project, and with the help articles of that project. The person is unverified, and their message filed for a review, when:
 
 - the signature is missing, wrong or expired;
 - it was made with the secret of another project, so an application cannot vouch for the people of another client;
-- the person does not work on the project of the application.
+- the team added the person, but not to the project of the application, or disabled them.
+
+A person the team did not add is recognized too: the agent adds them to the contacts at their first request or question, and they keep the limits of the strangers until the team saves their contact.
 
 The widget signs every message again with the attributes of the page, replies included. A reply without a valid signature for the same person is unverified, even in a conversation that started verified: someone else on the same computer cannot write in their name. Each person signed in has their own list of conversations in the browser.
 

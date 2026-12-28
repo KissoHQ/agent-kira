@@ -2,14 +2,21 @@ import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { alice, bruno, chloeSlackId, storeMessage } from "../../test/fixtures.ts";
-import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
+import { useAppTestDatabase, useServerTestDatabase, useTestDatabase } from "../../test/database.ts";
 import { contacts, messages, projectChannels, projects } from "../db/schema.ts";
 import { seedDatabase } from "../db/seed.ts";
 import { describeContact, describeProject } from "./queries.ts";
-import { dedicatedAddresses, prepareTurn, projectsByAddress, type Trust } from "./turn.ts";
+import {
+  dedicatedAddresses,
+  prepareTurn,
+  projectsByAddress,
+  recognizeSender,
+  type Trust,
+} from "./turn.ts";
 
 const getDatabase = useTestDatabase();
 const getAppDatabase = useAppTestDatabase();
+const getServerDatabase = useServerTestDatabase();
 
 beforeEach(async () => {
   await seedDatabase(getDatabase());
@@ -22,6 +29,17 @@ async function turnFor(
 ) {
   const messageId = await storeMessage(getDatabase(), message);
   return prepareTurn(getAppDatabase(), { messageId, trust, channelAddress });
+}
+
+// The same, for a message known to need an answer, with the rights of the server.
+async function recognized(
+  messageId: string,
+  trust: Trust = "VERIFIED",
+  site: string | null = null,
+) {
+  const db = getServerDatabase();
+  const input = { messageId, trust, channelAddress: site };
+  return recognizeSender(db, await prepareTurn(db, input), input);
 }
 
 async function authorOf(messageId: string) {
@@ -109,10 +127,78 @@ describe("prepareTurn: who the agent acts for", () => {
     });
   });
 
-  it("gives no rights to a verified but unknown sender", async () => {
-    const turn = await turnFor({ sender: "someone@unknown.example", bodyText: "Bonjour" });
+  it("adds a verified sender at their first message, once, with no project", async () => {
+    const paul = "Paul@Unknown.example";
+    const ids = [
+      await storeMessage(getDatabase(), { sender: paul, bodyText: "Bonjour" }),
+      await storeMessage(getDatabase(), { sender: paul, bodyText: "Encore moi" }),
+    ];
+    const turns = await Promise.all(ids.map((messageId) => recognized(messageId)));
 
-    expect(turn.actor).toEqual({ kind: "anonymous" });
+    const added = await getDatabase()
+      .select()
+      .from(contacts)
+      .where(eq(contacts.email, paul.toLowerCase()));
+    expect(added).toMatchObject([{ selfRegistered: true, name: null, organizationId: null }]);
+    const actor = { kind: "contact", contactId: added[0]?.id, projectIds: [], reach: "OWN" };
+    expect(turns.map((turn) => turn.actor)).toEqual([actor, actor]);
+  });
+
+  it("adds a member of the Slack workspace by their Slack ID", async () => {
+    const message = { channel: "SLACK", sender: "U0PAUL", bodyText: "Bonjour" } as const;
+    const turn = await recognized(await storeMessage(getDatabase(), message));
+
+    const [added] = await getDatabase()
+      .select()
+      .from(contacts)
+      .where(eq(contacts.slackUserId, "U0PAUL"));
+    expect(added).toMatchObject({ selfRegistered: true, email: null });
+    expect(turn.actor).toMatchObject({ kind: "contact", contactId: added?.id, projectIds: [] });
+  });
+
+  it("adds nobody whose channel proved nothing, or whose message is only read", async () => {
+    const before = await getDatabase().$count(contacts);
+    const message = { sender: "paul@unknown.example", bodyText: "Bonjour" };
+
+    const turns = [
+      await recognized(await storeMessage(getDatabase(), message), "UNVERIFIED"),
+      await turnFor(message),
+    ];
+    expect(turns.map((turn) => turn.actor)).toEqual([{ kind: "anonymous" }, { kind: "anonymous" }]);
+    expect(await getDatabase().$count(contacts)).toBe(before);
+  });
+
+  it("adds neither a disabled contact again, nor a person erased meanwhile", async () => {
+    await getDatabase()
+      .update(contacts)
+      .set({ disabledAt: new Date() })
+      .where(eq(contacts.email, alice));
+    const before = await getDatabase().$count(contacts);
+    const disabled = await storeMessage(getDatabase(), { sender: alice, bodyText: "Bonjour" });
+    const erased = await storeMessage(getDatabase(), { sender: "erased", bodyText: "" });
+    await getDatabase()
+      .update(messages)
+      .set({ handledAt: new Date() })
+      .where(eq(messages.id, erased));
+
+    expect((await recognized(disabled)).actor).toEqual({ kind: "anonymous" });
+    expect((await recognized(erased)).actor).toEqual({ kind: "anonymous" });
+    expect(await getDatabase().$count(contacts)).toBe(before);
+  });
+
+  it("gives a person the agent added the project of the site they write from, and no other", async () => {
+    const message = { channel: "WIDGET", sender: "paul@unknown.example", bodyText: "Hi" } as const;
+    const [portal] = await getDatabase()
+      .select({ id: projects.id })
+      .from(projects)
+      .where(eq(projects.key, "PORTAL"));
+
+    const turn = await recognized(await storeMessage(getDatabase(), message), "VERIFIED", "PORTAL");
+    expect(turn.actor).toMatchObject({ projectIds: [portal?.id], reach: "OWN_ON_SITE" });
+
+    await getDatabase().update(projects).set({ archivedAt: new Date() });
+    const archived = await turnFor(message, "VERIFIED", "PORTAL");
+    expect(archived.actor).toMatchObject({ projectIds: [] });
   });
 
   it("records a verified contact as the author of the message, and nobody else", async () => {

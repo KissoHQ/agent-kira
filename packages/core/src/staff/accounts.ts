@@ -1,6 +1,7 @@
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, not, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { absorbUnmanaged, isUnmanaged } from "../contacts/unmanaged.ts";
 import type { Database, Transaction } from "../db/client.ts";
 import { isUniqueViolation } from "../db/errors.ts";
 import { contacts, staffAccounts, staffRole } from "../db/schema.ts";
@@ -77,7 +78,10 @@ export async function storeAccount(tx: Transaction, account: StoredAccount): Pro
   const [contact] = await tx
     .insert(contacts)
     .values({ email, name })
-    .onConflictDoUpdate({ target: contacts.email, set: { name: sql`excluded.name` } })
+    .onConflictDoUpdate({
+      target: contacts.email,
+      set: { name: sql`excluded.name`, selfRegistered: false },
+    })
     .returning({ id: contacts.id });
   if (contact === undefined) {
     throw new Error("The contact of the account was not stored");
@@ -107,7 +111,7 @@ export async function newAccountRefusal(
     .select({ staff: staffAccounts.contactId })
     .from(contacts)
     .leftJoin(staffAccounts, eq(staffAccounts.contactId, contacts.id))
-    .where(eq(contacts.email, email));
+    .where(and(eq(contacts.email, email), not(isUnmanaged)));
   if (existing === undefined) {
     return undefined;
   }
@@ -137,7 +141,11 @@ export async function addAccount(
   const [contact] = await tx
     .insert(contacts)
     .values({ email, name })
-    .onConflictDoNothing({ target: contacts.email })
+    .onConflictDoUpdate({
+      target: contacts.email,
+      set: { name: sql`excluded.name`, selfRegistered: false },
+      setWhere: isUnmanaged,
+    })
     .returning({ id: contacts.id });
   if (contact === undefined) {
     return fail((await newAccountRefusal(tx, email)) ?? "IDENTITY_TAKEN");
@@ -175,6 +183,7 @@ export async function setStaffIdentity(
       }
       if (current.email !== input.email) {
         await endPasswordLinks(tx, contactId);
+        await absorbUnmanaged(tx, contactId, { email: input.email });
       }
       await tx
         .update(contacts)

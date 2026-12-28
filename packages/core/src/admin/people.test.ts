@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
 import { alice, storeMessage } from "../../test/fixtures.ts";
-import { projects } from "../db/schema.ts";
+import { contacts, messages, projects, requests } from "../db/schema.ts";
 import { seedDatabase } from "../db/seed.ts";
 import { prepareTurn } from "../requests/turn.ts";
 import { saveStaffAccount, staffAccountInput } from "../staff/accounts.ts";
@@ -36,6 +36,8 @@ async function aliceRow() {
   }
   return row;
 }
+
+const save = (input: object) => saveContactRow(getAppDatabase(), contactAdminInput.parse(input));
 
 describe("contacts", () => {
   it("lists the contacts with their client and projects", async () => {
@@ -99,6 +101,79 @@ describe("contacts", () => {
       contactId: before.id,
       projectIds: [await projectId("SHOP")],
       reach: "OWN",
+    });
+  });
+
+  it("completes the contact the agent already added, whose requests stay theirs", async () => {
+    const db = getAppDatabase();
+    const [paul] = await getDatabase()
+      .insert(contacts)
+      .values({ slackUserId: "U0PAUL", selfRegistered: true })
+      .returning({ id: contacts.id });
+    const input = contactAdminInput.parse({
+      email: "paul@acme.example",
+      slackUserId: "U0PAUL",
+      projectIds: [await projectId("SHOP")],
+    });
+
+    expect(await saveContactRow(db, input)).toEqual({ ok: true, value: paul?.id });
+    expect((await listContactRows(db)).find((row) => row.id === paul?.id)).toMatchObject({
+      email: "paul@acme.example",
+      projectKeys: ["SHOP"],
+      selfRegistered: false,
+    });
+    // It is now a contact like the others.
+    expect(await saveContactRow(db, input)).toEqual({ ok: false, error: "IDENTITY_TAKEN" });
+  });
+
+  it("gives the requests of the contacts the agent added to the one of the person", async () => {
+    const { id } = await aliceRow();
+    const [slack] = await getDatabase()
+      .insert(contacts)
+      .values({ slackUserId: "U0ALICE", selfRegistered: true })
+      .returning({ id: contacts.id });
+    const messageId = await storeMessage(getDatabase(), { sender: "U0ALICE", bodyText: "Panne" });
+    await getDatabase()
+      .update(messages)
+      .set({ authorContactId: slack?.id })
+      .where(eq(messages.id, messageId));
+    const updatedAt = new Date("2026-01-01T00:00:00Z");
+    await getDatabase().insert(requests).values({
+      type: "BUG",
+      title: "Panne",
+      sourceChannel: "SLACK",
+      requesterContactId: slack?.id,
+      updatedAt,
+    });
+
+    const input = contactAdminInput.parse({ email: alice, slackUserId: "U0ALICE" });
+    expect(await saveContactRow(getAppDatabase(), input, id)).toEqual({ ok: true, value: id });
+
+    expect(await getDatabase().select().from(requests)).toMatchObject([
+      { requesterContactId: id, updatedAt },
+    ]);
+    expect(await getDatabase().select().from(messages)).toMatchObject([{ authorContactId: id }]);
+    expect(await getDatabase().$count(contacts, eq(contacts.id, slack?.id ?? ""))).toBe(0);
+  });
+
+  it("makes one contact of the two the agent added, but takes no disabled one", async () => {
+    await getDatabase()
+      .insert(contacts)
+      .values([
+        { slackUserId: "U0PAUL", selfRegistered: true },
+        { email: "paul@acme.example", selfRegistered: true },
+        { email: "gone@acme.example", selfRegistered: true, disabledAt: new Date() },
+      ]);
+
+    const paul = { email: "paul@acme.example", slackUserId: "U0PAUL" };
+    expect(await save(paul)).toMatchObject({ ok: true });
+    expect(
+      (await listContactRows(getAppDatabase())).filter((row) => row.slackUserId === "U0PAUL"),
+    ).toMatchObject([{ email: "paul@acme.example", selfRegistered: false }]);
+    expect(await getDatabase().$count(contacts, eq(contacts.email, paul.email))).toBe(1);
+    expect(await save({ email: "gone@acme.example" })).toEqual({
+      ok: false,
+      error: "IDENTITY_TAKEN",
     });
   });
 

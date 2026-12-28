@@ -50,6 +50,9 @@ const signature = createHmac("sha256", process.env.KIRA_WIDGET_KEY)
   .update(\`\${email}\\n${projectKey}\\n\${expires}\`)
   .digest("hex");
 
+   N'envoyez que des adresses e-mail que votre site a vérifiées, par exemple avec un lien de
+   confirmation : KIRA montre ses demandes à la personne qui a cette adresse.
+
 3. Il les écrit dans le code de la bulle d'aide, à la place de EMAIL, EXPIRES et SIGNATURE :
 
 ${widgetCode(
@@ -118,9 +121,9 @@ function keyCard(site: WidgetSiteRow, page: WidgetPage): Fragment {
       donnée à l'installation.
     </p>
     <p class="muted">
-      KIRA reconnaît seulement les personnes inscrites dans
-      <a href="/admin/contacts">Contacts</a> pour le projet ${site.projectKey} : ajoutez-y vos
-      clients.
+      KIRA ajoute elle-même ces clients dans <a href="/admin/contacts">Contacts</a> à leur première
+      demande. Un contact enregistré par votre équipe n'est reconnu sur ce site que s'il a le projet
+      ${site.projectKey}.
     </p>
     ${
       site.hasKey

@@ -24,7 +24,7 @@ import {
   searchRequests,
 } from "./queries.ts";
 import { markDuplicate, reviewRequest } from "./review.ts";
-import { prepareTurn, type Trust, type Turn } from "./turn.ts";
+import { prepareTurn, recognizeSender, type Trust, type Turn } from "./turn.ts";
 
 const getDatabase = useTestDatabase();
 const getAppDatabase = useAppTestDatabase();
@@ -49,11 +49,13 @@ async function turnFor(
     bodyText: options.text ?? "Message",
     thread: options.thread,
   });
-  return prepareTurn(getAppDatabase(), {
+  const input = {
     messageId,
     trust: options.trust ?? "VERIFIED",
     channelAddress: options.site ?? null,
-  });
+  };
+  const db = getAppDatabase();
+  return recognizeSender(db, await prepareTurn(db, input), input);
 }
 
 // Files a request whose message was classified with the given values.
@@ -291,6 +293,29 @@ describe("a request that repeats the one of someone else", () => {
     expect(told).toContain(own);
     expect(told).not.toContain(original);
     expect(told).not.toMatch(/duplicate/i);
+  });
+});
+
+describe("a person the team did not add", () => {
+  it("follows the requests they made, and reaches those of nobody else", async () => {
+    const paul = "paul@unknown.example";
+    const own = await file(paul, { type: "BUG", title: "Bouton de paiement inopérant" });
+    const other = await file(alice, { type: "BUG", title: "Panier vidé", projectKey: "SHOP" });
+    const db = getAppDatabase();
+
+    const turn = await turnFor(paul, { text: "Où en est ma demande ?" });
+    expect(await listContactRequests(db, turn, { limit: 10 })).toMatchObject({
+      ok: true,
+      value: [{ reference: own, status: "NEW" }],
+    });
+    expect(await findRequest(db, turn, { reference: other })).toMatchObject({ ok: false });
+
+    const stranger = await turnFor("eve@evil.example");
+    expect(await listContactRequests(db, stranger, { limit: 10 })).toEqual({ ok: true, value: [] });
+    expect(await findRequest(db, stranger, { reference: own })).toMatchObject({ ok: false });
+    // Their address typed by someone else gives nothing.
+    const forged = await turnFor(paul, { trust: "UNVERIFIED" });
+    expect(await findRequest(db, forged, { reference: own })).toMatchObject({ ok: false });
   });
 });
 

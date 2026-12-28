@@ -1,6 +1,7 @@
 import { and, asc, eq, inArray, notExists } from "drizzle-orm";
 import { z } from "zod";
 
+import { absorbUnmanaged, findUnmanaged } from "../contacts/unmanaged.ts";
 import type { Database, Transaction } from "../db/client.ts";
 import { isForeignKeyViolation, isUniqueViolation } from "../db/errors.ts";
 import { contacts, organizations, projectContacts, projects, staffAccounts } from "../db/schema.ts";
@@ -66,6 +67,8 @@ export interface ContactRow {
   organization: string | null;
   projectIds: string[];
   projectKeys: string[];
+  // Added by the agent at their first message, and not yet saved by the team.
+  selfRegistered: boolean;
   disabled: boolean;
 }
 
@@ -79,12 +82,14 @@ export async function listContactRows(db: Database): Promise<ContactRow[]> {
         slackUserId: contacts.slackUserId,
         organizationId: contacts.organizationId,
         organization: organizations.name,
+        selfRegistered: contacts.selfRegistered,
         disabledAt: contacts.disabledAt,
       })
       .from(contacts)
       .leftJoin(organizations, eq(organizations.id, contacts.organizationId))
       .where(notStaff(db))
-      .orderBy(asc(contacts.email), asc(contacts.slackUserId)),
+      // Those of the team first: the agent may add many.
+      .orderBy(asc(contacts.selfRegistered), asc(contacts.email), asc(contacts.slackUserId)),
     db
       .select({ contactId: projectContacts.contactId, id: projects.id, key: projects.key })
       .from(projectContacts)
@@ -102,6 +107,7 @@ export async function listContactRows(db: Database): Promise<ContactRow[]> {
       organization: row.organization,
       projectIds: own.map((link) => link.id),
       projectKeys: own.map((link) => link.key),
+      selfRegistered: row.selfRegistered,
       disabled: row.disabledAt !== null,
     };
   });
@@ -139,14 +145,20 @@ export async function saveContactRow(
         name: input.name ?? null,
         slackUserId: input.slackUserId ?? null,
         organizationId: input.organizationId ?? null,
+        selfRegistered: false,
       };
+      // The contacts the agent added for this person are completed, so their requests stay theirs.
+      const savedId = id ?? (await findUnmanaged(tx, input));
+      if (savedId !== undefined) {
+        await absorbUnmanaged(tx, savedId, input);
+      }
       const [row] =
-        id === undefined
+        savedId === undefined
           ? await tx.insert(contacts).values(values).returning({ id: contacts.id })
           : await tx
               .update(contacts)
               .set(values)
-              .where(eq(contacts.id, id))
+              .where(eq(contacts.id, savedId))
               .returning({ id: contacts.id });
       if (row === undefined) {
         return fail("NOT_FOUND");

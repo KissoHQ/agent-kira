@@ -1,4 +1,4 @@
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, not, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database, Transaction } from "../db/client.ts";
@@ -77,7 +77,10 @@ export async function storeAccount(tx: Transaction, account: StoredAccount): Pro
   const [contact] = await tx
     .insert(contacts)
     .values({ email, name })
-    .onConflictDoUpdate({ target: contacts.email, set: { name: sql`excluded.name` } })
+    .onConflictDoUpdate({
+      target: contacts.email,
+      set: { name: sql`excluded.name`, selfRegistered: false },
+    })
     .returning({ id: contacts.id });
   if (contact === undefined) {
     throw new Error("The contact of the account was not stored");
@@ -98,6 +101,9 @@ export async function storeAccount(tx: Transaction, account: StoredAccount): Pro
 
 type NewAccountRefusal = "IDENTITY_TAKEN" | "CLIENT_CONTACT";
 
+// A person the agent added, and that nobody of the team saved nor disabled, may become a member.
+export const isUnmanaged = sql`(${contacts.selfRegistered} and ${contacts.disabledAt} is null)`;
+
 // Why an email cannot be the one of a new account: it is already a member, or a contact of a client.
 export async function newAccountRefusal(
   db: Database | Transaction,
@@ -107,7 +113,7 @@ export async function newAccountRefusal(
     .select({ staff: staffAccounts.contactId })
     .from(contacts)
     .leftJoin(staffAccounts, eq(staffAccounts.contactId, contacts.id))
-    .where(eq(contacts.email, email));
+    .where(and(eq(contacts.email, email), not(isUnmanaged)));
   if (existing === undefined) {
     return undefined;
   }
@@ -137,7 +143,11 @@ export async function addAccount(
   const [contact] = await tx
     .insert(contacts)
     .values({ email, name })
-    .onConflictDoNothing({ target: contacts.email })
+    .onConflictDoUpdate({
+      target: contacts.email,
+      set: { name: sql`excluded.name`, selfRegistered: false },
+      setWhere: isUnmanaged,
+    })
     .returning({ id: contacts.id });
   if (contact === undefined) {
     return fail((await newAccountRefusal(tx, email)) ?? "IDENTITY_TAKEN");

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
 import { alice, storeMessage } from "../../test/fixtures.ts";
-import { projects } from "../db/schema.ts";
+import { contacts, projects } from "../db/schema.ts";
 import { seedDatabase } from "../db/seed.ts";
 import { prepareTurn } from "../requests/turn.ts";
 import { saveStaffAccount, staffAccountInput } from "../staff/accounts.ts";
@@ -36,6 +36,8 @@ async function aliceRow() {
   }
   return row;
 }
+
+const save = (input: object) => saveContactRow(getAppDatabase(), contactAdminInput.parse(input));
 
 describe("contacts", () => {
   it("lists the contacts with their client and projects", async () => {
@@ -100,6 +102,42 @@ describe("contacts", () => {
       projectIds: [await projectId("SHOP")],
       reach: "OWN",
     });
+  });
+
+  it("completes the contact the agent already added, whose requests stay theirs", async () => {
+    const db = getAppDatabase();
+    const [paul] = await getDatabase()
+      .insert(contacts)
+      .values({ slackUserId: "U0PAUL", selfRegistered: true })
+      .returning({ id: contacts.id });
+    const input = contactAdminInput.parse({
+      email: "paul@acme.example",
+      slackUserId: "U0PAUL",
+      projectIds: [await projectId("SHOP")],
+    });
+
+    expect(await saveContactRow(db, input)).toEqual({ ok: true, value: paul?.id });
+    expect((await listContactRows(db)).find((row) => row.id === paul?.id)).toMatchObject({
+      email: "paul@acme.example",
+      projectKeys: ["SHOP"],
+      selfRegistered: false,
+    });
+    // It is now a contact like the others.
+    expect(await saveContactRow(db, input)).toEqual({ ok: false, error: "IDENTITY_TAKEN" });
+  });
+
+  it("chooses none of two contacts the agent added, nor one that is disabled", async () => {
+    await getDatabase()
+      .insert(contacts)
+      .values([
+        { slackUserId: "U0PAUL", selfRegistered: true },
+        { email: "paul@acme.example", selfRegistered: true },
+        { email: "gone@acme.example", selfRegistered: true, disabledAt: new Date() },
+      ]);
+    const taken = { ok: false, error: "IDENTITY_TAKEN" };
+
+    expect(await save({ email: "paul@acme.example", slackUserId: "U0PAUL" })).toEqual(taken);
+    expect(await save({ email: "gone@acme.example" })).toEqual(taken);
   });
 
   it("refuses a contact without identity, an identity already used or an unknown project", async () => {

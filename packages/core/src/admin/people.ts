@@ -1,10 +1,11 @@
-import { and, asc, eq, inArray, notExists } from "drizzle-orm";
+import { and, asc, eq, inArray, notExists, or } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database, Transaction } from "../db/client.ts";
 import { isForeignKeyViolation, isUniqueViolation } from "../db/errors.ts";
 import { contacts, organizations, projectContacts, projects, staffAccounts } from "../db/schema.ts";
 import { fail, type Result, succeed } from "../requests/views.ts";
+import { isUnmanaged } from "../staff/accounts.ts";
 import { endInvitationsTo, lockLinks } from "../staff/end-links.ts";
 
 // The people of the clients who write to the agent, as an administrator manages them. The members
@@ -66,6 +67,8 @@ export interface ContactRow {
   organization: string | null;
   projectIds: string[];
   projectKeys: string[];
+  // Added by the agent at their first message, and not yet saved by the team.
+  selfRegistered: boolean;
   disabled: boolean;
 }
 
@@ -79,6 +82,7 @@ export async function listContactRows(db: Database): Promise<ContactRow[]> {
         slackUserId: contacts.slackUserId,
         organizationId: contacts.organizationId,
         organization: organizations.name,
+        selfRegistered: contacts.selfRegistered,
         disabledAt: contacts.disabledAt,
       })
       .from(contacts)
@@ -102,9 +106,31 @@ export async function listContactRows(db: Database): Promise<ContactRow[]> {
       organization: row.organization,
       projectIds: own.map((link) => link.id),
       projectKeys: own.map((link) => link.key),
+      selfRegistered: row.selfRegistered,
       disabled: row.disabledAt !== null,
     };
   });
+}
+
+// The contact the agent already added for the person the team adds: it is completed, so their requests
+// stay theirs. When their email and their Slack ID have one each, neither is chosen.
+async function selfRegisteredId(
+  tx: Transaction,
+  { email, slackUserId }: ContactAdminInput,
+): Promise<string | undefined> {
+  const [found, other] = await tx
+    .select({ id: contacts.id })
+    .from(contacts)
+    .where(
+      and(
+        isUnmanaged,
+        or(
+          email === undefined ? undefined : eq(contacts.email, email),
+          slackUserId === undefined ? undefined : eq(contacts.slackUserId, slackUserId),
+        ),
+      ),
+    );
+  return other === undefined ? found?.id : undefined;
 }
 
 // Creates a contact, or changes the one with this id, with exactly the projects given: a person
@@ -139,14 +165,16 @@ export async function saveContactRow(
         name: input.name ?? null,
         slackUserId: input.slackUserId ?? null,
         organizationId: input.organizationId ?? null,
+        selfRegistered: false,
       };
+      const savedId = id ?? (await selfRegisteredId(tx, input));
       const [row] =
-        id === undefined
+        savedId === undefined
           ? await tx.insert(contacts).values(values).returning({ id: contacts.id })
           : await tx
               .update(contacts)
               .set(values)
-              .where(eq(contacts.id, id))
+              .where(eq(contacts.id, savedId))
               .returning({ id: contacts.id });
       if (row === undefined) {
         return fail("NOT_FOUND");

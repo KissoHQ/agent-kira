@@ -1,4 +1,4 @@
-import { and, asc, count, eq, gt, inArray, isNull, lt, notExists, sql } from "drizzle-orm";
+import { and, asc, count, eq, gt, inArray, isNull, lt, not, notExists, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database, Transaction } from "../db/client.ts";
@@ -6,6 +6,7 @@ import { contacts, staffAccounts, staffLinkPurpose, staffLinks, staffRole } from
 import { fail, type Result, succeed } from "../requests/views.ts";
 import {
   addAccount,
+  isUnmanaged,
   newAccountRefusal,
   type StaffRole,
   storeAccount,
@@ -213,7 +214,12 @@ export async function listInvitations(db: Database): Promise<Invitation[]> {
         eq(staffLinks.purpose, "INVITATION"),
         isOpen(),
         inArray(staffLinks.invitedBy, administrators(db)),
-        notExists(db.select().from(contacts).where(eq(contacts.email, staffLinks.email))),
+        notExists(
+          db
+            .select()
+            .from(contacts)
+            .where(and(eq(contacts.email, staffLinks.email), not(isUnmanaged))),
+        ),
       ),
     )
     .orderBy(asc(staffLinks.email));

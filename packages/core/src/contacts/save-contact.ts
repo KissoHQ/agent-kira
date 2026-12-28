@@ -67,8 +67,8 @@ export async function saveContact(db: Database, input: ContactInput): Promise<st
         // Without an organization given, the one already known is kept.
         set:
           organizationId === undefined
-            ? { name: input.name }
-            : { name: input.name, organizationId },
+            ? { name: input.name, selfRegistered: false }
+            : { name: input.name, organizationId, selfRegistered: false },
       })
       .returning({ id: contacts.id });
     if (contact === undefined) {

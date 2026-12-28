@@ -113,6 +113,20 @@ export async function markReplySent(db: Database, messageId: string): Promise<vo
   await db.update(messages).set({ pendingReply: null }).where(eq(messages.id, messageId));
 }
 
+// Gives up the answers that a channel did not send. A message whose request is filed stays there for the
+// team; any other one is no longer handled, so that a person sees it. Gives how many there were.
+export async function giveUpReplies(db: Database, channel: Channel): Promise<number> {
+  const givenUp = await db
+    .update(messages)
+    .set({
+      pendingReply: null,
+      handledAt: sql`case when ${messages.requestId} is null then null else ${messages.handledAt} end`,
+    })
+    .where(and(eq(messages.channel, channel), isNotNull(messages.pendingReply)))
+    .returning({ id: messages.id });
+  return givenUp.length;
+}
+
 export interface PendingReply {
   messageId: string;
   externalId: string;

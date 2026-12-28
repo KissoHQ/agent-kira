@@ -145,6 +145,7 @@ export {
   countAttempt,
   forgetAttempt,
   emailSourceOf,
+  giveUpReplies,
   handledAtOf,
   listPendingReplies,
   listUnhandledMessages,

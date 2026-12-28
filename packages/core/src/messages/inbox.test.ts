@@ -100,6 +100,11 @@ describe("cutText", () => {
     expect(cut.isWellFormed()).toBe(true);
   });
 
+  it("keeps the beginning of a letter under countless accents", () => {
+    const cut = cutText(`e${"\u0301".repeat(500)}`, 200);
+    expect(cut).toHaveLength(200);
+  });
+
   it.each([
     ["a flag", "🇫🇷"],
     ["a family", "👨‍👩‍👧"],

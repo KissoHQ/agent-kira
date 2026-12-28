@@ -42,6 +42,9 @@ export const cutMark = " […]";
 export const unreadableSender = "expéditeur inconnu";
 
 const characters = new Intl.Segmenter();
+// More than any flag or family of emojis. A letter under thousands of accents, written to disturb, is
+// cut like the rest.
+const longestCharacter = 64;
 
 // The text, or its beginning followed by a mark when it is longer than the limit.
 export function cutText(text: string, maxLength: number): string {
@@ -51,8 +54,8 @@ export function cutText(text: string, maxLength: number): string {
   const end = maxLength - cutMark.length;
   // What a reader sees as one character can take many: a flag, a family of emojis, a letter and its
   // accent. The cut comes before the one it would separate.
-  const character = characters.segment(text.slice(0, maxLength)).containing(end);
-  return `${text.slice(0, character?.index ?? end)}${cutMark}`;
+  const start = characters.segment(text.slice(0, maxLength)).containing(end)?.index ?? end;
+  return `${text.slice(0, end - start > longestCharacter ? end : start).toWellFormed()}${cutMark}`;
 }
 
 export interface StoredMessage {

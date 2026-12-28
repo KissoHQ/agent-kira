@@ -378,6 +378,27 @@ describe("an invitation", () => {
     expect((await app.request(linkSent())).status).toBe(200);
   });
 
+  it("is told as sent even when the earlier ones could not be ended", async () => {
+    const unlucky = new Proxy(getAppDatabase(), {
+      get: (db, name, receiver) =>
+        name === "update"
+          ? () => {
+              throw new Error("Database down");
+            }
+          : Reflect.get(db, name, receiver),
+    });
+    start({
+      db: unlucky,
+      accountMail: { origin, send: (email) => Promise.resolve(void sent.push(email)) },
+    });
+
+    expect((await invite()).headers.get("location")).toBe("/admin/staff?done=invited");
+
+    expect((await app.request(linkSent())).status).toBe(200);
+    expect(failures.map(({ message }) => message)).toEqual(["Database down"]);
+    expect(audited.join("\n")).toContain(`invited "${fred.email}"`);
+  });
+
   it("can be withdrawn even once no email can be sent, and an account created without one", async () => {
     await invite();
     start({ accountMail: undefined });

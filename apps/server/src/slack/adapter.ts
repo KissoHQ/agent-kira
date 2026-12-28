@@ -51,6 +51,8 @@ export interface SlackAdapterOptions extends RetryDelays {
   logger: SlackAdapterLogger;
   onStop?: InboxOptions<unknown>["onStop"];
   now?: () => Date;
+  // What was written before is left to the team.
+  answersSince?: Date | null;
   // How long a message found after a cut waits for the others to be read.
   holdMs?: number | undefined;
 }
@@ -276,6 +278,7 @@ export async function startSlackAdapter(options: SlackAdapterOptions): Promise<S
     },
     isWaiting: () => waiting.length > 0,
     holdMs: options.holdMs,
+    answersSince: options.answersSince ?? null,
     logger,
     ...(options.unrecordedRetryDelayMs !== undefined && {
       retryDelaysMs: [options.unrecordedRetryDelayMs],

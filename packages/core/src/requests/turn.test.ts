@@ -2,7 +2,7 @@ import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { alice, bruno, chloeSlackId, storeMessage } from "../../test/fixtures.ts";
-import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
+import { useAppTestDatabase, useServerTestDatabase, useTestDatabase } from "../../test/database.ts";
 import { contacts, messages, projectChannels, projects } from "../db/schema.ts";
 import { seedDatabase } from "../db/seed.ts";
 import { describeContact, describeProject } from "./queries.ts";
@@ -10,6 +10,7 @@ import { dedicatedAddresses, prepareTurn, projectsByAddress, type Trust } from "
 
 const getDatabase = useTestDatabase();
 const getAppDatabase = useAppTestDatabase();
+const getServerDatabase = useServerTestDatabase();
 
 beforeEach(async () => {
   await seedDatabase(getDatabase());
@@ -109,10 +110,60 @@ describe("prepareTurn: who the agent acts for", () => {
     });
   });
 
-  it("gives no rights to a verified but unknown sender", async () => {
-    const turn = await turnFor({ sender: "someone@unknown.example", bodyText: "Bonjour" });
+  it("adds a verified sender at their first message, once, with no project", async () => {
+    const paul = "Paul@Unknown.example";
+    const ids = [
+      await storeMessage(getDatabase(), { sender: paul, bodyText: "Bonjour" }),
+      await storeMessage(getDatabase(), { sender: paul, bodyText: "Encore moi" }),
+    ];
+    // With the rights of the server, which may write nothing else about a person.
+    const turns = await Promise.all(
+      ids.map((messageId) =>
+        prepareTurn(getServerDatabase(), { messageId, trust: "VERIFIED", channelAddress: null }),
+      ),
+    );
+
+    const added = await getDatabase()
+      .select()
+      .from(contacts)
+      .where(eq(contacts.email, paul.toLowerCase()));
+    expect(added).toMatchObject([{ selfRegistered: true, name: null, organizationId: null }]);
+    const actor = { kind: "contact", contactId: added[0]?.id, projectIds: [], reach: "OWN" };
+    expect(turns.map((turn) => turn.actor)).toEqual([actor, actor]);
+  });
+
+  it("adds a member of the Slack workspace by their Slack ID", async () => {
+    const turn = await turnFor({ channel: "SLACK", sender: "U0PAUL", bodyText: "Bonjour" });
+
+    const [added] = await getDatabase()
+      .select()
+      .from(contacts)
+      .where(eq(contacts.slackUserId, "U0PAUL"));
+    expect(added).toMatchObject({ selfRegistered: true, email: null });
+    expect(turn.actor).toMatchObject({ kind: "contact", contactId: added?.id, projectIds: [] });
+  });
+
+  it("adds nobody whose channel proved nothing", async () => {
+    const before = await getDatabase().$count(contacts);
+    const turn = await turnFor({ sender: "paul@unknown.example", bodyText: "Hi" }, "UNVERIFIED");
 
     expect(turn.actor).toEqual({ kind: "anonymous" });
+    expect(await getDatabase().$count(contacts)).toBe(before);
+  });
+
+  it("gives a person the agent added the project of the site they write from, and no other", async () => {
+    const message = { channel: "WIDGET", sender: "paul@unknown.example", bodyText: "Hi" } as const;
+    const [portal] = await getDatabase()
+      .select({ id: projects.id })
+      .from(projects)
+      .where(eq(projects.key, "PORTAL"));
+
+    const turn = await turnFor(message, "VERIFIED", "PORTAL");
+    expect(turn.actor).toMatchObject({ projectIds: [portal?.id], reach: "OWN_ON_SITE" });
+
+    await getDatabase().update(projects).set({ archivedAt: new Date() });
+    const archived = await turnFor(message, "VERIFIED", "PORTAL");
+    expect(archived.actor).toMatchObject({ projectIds: [] });
   });
 
   it("records a verified contact as the author of the message, and nobody else", async () => {

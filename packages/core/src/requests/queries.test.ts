@@ -294,6 +294,29 @@ describe("a request that repeats the one of someone else", () => {
   });
 });
 
+describe("a person the team did not add", () => {
+  it("follows the requests they made, and reaches those of nobody else", async () => {
+    const paul = "paul@unknown.example";
+    const own = await file(paul, { type: "BUG", title: "Bouton de paiement inopérant" });
+    const other = await file(alice, { type: "BUG", title: "Panier vidé", projectKey: "SHOP" });
+    const db = getAppDatabase();
+
+    const turn = await turnFor(paul, { text: "Où en est ma demande ?" });
+    expect(await listContactRequests(db, turn, { limit: 10 })).toMatchObject({
+      ok: true,
+      value: [{ reference: own, status: "NEW" }],
+    });
+    expect(await findRequest(db, turn, { reference: other })).toMatchObject({ ok: false });
+
+    const stranger = await turnFor("eve@evil.example");
+    expect(await listContactRequests(db, stranger, { limit: 10 })).toEqual({ ok: true, value: [] });
+    expect(await findRequest(db, stranger, { reference: own })).toMatchObject({ ok: false });
+    // Their address typed by someone else gives nothing.
+    const forged = await turnFor(paul, { trust: "UNVERIFIED" });
+    expect(await findRequest(db, forged, { reference: own })).toMatchObject({ ok: false });
+  });
+});
+
 describe("a request the server found to repeat the one of someone else", () => {
   it("does not look different to its sender, until it waits for another reason", async () => {
     await file(alice, { type: "BUG", title: "Panier vidé", projectKey: "SHOP" });

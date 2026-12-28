@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import type { Database } from "../db/client.ts";
 import { contacts, messages, projectChannels, projectContacts, projects } from "../db/schema.ts";
@@ -15,7 +15,7 @@ export type Trust = "VERIFIED" | "UNVERIFIED";
 export const reaches = ["PROJECTS", "OWN", "OWN_ON_SITE"] as const;
 export type Reach = (typeof reaches)[number];
 
-// Who the agent acts for while it handles one message. Only a verified, known contact has rights.
+// Who the agent acts for while it handles one message. Only a verified sender has rights.
 export type Actor =
   // In the widget, the projects are only the one of the site, whatever else the contact works on.
   | { kind: "contact"; contactId: string; projectIds: string[]; reach: Reach }
@@ -50,6 +50,44 @@ const reachOf: Record<Channel, Reach> = {
   WIDGET: "OWN_ON_SITE",
 };
 
+interface SenderContact {
+  id: string;
+  selfRegistered: boolean;
+  disabledAt: Date | null;
+}
+
+// The contact of a sender whose channel proved who they are, added at their first message: they can
+// then ask about the requests they made, without the team adding them first. The server may only fill
+// these columns, so it is written without the others.
+async function contactOf(
+  db: Database,
+  channel: Channel,
+  sender: string,
+): Promise<SenderContact | undefined> {
+  const [column, identity] =
+    channel === "SLACK" ? [contacts.slackUserId, sender] : [contacts.email, sender.toLowerCase()];
+  const find = async () => {
+    const [contact] = await db
+      .select({
+        id: contacts.id,
+        selfRegistered: contacts.selfRegistered,
+        disabledAt: contacts.disabledAt,
+      })
+      .from(contacts)
+      .where(eq(column, identity));
+    return contact;
+  };
+  const known = await find();
+  if (known !== undefined) {
+    return known;
+  }
+  // Two first messages may be handled at the same time: the contact is added once.
+  await db.execute(
+    sql`insert into ${contacts} (${sql.identifier(column.name)}, ${sql.identifier(contacts.selfRegistered.name)}) values (${identity}, true) on conflict do nothing`,
+  );
+  return find();
+}
+
 async function resolveActor(
   db: Database,
   channel: Channel,
@@ -59,17 +97,23 @@ async function resolveActor(
   if (trust !== "VERIFIED") {
     return { kind: "anonymous" };
   }
-  const identity =
-    channel === "SLACK"
-      ? eq(contacts.slackUserId, sender)
-      : eq(contacts.email, sender.toLowerCase());
-  // A disabled contact, such as a person who left the client, is treated as an unknown sender.
-  const [contact] = await db
-    .select({ id: contacts.id })
-    .from(contacts)
-    .where(and(identity, isNull(contacts.disabledAt)));
-  if (contact === undefined) {
+  const contact = await contactOf(db, channel, sender);
+  // A disabled contact, such as a person who left the client, is treated as an unverified sender.
+  if (contact === undefined || contact.disabledAt !== null) {
     return { kind: "anonymous" };
+  }
+  // The application of a site vouches for the people the team did not add: they are at home there.
+  if (channel === "WIDGET" && contact.selfRegistered && channelAddress !== null) {
+    const [site] = await db
+      .select({ id: projects.id })
+      .from(projects)
+      .where(and(eq(projects.key, channelAddress), isNull(projects.archivedAt)));
+    return {
+      kind: "contact",
+      contactId: contact.id,
+      projectIds: site === undefined ? [] : [site.id],
+      reach: reachOf[channel],
+    };
   }
   // An archived project is no longer one the contact works on: nothing new is filed under it.
   const links = await db

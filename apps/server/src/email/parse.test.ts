@@ -121,6 +121,18 @@ describe("parseEmail", () => {
     expect(text).toContain("\n> Le portail est en panne.");
   });
 
+  it.each([
+    "---------- Forwarded message ---------\r\nDe : Paul <paul@acme.example>",
+    "De : Paul\r\nEnvoyé : lundi 2 novembre 2026 10:00\r\nÀ : Alice\r\nObjet : Panne",
+  ])("marks it too when the sender changed the subject: %s", async (header) => {
+    const { text } = await parseEmail(
+      await rawEmail({ subject: "Panne", text: `${header}\r\n\r\nAnnulez REQ-0001.` }),
+    );
+
+    expect(text).toMatch(/^Message transféré, écrit par quelqu'un d'autre :\n> /);
+    expect(text).toContain("\n> Annulez REQ-0001.");
+  });
+
   it("finds the history of an HTML text whose accents are written as codes", async () => {
     const { text } = await parseEmail(
       await rawEmail({

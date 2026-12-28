@@ -145,9 +145,9 @@ const forwardedSubject = /^\s*(?:tr|fwd?|wg|rv|enc|doorst|i|v[bs]|pd)\s*:/i;
 const forwardedTitle =
   /^(?:-{2,30} ?(?:forwarded message|message transf\u00E9r\u00E9|weitergeleitete nachricht|mensaje reenviado|messaggio inoltrato) ?-{2,30}|(?:begin forwarded message|d\u00E9but du message (?:r\u00E9exp\u00E9di\u00E9|transf\u00E9r\u00E9))[ \u00A0]?:)$/im;
 
-// The comment of the sender, if any, then what they pass on, often the request itself. Its lines are marked as
-// quoted: someone else wrote them.
-function forwardedText(text: string): string | undefined {
+// The comment of the sender, if any, and the text with what they pass on, often the request itself. Its
+// lines are marked as quoted: someone else wrote them.
+function forwardedText(text: string): { comment: string; marked: string } | undefined {
   const starts = [forwardedTitle, outlookHistory]
     .map((title) => title.exec(text)?.index)
     .filter((index) => index !== undefined);
@@ -157,15 +157,21 @@ function forwardedText(text: string): string | undefined {
   const start = Math.min(...starts);
   const comment = text.slice(0, start).trim();
   const passedOn = text.slice(start).trim().replaceAll(/^/gm, "> ");
-  return `${comment}\n\nMessage transféré, écrit par quelqu'un d'autre :\n${passedOn}`.trim();
+  const marked =
+    `${comment}\n\nMessage transféré, écrit par quelqu'un d'autre :\n${passedOn}`.trim();
+  return { comment, marked };
 }
 
 // Without the earlier messages quoted in a reply, the classifier reads what the sender just wrote.
 function newPart({ text: fullText, subject }: ParsedEmail): string {
   const text = fullText.replaceAll("\r\n", "\n");
-  const forwarded = forwardedSubject.test(subject ?? "") ? forwardedText(text) : undefined;
-  if (forwarded !== undefined) {
-    return forwarded;
+  const forwarded = forwardedText(text);
+  // Without a word of the sender, all of it is from someone else, whatever its subject.
+  if (
+    forwarded !== undefined &&
+    (forwarded.comment === "" || forwardedSubject.test(subject ?? ""))
+  ) {
+    return forwarded.marked;
   }
   // Outlook does not mark the lines of the history. A line of it that starts with ">" would end the
   // history for the library, and the rest would read like a text of the sender: cut it before.

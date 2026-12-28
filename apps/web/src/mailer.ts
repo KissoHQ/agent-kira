@@ -47,9 +47,10 @@ function isPassing(error: unknown): boolean {
     : responseCode >= 400 && responseCode < 500;
 }
 
-// The mail server works, and refuses this address alone.
+// The mail server works, and refuses the address of the person alone: not the one of KIRA, which would
+// stop every email.
 export const isAddressRefused = (error: unknown): boolean =>
-  error instanceof Error && "code" in error && error.code === "EENVELOPE";
+  error instanceof Error && "command" in error && error.command === "RCPT TO";
 
 async function within<T>(work: Promise<T>, limitMs: number): Promise<T> {
   const limit = new AbortController();

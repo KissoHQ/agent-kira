@@ -404,7 +404,7 @@ describe("an invitation", () => {
   });
 
   it("does not take one refused address for a failure of the mailbox", async () => {
-    const refused = Object.assign(new Error("No such user"), { code: "EENVELOPE" });
+    const refused = Object.assign(new Error("No such user"), { command: "RCPT TO" });
     start({ accountMail: { origin, send: () => Promise.reject(refused) } });
 
     expect((await invite()).status).toBe(503);

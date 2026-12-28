@@ -35,7 +35,8 @@ export interface WidgetOptions extends RetryDelays {
   db: Database;
   // Runs the agent on a stored message: handleMessage, bound to the agent and the classifier.
   handle: InboxOptions<unknown>["handle"];
-  // Origins of the applications allowed to embed the widget, such as https://portal.example.com.
+  // Origins of the applications allowed to embed the widget, such as https://portal.example.com. Read at
+  // each request, like the secrets: an administrator changes them while the widget runs.
   allowedOrigins: string[];
   // The secret of each project's application, which signs the identity of the person signed in.
   // A project without a secret has only unverified people.
@@ -522,7 +523,11 @@ export async function createWidgetApp(options: WidgetOptions) {
   });
   app.use(
     "/widget/*",
-    cors({ origin: options.allowedOrigins, allowMethods: ["GET", "POST"], maxAge: 600 }),
+    cors({
+      origin: (origin) => (options.allowedOrigins.includes(origin) ? origin : null),
+      allowMethods: ["GET", "POST"],
+      maxAge: 600,
+    }),
   );
 
   // The conversations are private: no browser or proxy keeps them. A browser keeps the script, and asks

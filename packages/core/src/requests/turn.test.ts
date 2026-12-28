@@ -6,7 +6,13 @@ import { useAppTestDatabase, useServerTestDatabase, useTestDatabase } from "../.
 import { contacts, messages, projectChannels, projects } from "../db/schema.ts";
 import { seedDatabase } from "../db/seed.ts";
 import { describeContact, describeProject } from "./queries.ts";
-import { dedicatedAddresses, prepareTurn, projectsByAddress, type Trust } from "./turn.ts";
+import {
+  dedicatedAddresses,
+  prepareTurn,
+  projectsByAddress,
+  recognizeSender,
+  type Trust,
+} from "./turn.ts";
 
 const getDatabase = useTestDatabase();
 const getAppDatabase = useAppTestDatabase();
@@ -23,6 +29,17 @@ async function turnFor(
 ) {
   const messageId = await storeMessage(getDatabase(), message);
   return prepareTurn(getAppDatabase(), { messageId, trust, channelAddress });
+}
+
+// The same, for a message known to need an answer, with the rights of the server.
+async function recognized(
+  messageId: string,
+  trust: Trust = "VERIFIED",
+  site: string | null = null,
+) {
+  const db = getServerDatabase();
+  const input = { messageId, trust, channelAddress: site };
+  return recognizeSender(db, await prepareTurn(db, input), input);
 }
 
 async function authorOf(messageId: string) {
@@ -116,12 +133,7 @@ describe("prepareTurn: who the agent acts for", () => {
       await storeMessage(getDatabase(), { sender: paul, bodyText: "Bonjour" }),
       await storeMessage(getDatabase(), { sender: paul, bodyText: "Encore moi" }),
     ];
-    // With the rights of the server, which may write nothing else about a person.
-    const turns = await Promise.all(
-      ids.map((messageId) =>
-        prepareTurn(getServerDatabase(), { messageId, trust: "VERIFIED", channelAddress: null }),
-      ),
-    );
+    const turns = await Promise.all(ids.map((messageId) => recognized(messageId)));
 
     const added = await getDatabase()
       .select()
@@ -133,7 +145,8 @@ describe("prepareTurn: who the agent acts for", () => {
   });
 
   it("adds a member of the Slack workspace by their Slack ID", async () => {
-    const turn = await turnFor({ channel: "SLACK", sender: "U0PAUL", bodyText: "Bonjour" });
+    const message = { channel: "SLACK", sender: "U0PAUL", bodyText: "Bonjour" } as const;
+    const turn = await recognized(await storeMessage(getDatabase(), message));
 
     const [added] = await getDatabase()
       .select()
@@ -143,11 +156,33 @@ describe("prepareTurn: who the agent acts for", () => {
     expect(turn.actor).toMatchObject({ kind: "contact", contactId: added?.id, projectIds: [] });
   });
 
-  it("adds nobody whose channel proved nothing", async () => {
+  it("adds nobody whose channel proved nothing, or whose message is only read", async () => {
     const before = await getDatabase().$count(contacts);
-    const turn = await turnFor({ sender: "paul@unknown.example", bodyText: "Hi" }, "UNVERIFIED");
+    const message = { sender: "paul@unknown.example", bodyText: "Bonjour" };
 
-    expect(turn.actor).toEqual({ kind: "anonymous" });
+    const turns = [
+      await recognized(await storeMessage(getDatabase(), message), "UNVERIFIED"),
+      await turnFor(message),
+    ];
+    expect(turns.map((turn) => turn.actor)).toEqual([{ kind: "anonymous" }, { kind: "anonymous" }]);
+    expect(await getDatabase().$count(contacts)).toBe(before);
+  });
+
+  it("adds neither a disabled contact again, nor a person erased meanwhile", async () => {
+    await getDatabase()
+      .update(contacts)
+      .set({ disabledAt: new Date() })
+      .where(eq(contacts.email, alice));
+    const before = await getDatabase().$count(contacts);
+    const disabled = await storeMessage(getDatabase(), { sender: alice, bodyText: "Bonjour" });
+    const erased = await storeMessage(getDatabase(), { sender: "erased", bodyText: "" });
+    await getDatabase()
+      .update(messages)
+      .set({ handledAt: new Date() })
+      .where(eq(messages.id, erased));
+
+    expect((await recognized(disabled)).actor).toEqual({ kind: "anonymous" });
+    expect((await recognized(erased)).actor).toEqual({ kind: "anonymous" });
     expect(await getDatabase().$count(contacts)).toBe(before);
   });
 
@@ -158,7 +193,7 @@ describe("prepareTurn: who the agent acts for", () => {
       .from(projects)
       .where(eq(projects.key, "PORTAL"));
 
-    const turn = await turnFor(message, "VERIFIED", "PORTAL");
+    const turn = await recognized(await storeMessage(getDatabase(), message), "VERIFIED", "PORTAL");
     expect(turn.actor).toMatchObject({ projectIds: [portal?.id], reach: "OWN_ON_SITE" });
 
     await getDatabase().update(projects).set({ archivedAt: new Date() });

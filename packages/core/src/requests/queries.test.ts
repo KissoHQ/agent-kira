@@ -24,7 +24,7 @@ import {
   searchRequests,
 } from "./queries.ts";
 import { markDuplicate, reviewRequest } from "./review.ts";
-import { prepareTurn, type Trust, type Turn } from "./turn.ts";
+import { prepareTurn, recognizeSender, type Trust, type Turn } from "./turn.ts";
 
 const getDatabase = useTestDatabase();
 const getAppDatabase = useAppTestDatabase();
@@ -49,11 +49,13 @@ async function turnFor(
     bodyText: options.text ?? "Message",
     thread: options.thread,
   });
-  return prepareTurn(getAppDatabase(), {
+  const input = {
     messageId,
     trust: options.trust ?? "VERIFIED",
     channelAddress: options.site ?? null,
-  });
+  };
+  const db = getAppDatabase();
+  return recognizeSender(db, await prepareTurn(db, input), input);
 }
 
 // Files a request whose message was classified with the given values.

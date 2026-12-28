@@ -2,6 +2,7 @@ import {
   type Classification,
   type Classifier,
   type ClassifierAnswer,
+  contacts,
   type DuplicateJudge,
   events,
   type KnowledgeHit,
@@ -499,6 +500,28 @@ describe("handleMessage", () => {
     expect(result).toEqual({ reply: null, filedBySystem: false });
     expect(calls).toHaveLength(0);
     expect(await getDatabase().select().from(requests)).toHaveLength(0);
+  });
+
+  it("lets a person the team did not add follow their request, but adds nobody for thanks", async () => {
+    const paul = "paul@unknown.example";
+    const known = async () =>
+      (await getDatabase().select().from(contacts)).filter(({ email }) => email === paul).length;
+    await run([], paul, { classification: { type: "OTHER", confidence: 0.95 } });
+    expect(await known()).toBe(0);
+
+    await run([{ toolCalls: [{ tool: "create_request", input: {} }] }, { text: "ok" }], paul);
+    expect(await known()).toBe(1);
+    const [request] = await getDatabase().select().from(requests);
+    await getDatabase().update(requests).set({ status: "IN_PROGRESS" });
+
+    const answer = "La demande REQ-0001, Portail inaccessible, est en cours de traitement.";
+    const { result } = await run(
+      [{ toolCalls: [{ tool: "list_my_requests", input: {} }] }, { text: answer }],
+      paul,
+      { classification: { type: "STATUS_REQUEST" }, text: "Où en est ma demande ?" },
+    );
+    expect(request?.requesterContactId).not.toBeNull();
+    expect(result).toEqual({ reply: answer, filedBySystem: false });
   });
 
   it("answers a follow-up with the answer of the model, after looking up the request", async () => {

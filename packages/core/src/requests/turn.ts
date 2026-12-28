@@ -50,43 +50,11 @@ const reachOf: Record<Channel, Reach> = {
   WIDGET: "OWN_ON_SITE",
 };
 
-interface SenderContact {
-  id: string;
-  selfRegistered: boolean;
-  disabledAt: Date | null;
-}
+const identityColumn = (channel: Channel) =>
+  channel === "SLACK" ? contacts.slackUserId : contacts.email;
 
-// The contact of a sender whose channel proved who they are, added at their first message: they can
-// then ask about the requests they made, without the team adding them first. The server may only fill
-// these columns, so it is written without the others.
-async function contactOf(
-  db: Database,
-  channel: Channel,
-  sender: string,
-): Promise<SenderContact | undefined> {
-  const [column, identity] =
-    channel === "SLACK" ? [contacts.slackUserId, sender] : [contacts.email, sender.toLowerCase()];
-  const find = async () => {
-    const [contact] = await db
-      .select({
-        id: contacts.id,
-        selfRegistered: contacts.selfRegistered,
-        disabledAt: contacts.disabledAt,
-      })
-      .from(contacts)
-      .where(eq(column, identity));
-    return contact;
-  };
-  const known = await find();
-  if (known !== undefined) {
-    return known;
-  }
-  // Two first messages may be handled at the same time: the contact is added once.
-  await db.execute(
-    sql`insert into ${contacts} (${sql.identifier(column.name)}, ${sql.identifier(contacts.selfRegistered.name)}) values (${identity}, true) on conflict do nothing`,
-  );
-  return find();
-}
+const identityOf = (channel: Channel, sender: string): string =>
+  channel === "SLACK" ? sender : sender.toLowerCase();
 
 async function resolveActor(
   db: Database,
@@ -97,9 +65,14 @@ async function resolveActor(
   if (trust !== "VERIFIED") {
     return { kind: "anonymous" };
   }
-  const contact = await contactOf(db, channel, sender);
   // A disabled contact, such as a person who left the client, is treated as an unverified sender.
-  if (contact === undefined || contact.disabledAt !== null) {
+  const [contact] = await db
+    .select({ id: contacts.id, selfRegistered: contacts.selfRegistered })
+    .from(contacts)
+    .where(
+      and(eq(identityColumn(channel), identityOf(channel, sender)), isNull(contacts.disabledAt)),
+    );
+  if (contact === undefined) {
     return { kind: "anonymous" };
   }
   // The application of a site vouches for the people the team did not add: they are at home there.
@@ -252,6 +225,37 @@ export async function prepareTurn(db: Database, input: TurnInput): Promise<Turn>
   const text = `${message.subject ?? ""}\n${message.bodyText}`;
   const project = await identifyProject(db, actor, message.channel, input.channelAddress, text);
   return { actor, messageId: input.messageId, project };
+}
+
+// Adds to the contacts a sender whose channel proved who they are, once their message is known to need an
+// answer: they can then ask about the requests they made, without the team adding them first. An
+// advertisement, or a message beyond the limits, adds nobody.
+export async function recognizeSender<T extends Turn>(
+  db: Database,
+  turn: T,
+  input: TurnInput,
+): Promise<T> {
+  if (turn.actor.kind !== "anonymous" || input.trust !== "VERIFIED") {
+    return turn;
+  }
+  await db.transaction(async (tx) => {
+    // Locked and still to handle: an erasure of the person meanwhile is not undone.
+    const [message] = await tx
+      .select({ channel: messages.channel, sender: messages.sender })
+      .from(messages)
+      .where(and(eq(messages.id, turn.messageId), isNull(messages.handledAt)))
+      .for("update");
+    if (message === undefined) {
+      return;
+    }
+    const { channel, sender } = message;
+    // The server may only fill these columns, so it is written without the others. Two first messages
+    // may be handled at the same time, and a disabled contact stays as it is.
+    await tx.execute(
+      sql`insert into ${contacts} (${sql.identifier(identityColumn(channel).name)}, ${sql.identifier(contacts.selfRegistered.name)}) values (${identityOf(channel, sender)}, true) on conflict do nothing`,
+    );
+  });
+  return { ...turn, ...(await prepareTurn(db, input)) };
 }
 
 // Projects a new request of this turn may be filed under: the projects of the contact, plus the

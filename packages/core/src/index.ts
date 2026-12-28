@@ -116,6 +116,7 @@ export {
   dedicatedAddresses,
   projectsByAddress,
   prepareTurn,
+  recognizeSender,
   type Actor,
   type ProjectIdentification,
   type Trust,

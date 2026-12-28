@@ -20,15 +20,18 @@ import { createToken, hashToken } from "./sessions.ts";
 // OWASP Forgot Password Cheat Sheet: random, stored as a hash, for one use and a short time.
 
 // For a link the person just asked for and waits for.
-export const linkDurationMs = 60 * 60 * 1000;
+const linkDurationMs = 60 * 60 * 1000;
 // For an invitation, which the person does not expect: the longest NIST SP 800-63B-4 allows for a code
 // sent to an email address.
-export const invitationDurationMs = 24 * 60 * 60 * 1000;
+const invitationDurationMs = 24 * 60 * 60 * 1000;
 // How long the daily purge keeps a link that ended.
 export const endedLinkRetentionMs = 24 * 60 * 60 * 1000;
 // Links still open for one email, so nobody can fill the mailbox of a person. They all work until one
 // is used: a stranger who asks for some does not stop the person from using the last one.
 export const maxRecentLinks = 3;
+// Links for a forgotten password sent in a day to the whole team. Anyone can ask for them, and a mailbox
+// sends a limited number of emails a day, 500 for Gmail: the rest is kept for the invitations.
+export const maxDailyPasswordLinks = 300;
 
 type Purpose = (typeof staffLinkPurpose.enumValues)[number];
 
@@ -49,13 +52,30 @@ export async function hasAdministrator(db: Database | Transaction): Promise<bool
   return row !== undefined;
 }
 
-// The token of a new link, or undefined when the person already has enough of them.
+// The purge keeps a link for a day after its end, so all those of the last 24 hours are there.
+async function passwordLinksOfTheDay(tx: Transaction): Promise<number> {
+  const [row] = await tx
+    .select({ links: count() })
+    .from(staffLinks)
+    .where(
+      and(
+        eq(staffLinks.purpose, "NEW_PASSWORD"),
+        gt(staffLinks.createdAt, sql`now() - interval '24 hours'`),
+      ),
+    );
+  return row?.links ?? 0;
+}
+
+// The token of a new link, or undefined when enough of them were already sent.
 async function addLink(tx: Transaction, purpose: Purpose, email: string) {
   const [open] = await tx
     .select({ links: count() })
     .from(staffLinks)
     .where(and(eq(staffLinks.purpose, purpose), eq(staffLinks.email, email), isOpen()));
   if ((open?.links ?? 0) >= maxRecentLinks) {
+    return undefined;
+  }
+  if (purpose === "NEW_PASSWORD" && (await passwordLinksOfTheDay(tx)) >= maxDailyPasswordLinks) {
     return undefined;
   }
   const token = createToken();

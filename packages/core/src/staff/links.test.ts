@@ -23,6 +23,7 @@ import {
   hasAdministrator,
   inviteStaff,
   listInvitations,
+  maxDailyPasswordLinks,
   maxRecentLinks,
   replaceInvitations,
   useStaffLink,
@@ -274,6 +275,26 @@ describe("a forgotten password", () => {
     // Those already sent still work, whoever asked for them.
     expect(await findStaffLink(db, tokens[0] ?? "")).toBeDefined();
     await withdrawLink(db, tokens[0] ?? "");
+    expect(await createPasswordLink(db, dana)).toBeDefined();
+  });
+
+  it("leaves the mailbox enough emails for the invitations, whatever strangers ask for", async () => {
+    const db = getAppDatabase();
+    await account(dana);
+    await getDatabase()
+      .insert(staffLinks)
+      .values(
+        Array.from({ length: maxDailyPasswordLinks }, (_, index) => ({
+          purpose: "NEW_PASSWORD" as const,
+          email: "someone@team.example",
+          tokenHash: `hash ${index}`,
+          expiresAt: new Date(),
+        })),
+      );
+
+    expect(await createPasswordLink(db, dana)).toBeUndefined();
+    expect(await invite("fred@team.example")).toBeDefined();
+    await age("25 hours");
     expect(await createPasswordLink(db, dana)).toBeDefined();
   });
 

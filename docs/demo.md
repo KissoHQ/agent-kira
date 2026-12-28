@@ -122,15 +122,15 @@ The agent only gives rights to a Slack member who is a known contact. For the de
 
    It prints `UPDATE 1`, then `INSERT 0 1` the first time and `INSERT 0 0` afterwards.
 
-4. In that channel, invite the bot once with `/invite @Request agent`, then send:
+4. In that channel, invite the bot once with `/invite @KIRA`, then send:
 
    ```
-   @Request agent les paiements par carte sont refusés depuis ce matin
+   @KIRA les paiements par carte sont refusés depuis ce matin
    ```
 
 The agent adds 👀 to the message, then answers in its thread with the reference of the request, REQ-…. The channel identifies the SHOP project, although Alice works on two projects. In the web interface, the request shows the source Slack, the project SHOP, the author Alice Martin, the message and the answer.
 
-5. Reply in the thread, with the reference of the answer: `@Request agent où en est la demande REQ-… ?`. The agent adds the message to the request instead of filing a new one, and answers with its status.
+5. Reply in the thread, with the reference of the answer: `@KIRA où en est la demande REQ-… ?`. The agent adds the message to the request instead of filing a new one, and answers with its status.
 
 ## 5. Widget → Agent → Request
 

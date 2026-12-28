@@ -243,7 +243,7 @@ The commands below run in a terminal on the server, in the folder where Dokploy 
    - the web interface, such as `https://kira.example.com`, to `127.0.0.1:4112`;
    - the widget, such as `https://widget.example.com/widget/`, to `127.0.0.1:4113`, with a body limit of 16 MB.
 
-   It must replace the `X-Forwarded-For` the person sends with their address, or add it last.
+   It must replace the `X-Forwarded-For` the person sends with their address, or add it last. If it logs the addresses of the pages, as Nginx does by default, exclude those that start with `/link/`: they open the accounts until they are used (`location /link/ { access_log off; … }` with Nginx).
 
 To update, see [Updating](#updating).
 
@@ -382,7 +382,7 @@ The team consults the requests and validates the decisions of the agent in a web
 
 The interface lists the requests with a search and filters, shows the review queue with the reasons of each review, and shows each request with its messages, the answers of the agent and its full history, the latest 50 messages first. A request can be validated with corrections, changed to another status, or confirmed or not as a duplicate, and a message filed in the wrong request can be moved: the history records the person who did it. A problem reported by several people has one line in the list, with their number: each person keeps their own request, which follows the status of the first one, and is not told of the others. When the request changed while the page was open, such as a new message, the action is refused and the page shows the request as it is now.
 
-Someone who forgot their password chooses "Mot de passe oublié ?" on the sign-in page, and receives a link to choose another one, valid for one hour. All their sessions then end, and an email tells them that the password changed. This needs the `WEB_SMTP_` settings (see [First administrator](#first-administrator)).
+Someone who forgot their password chooses "Mot de passe oublié ?" on the sign-in page, and receives a link to choose another one, valid for one hour. All their sessions then end, and an email tells them that the password changed. This needs the `WEB_SMTP_` settings (see [First administrator](#first-administrator)). When no email can leave, such as after the app password was revoked, a banner tells the administrators.
 
 Two roles share the interface:
 

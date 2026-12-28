@@ -1,4 +1,10 @@
-import type { ModelAlert, ModelUse, StaffMember } from "@request-agent/core";
+import {
+  maxPasswordLength,
+  minPasswordLength,
+  type ModelAlert,
+  type ModelUse,
+  type StaffMember,
+} from "@request-agent/core";
 import { html } from "hono/html";
 
 // Every value placed in a template with ${} is escaped by Hono, including the text of messages
@@ -10,6 +16,8 @@ export interface ViewContext {
   formatDate: (iso: string) => string;
   // What must be known about the models in use, given to the administrators only.
   modelAlerts: ModelAlert[];
+  // Since when no email about the accounts could leave, given to the administrators only.
+  mailFailingSince?: string;
 }
 
 // Page of the navigation that is open, marked for the screen readers and the stylesheet.
@@ -62,6 +70,14 @@ function modelNotice(alert: ModelAlert, formatDate: ViewContext["formatDate"]): 
   </div>`;
 }
 
+const mailNotice = (since: string): Fragment =>
+  html`<div class="warning" role="status">
+    <strong>KIRA n'arrive plus à envoyer d'e-mails depuis le ${since}.</strong><br />
+    Les invitations et les liens « Mot de passe oublié » ne partent pas. À faire : demander à la
+    personne qui gère le serveur de vérifier les réglages WEB_SMTP_, surtout le mot de passe de la
+    boîte d'envoi.
+  </div>`;
+
 export function page(
   title: string,
   body: Fragment,
@@ -103,7 +119,9 @@ export function page(
               </header>`
         }
         <main>
-          ${view?.modelAlerts.map((alert) => modelNotice(alert, view.formatDate)) ?? ""}${body}
+          ${view?.modelAlerts.map((alert) => modelNotice(alert, view.formatDate)) ?? ""}
+          ${view?.mailFailingSince === undefined ? "" : mailNotice(view.formatDate(view.mailFailingSince))}
+          ${body}
         </main>
       </body>
     </html>`;
@@ -118,6 +136,20 @@ export const problemPage = (title: string, text: string, view?: ViewContext): Fr
       <p><a href="/">Voir les demandes</a></p>`,
     view,
   );
+
+// The field of a new password.
+export const passwordField = (name: string, label: string): Fragment =>
+  html`<label>
+    ${label} (au moins ${minPasswordLength} caractères)
+    <input
+      type="password"
+      name="${name}"
+      minlength="${minPasswordLength}"
+      maxlength="${maxPasswordLength}"
+      autocomplete="new-password"
+      required
+    />
+  </label>`;
 
 export function options<T extends string>(
   values: readonly T[],

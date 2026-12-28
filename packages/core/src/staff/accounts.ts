@@ -1,9 +1,9 @@
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database, Transaction } from "../db/client.ts";
 import { isUniqueViolation } from "../db/errors.ts";
-import { contacts, staffAccounts, staffRole } from "../db/schema.ts";
+import { contacts, staffAccounts, staffLinks, staffRole } from "../db/schema.ts";
 import { fail, type Result, succeed } from "../requests/views.ts";
 import { hashPassword, verifyPassword } from "./password.ts";
 import { closeSessionsOf } from "./sessions.ts";
@@ -11,7 +11,7 @@ import { closeSessionsOf } from "./sessions.ts";
 // NIST SP 800-63B asks for at least 15 characters when the password is the only factor. The
 // maximum keeps a sign-in attempt from costing too much.
 export const minPasswordLength = 15;
-const maxPasswordLength = 128;
+export const maxPasswordLength = 128;
 
 export type StaffRole = (typeof staffRole.enumValues)[number];
 
@@ -66,6 +66,25 @@ export async function saveStaffAccount(
   });
 }
 
+// Ends the links that would still change the password of the account: one asked for before it was
+// disabled, or before its password or email changed, may be in the hands of someone else.
+async function endPasswordLinks(tx: Transaction, contactId: string): Promise<void> {
+  const email = tx
+    .select({ email: contacts.email })
+    .from(contacts)
+    .where(eq(contacts.id, contactId));
+  await tx
+    .update(staffLinks)
+    .set({ closedAt: sql`now()` })
+    .where(
+      and(
+        eq(staffLinks.purpose, "NEW_PASSWORD"),
+        inArray(staffLinks.email, email),
+        isNull(staffLinks.closedAt),
+      ),
+    );
+}
+
 type StoredAccount = Omit<StaffAccountInput, "password"> & { passwordHash: string };
 
 // Writes the account of this email, whether the contact or the account exists or not.
@@ -87,6 +106,7 @@ export async function storeAccount(tx: Transaction, account: StoredAccount): Pro
       set: { ...withPassword(passwordHash), ...(role === undefined ? {} : { role }) },
     });
   await closeSessionsOf(tx, contact.id);
+  await endPasswordLinks(tx, contact.id);
   return contact.id;
 }
 
@@ -160,6 +180,9 @@ export async function setStaffIdentity(
         .for("update");
       if (current === undefined) {
         return fail("NOT_FOUND");
+      }
+      if (current.email !== input.email) {
+        await endPasswordLinks(tx, contactId);
       }
       await tx
         .update(contacts)
@@ -292,6 +315,7 @@ export async function setStaffDisabled(
     }
     if (disabled) {
       await closeSessionsOf(tx, contactId);
+      await endPasswordLinks(tx, contactId);
     }
     return succeed(null);
   });
@@ -321,6 +345,7 @@ export async function storePassword(
     .where(eq(staffAccounts.contactId, contactId))
     .returning({ contactId: staffAccounts.contactId });
   await closeSessionsOf(tx, contactId);
+  await endPasswordLinks(tx, contactId);
   return row !== undefined;
 }
 
@@ -345,6 +370,7 @@ export async function changeOwnPassword(
       .set(withPassword(passwordHash))
       .where(eq(staffAccounts.contactId, member.contactId));
     await closeSessionsOf(tx, member.contactId, sessionToken);
+    await endPasswordLinks(tx, member.contactId);
   });
   return succeed(null);
 }

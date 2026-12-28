@@ -1,4 +1,4 @@
-import { listStaff, maxRecentLinks, saveStaffAccount } from "@request-agent/core";
+import { connectDatabase, listStaff, maxRecentLinks, saveStaffAccount } from "@request-agent/core";
 import { useAppTestDatabase, useTestDatabase } from "@request-agent/core/testing";
 import { beforeEach, describe, expect, it } from "vitest";
 
@@ -6,7 +6,7 @@ import { createWebApp, type WebAppOptions } from "./app.ts";
 import type { Email } from "./mailer.ts";
 import { accountLimits, addressLimits } from "./sign-in-limiter.ts";
 
-useTestDatabase();
+const getDatabase = useTestDatabase();
 const getAppDatabase = useAppTestDatabase();
 
 const eve = "eve.admin@team.example";
@@ -21,6 +21,8 @@ let audited: string[];
 let failures: Error[];
 let background: Promise<void>[];
 let mailServerIsDown: boolean;
+// Every email given to the mail server, sent or not.
+let attempted: Email[];
 
 function start(options: Partial<WebAppOptions> = {}) {
   app = createWebApp({
@@ -31,6 +33,7 @@ function start(options: Partial<WebAppOptions> = {}) {
     accountMail: {
       origin,
       send: async (email) => {
+        attempted.push(email);
         if (mailServerIsDown) {
           throw new Error("Connection refused");
         }
@@ -46,6 +49,7 @@ function start(options: Partial<WebAppOptions> = {}) {
 
 beforeEach(() => {
   sent = [];
+  attempted = [];
   audited = [];
   failures = [];
   background = [];
@@ -107,6 +111,23 @@ describe("the first administrator", () => {
     ]);
     expect(await (await app.request("/login")).text()).not.toContain('href="/first-admin"');
     expect((await post(link, { ...chosen, name: "Eve" })).status).toBe(404);
+  });
+
+  it("signs in at once after trying before the account existed", async () => {
+    await repeat(accountLimits.maxAttempts, () => signIn(eve, newPassword));
+    expect(await (await signIn(eve, newPassword)).text()).toContain('href="/first-admin"');
+    await post("/first-admin", { email: eve });
+    await post(linkSent(), { ...chosen, name: "Eve" });
+
+    expect((await signIn(eve, newPassword)).status).toBe(303);
+  });
+
+  it("is told where to ask for another link when theirs ended", async () => {
+    expect(await (await app.request("/link/ended")).text()).toContain('href="/first-admin"');
+    await account(eve, "ADMIN");
+    const page = await (await app.request("/link/ended")).text();
+    expect(page).not.toContain('href="/first-admin"');
+    expect(page).toContain('href="/forgot-password"');
   });
 
   it("sends nothing to anyone else, and answers the same", async () => {
@@ -171,9 +192,16 @@ describe("a forgotten password", () => {
     expect(sent).toHaveLength(1);
   });
 
-  it("answers before the email leaves, so its time tells nothing", async () => {
-    const email = Promise.withResolvers<void>();
-    start({ accountMail: { origin, send: () => email.promise } });
+  it("answers before looking for the account, so its time tells nothing", async () => {
+    // The links are locked: looking for the account waits, and so does the email.
+    const lock = Promise.withResolvers<void>();
+    const locked = Promise.withResolvers<void>();
+    const held = getDatabase().transaction(async (tx) => {
+      await tx.execute("select pg_advisory_xact_lock(hashtext('staff_links'))");
+      locked.resolve();
+      await lock.promise;
+    });
+    await locked.promise;
 
     const answer = await app.request("/forgot-password", {
       method: "POST",
@@ -182,8 +210,11 @@ describe("a forgotten password", () => {
     });
 
     expect(answer.status).toBe(200);
-    email.resolve();
+    expect(attempted).toHaveLength(0);
+    lock.resolve();
+    await held;
     await Promise.all(background);
+    expect(sent).toMatchObject([{ to: dana }]);
   });
 
   it("lets in a person kept out by too many attempts", async () => {
@@ -232,6 +263,7 @@ describe("a forgotten password", () => {
     mailServerIsDown = true;
     await repeat(maxRecentLinks, () => post("/forgot-password", { email: dana }));
     expect(failures).toHaveLength(maxRecentLinks);
+    const lost = /link\/(\S+)/.exec(attempted[0]?.text ?? "")?.[1] ?? "no link";
     mailServerIsDown = false;
 
     await post("/forgot-password", { email: dana });
@@ -239,7 +271,24 @@ describe("a forgotten password", () => {
     const token = linkSent().split("/").at(-1) ?? "";
     await post(linkSent(), chosen);
     expect(audited.join("\n")).toContain(dana);
-    expect(audited.join("\n")).not.toContain(token);
+    for (const secret of [token, lost]) {
+      expect(`${audited.join("\n")}${failures.map(String).join("\n")}`).not.toContain(secret);
+    }
+  });
+
+  it("is told to try later when the database does not answer, whatever the email", async () => {
+    // Nothing listens on this port.
+    const down = connectDatabase("postgresql://nobody:none@127.0.0.1:1/none");
+    start({ db: down.db });
+
+    const answers = [
+      await post("/forgot-password", { email: dana }),
+      await post("/forgot-password", { email: "nobody@team.example" }),
+    ];
+
+    expect(answers.map(({ status }) => status)).toEqual([503, 503]);
+    await down.close();
+    expect(attempted).toHaveLength(0);
   });
 
   it("sends to the administrator when no email can leave", async () => {
@@ -309,5 +358,81 @@ describe("an invitation", () => {
     expect(await answer.text()).toContain("pas pu partir");
     expect(await team()).not.toContain("Invitations en attente");
     expect(failures).toHaveLength(1);
+  });
+
+  it("keeps working when the next one cannot leave", async () => {
+    await invite();
+    const first = linkSent();
+    mailServerIsDown = true;
+    await invite();
+
+    expect((await app.request(first)).status).toBe(200);
+  });
+
+  it("is replaced by the next one", async () => {
+    await invite();
+    const first = linkSent();
+    await invite();
+
+    expect((await app.request(first)).status).toBe(404);
+    expect((await app.request(linkSent())).status).toBe(200);
+  });
+
+  it("can be withdrawn even once no email can be sent, and an account created without one", async () => {
+    await invite();
+    start({ accountMail: undefined });
+
+    expect(await team()).toContain("Invitations en attente");
+    expect(await team()).toContain('action="/admin/staff"');
+  });
+
+  it("tells the administrators alone that no email leaves, until one does", async () => {
+    await account(dana);
+    const member = (await signIn(dana, password)).headers.get("set-cookie")?.split(";")[0] ?? "";
+    const notice = "n'arrive plus à envoyer d'e-mails";
+    expect(await team()).not.toContain(notice);
+    mailServerIsDown = true;
+    await invite();
+
+    expect(await team()).toContain(notice);
+    const seen = await app.request("/", { headers: { cookie: member } });
+    expect(await seen.text()).not.toContain(notice);
+
+    mailServerIsDown = false;
+    await invite();
+    expect(await team()).not.toContain(notice);
+  });
+
+  it("does not take one refused address for a failure of the mailbox", async () => {
+    const refused = Object.assign(new Error("No such user"), { code: "EENVELOPE" });
+    start({ accountMail: { origin, send: () => Promise.reject(refused) } });
+
+    expect((await invite()).status).toBe(503);
+    expect(await team()).not.toContain("n'arrive plus à envoyer");
+  });
+
+  it("shows a wrong mailbox as soon as the interface starts", async () => {
+    start({
+      accountMail: {
+        origin,
+        send: () => Promise.resolve(),
+        check: () => Promise.reject(new Error("Invalid login")),
+      },
+    });
+    await Promise.all(background);
+
+    expect(await team()).toContain("n'arrive plus à envoyer d'e-mails");
+    expect(failures).toHaveLength(1);
+  });
+
+  it("tells the old address of a member that an administrator replaced it", async () => {
+    await account(dana);
+    const member = (await listStaff(getAppDatabase())).find((row) => row.email === dana);
+    const path = `/admin/staff/${member?.contactId}`;
+
+    await post(path, { email: dana, name: "Dana S.", confirm: password }, { cookie });
+    expect(sent).toHaveLength(0);
+    await post(path, { email: "dana@new.example", name: "Dana", confirm: password }, { cookie });
+    expect(sent).toMatchObject([{ to: dana, subject: /e-mail de votre compte/ }]);
   });
 });

@@ -409,6 +409,8 @@ export const staffLinks = pgTable(
     // Of the account to create, for an invitation.
     name: text("name"),
     role: staffRole("role"),
+    // Who invited the person: the invitation stops working when they no longer manage the team.
+    invitedBy: uuid("invited_by").references(() => staffAccounts.contactId),
     tokenHash: text("token_hash").notNull().unique(),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     // Set when the link is used or withdrawn: the application role cannot delete rows.

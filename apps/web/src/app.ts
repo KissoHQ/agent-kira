@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { setTimeout } from "node:timers/promises";
 
 import {
   addressKey,
@@ -49,6 +50,7 @@ import { z } from "zod";
 
 import { type AccountMail, registerAccountLinks } from "./account-links.ts";
 import { registerAdministration } from "./admin.ts";
+import { isAddressRefused } from "./mailer.ts";
 import { createCheckQueue } from "./password-checks.ts";
 import {
   type Admission,
@@ -86,7 +88,10 @@ export interface WebAppOptions {
   // by default.
   attachmentRetentionDays?: number;
   // Sends the links of the accounts by email. Without it, an administrator gives the passwords.
-  accountMail?: AccountMail;
+  accountMail?: AccountMail & {
+    // Signs in to the mail server when the interface starts, so a wrong password shows at once.
+    check?: () => Promise<void>;
+  };
   // The only email that can create the first administrator.
   adminEmail?: string;
   // Called with the work that goes on after an answer, such as an email that leaves. It never fails.
@@ -108,6 +113,7 @@ const deviceCookie = "device";
 const invalidCredentials = "E-mail ou mot de passe incorrect.";
 const busy = "Trop de connexions en cours. Réessayez dans quelques secondes.";
 const busyRetryAfterSeconds = 5;
+const adminCheckTimeoutMs = 1500;
 
 const tooManyAttempts = (retryAfterMs: number) =>
   `Trop de tentatives. Réessayez dans ${Math.ceil(retryAfterMs / 60_000)} minutes.`;
@@ -277,10 +283,13 @@ export function createWebApp(options: WebAppOptions) {
   const trustProxy = options.trustProxy ?? false;
   const formatDate = dateFormatter(options.timeZone);
   const app = new Hono<Env>();
+  // Since the last email that could leave. Kept in memory: a restart checks the mail server again.
+  let mailFailingSince: string | undefined;
   const view = (c: Context<Env>): ViewContext => ({
     staff: c.get("staff"),
     formatDate,
     modelAlerts: c.get("modelAlerts"),
+    mailFailingSince: c.get("staff").role === "ADMIN" ? mailFailingSince : undefined,
   });
   const reportError = (error: unknown) => {
     options.onError?.(error instanceof Error ? error : new Error(String(error)));
@@ -312,7 +321,26 @@ export function createWebApp(options: WebAppOptions) {
     const settled = work.catch(reportError);
     options.onBackground?.(settled);
   };
-  const refuse = (
+  const watched = async (mailWork: Promise<void>) => {
+    try {
+      await mailWork;
+      mailFailingSince = undefined;
+    } catch (error) {
+      if (!isAddressRefused(error)) {
+        mailFailingSince ??= new Date().toISOString();
+      }
+      throw error;
+    }
+  };
+  const { accountMail: givenMail } = options;
+  const accountMail: AccountMail | undefined = givenMail && {
+    origin: givenMail.origin,
+    send: (email) => watched(givenMail.send(email)),
+  };
+  if (givenMail?.check !== undefined) {
+    inBackground(watched(givenMail.check()));
+  }
+  const refuse = async (
     c: Context<Env>,
     admission: Admission & { allowed: false },
     email: string,
@@ -322,7 +350,7 @@ export function createWebApp(options: WebAppOptions) {
     c.header("Retry-After", String(Math.ceil(admission.retryAfterMs / 1000)));
     return render(
       c,
-      signInPage({ error: tooManyAttempts(admission.retryAfterMs), email, next }),
+      await refusedSignIn(tooManyAttempts(admission.retryAfterMs), email, next),
       429,
     );
   };
@@ -371,17 +399,22 @@ export function createWebApp(options: WebAppOptions) {
   );
 
   // The last administrator cannot be removed: once there is one, the database is not asked again. The
-  // page stays usable when it does not answer.
+  // page stays usable when it does not answer, or not soon.
   let hasAdmin = false;
   const lacksAdmin = async (): Promise<boolean> => {
     try {
-      hasAdmin ||= await hasAdministrator(db);
-      return !hasAdmin;
+      const found =
+        hasAdmin ||
+        (await Promise.race([hasAdministrator(db), setTimeout(adminCheckTimeoutMs, undefined)]));
+      hasAdmin ||= found === true;
+      return found === false;
     } catch (error) {
       reportError(error);
       return false;
     }
   };
+  const refusedSignIn = async (error: string, email: string, next: string) =>
+    signInPage({ error, email, next, firstAdmin: await lacksAdmin() });
   app.get("/login", async (c) => {
     const shown: SignInView = {
       notice: signInNotice.safeParse(c.req.query("done")).data,
@@ -396,7 +429,7 @@ export function createWebApp(options: WebAppOptions) {
     const password = formValue(form, "password") ?? "";
     const next = safeNext(formValue(form, "next"));
     if (email.length > maxEmailLength) {
-      return render(c, signInPage({ error: invalidCredentials, next }), 401);
+      return render(c, await refusedSignIn(invalidCredentials, "", next), 401);
     }
     const address = clientAddress(c, trustProxy);
     const device = getCookie(c, deviceCookie, cookiePrefix) ?? "";
@@ -425,12 +458,12 @@ export function createWebApp(options: WebAppOptions) {
         limiter.giveBack(key);
       }
       c.header("Retry-After", String(busyRetryAfterSeconds));
-      return render(c, signInPage({ error: busy, email, next }), 503);
+      return render(c, await refusedSignIn(busy, email, next), 503);
     }
     const staff = check.value;
     if (staff === undefined) {
       audit(`Sign-in refused for ${quoted(email)} from ${address}: wrong email or password`);
-      return render(c, signInPage({ error: invalidCredentials, email, next }), 401);
+      return render(c, await refusedSignIn(invalidCredentials, email, next), 401);
     }
     audit(`Signed in: ${quoted(email)} from ${address}`);
     // The attempt of the address is not given back: otherwise someone with an account could
@@ -465,7 +498,7 @@ export function createWebApp(options: WebAppOptions) {
 
   registerAccountLinks(app, {
     db,
-    mail: options.accountMail,
+    mail: accountMail,
     adminEmail: options.adminEmail,
     render,
     audit,
@@ -475,6 +508,9 @@ export function createWebApp(options: WebAppOptions) {
     onNewPassword: (email) => {
       emailLimiter.clear(email);
     },
+    onError: reportError,
+    databaseAnswers,
+    lacksAdmin,
   });
 
   // Every other page needs an open session.
@@ -708,8 +744,9 @@ export function createWebApp(options: WebAppOptions) {
     render,
     audit,
     passwordChecks,
-    accountMail: options.accountMail,
+    accountMail,
     onError: reportError,
+    inBackground,
     attachmentsDir: options.attachmentsDir,
     attachmentRetentionDays: options.attachmentRetentionDays ?? defaultAttachmentRetentionDays,
   });

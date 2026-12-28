@@ -1,0 +1,2 @@
+ALTER TABLE "staff_links" ADD COLUMN "invited_by" uuid;--> statement-breakpoint
+ALTER TABLE "staff_links" ADD CONSTRAINT "staff_links_invited_by_staff_accounts_contact_id_fk" FOREIGN KEY ("invited_by") REFERENCES "public"."staff_accounts"("contact_id") ON DELETE no action ON UPDATE no action;

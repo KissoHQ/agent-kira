@@ -20,6 +20,7 @@ import {
   organizationInput,
   passwordInput,
   projectInput,
+  replaceInvitations,
   removeChannelLink,
   saveContactRow,
   saveOrganization,
@@ -34,7 +35,6 @@ import {
   staffAccountInput,
   staffIdentityInput,
   withdrawInvitation,
-  withdrawLink,
 } from "@request-agent/core";
 import type { Context, Hono } from "hono";
 import { z } from "zod";
@@ -56,8 +56,8 @@ import {
 } from "./views/admin.ts";
 import type { Fragment, ViewContext } from "./views/layout.ts";
 
-import { invitationEmail } from "./account-emails.ts";
-import { type AccountMail, linkAddress } from "./account-links.ts";
+import { emailChangedEmail, invitationEmail } from "./account-emails.ts";
+import { type AccountMail, linkAddress, sendOrWithdraw } from "./account-links.ts";
 import type { WebEnv as AdminEnv } from "./app.ts";
 import type { CheckQueue } from "./password-checks.ts";
 import { accountLimits, createAttemptLimiter } from "./sign-in-limiter.ts";
@@ -76,6 +76,8 @@ export interface AdminDependencies {
   audit: (event: string) => void;
   // Logs a failure told to the person in other words.
   onError: (error: unknown) => void;
+  // Work that goes on after the answer. Its failures are logged.
+  inBackground: (work: Promise<void>) => void;
   // The queue of password checks and hashes shared with sign-in, so pages of accounts cannot use
   // the thread pool of the server either.
   passwordChecks: CheckQueue;
@@ -118,7 +120,7 @@ const errors = {
   TOO_MANY: "Trop de mots de passe incorrects. Réessayez dans quelques minutes.",
   BUSY: "Trop de vérifications en cours. Réessayez dans quelques secondes.",
   NOT_SENT:
-    "L'e-mail n'a pas pu partir : l'invitation est annulée. Réessayez dans un moment, puis prévenez la personne qui gère le serveur.",
+    "L'e-mail n'a pas pu partir : cette invitation ne compte pas. Réessayez dans un moment, ou créez le compte sans e-mail, plus bas.",
   INVALID: "Valeurs invalides : vérifiez le formulaire.",
 } as const;
 
@@ -486,7 +488,7 @@ export function registerAdministration(app: Hono<AdminEnv>, deps: AdminDependenc
       staffPage(
         deps.view(c),
         await listStaff(db),
-        accountMail === undefined ? undefined : await listInvitations(db),
+        { invitations: await listInvitations(db), canInvite: accountMail !== undefined },
         feedback,
       ),
       status,
@@ -528,17 +530,15 @@ export function registerAdministration(app: Hono<AdminEnv>, deps: AdminDependenc
       return showStaff(c, failure(refused), statusOf(refused));
     }
     const { email, role } = input.data;
-    const token = await inviteStaff(db, input.data);
+    const token = await inviteStaff(db, input.data, c.get("staff").contactId);
     if (!token.ok) {
       return showStaff(c, failure(token.error), 409);
     }
-    try {
-      await accountMail.send(invitationEmail(email, linkAddress(accountMail, token.value)));
-    } catch (error) {
-      await withdrawLink(db, token.value);
-      deps.onError(error);
+    const invitation = invitationEmail(email, linkAddress(accountMail, token.value));
+    if (!(await sendOrWithdraw(db, accountMail, token.value, invitation, deps.onError))) {
       return showStaff(c, failure("NOT_SENT"), 503);
     }
+    await replaceInvitations(db, email, token.value);
     return done(c, "/admin/staff", "invited", `invited ${JSON.stringify(email)} as ${role}`);
   });
   app.post("/admin/invitations/:id/withdraw", async (c) => {
@@ -572,9 +572,13 @@ export function registerAdministration(app: Hono<AdminEnv>, deps: AdminDependenc
       return showMember(c, failure(refused), statusOf(refused));
     }
     const before = await memberName(target.data);
+    const oldEmail = (await listStaff(db)).find((row) => row.contactId === target.data)?.email;
     const result = await setStaffIdentity(db, target.data, input.data);
     if (!result.ok) {
       return showMember(c, failure(result.error), result.error === "NOT_FOUND" ? 404 : 409);
+    }
+    if (accountMail !== undefined && oldEmail != null && oldEmail !== input.data.email) {
+      deps.inBackground(accountMail.send(emailChangedEmail(oldEmail)));
     }
     record(c, `set the email of ${before} to ${JSON.stringify(input.data.email)}`);
     return done(c, "/admin/staff", "saved");

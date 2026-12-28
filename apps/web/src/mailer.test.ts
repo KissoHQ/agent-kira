@@ -10,11 +10,18 @@ afterEach(() => {
   server?.close();
 });
 
-// A mail server that keeps what it receives, and does not offer TLS.
-async function clearMailServer(): Promise<{ port: number; received: string[] }> {
+// A mail server that keeps what it receives, and does not offer TLS. It asks to try again later as many
+// times as told, and never answers when silent.
+async function clearMailServer(
+  options: { busyTimes?: number; silent?: boolean } = {},
+): Promise<{ port: number; received: string[] }> {
   const received: string[] = [];
+  let busyTimes = options.busyTimes ?? 0;
   const started = createServer((socket) => {
     let inBody = false;
+    if (options.silent === true) {
+      return;
+    }
     socket.write("220 mail\r\n");
     socket.on("data", (chunk) => {
       const text = chunk.toString();
@@ -26,6 +33,9 @@ async function clearMailServer(): Promise<{ port: number; received: string[] }> 
         socket.write("250-mail\r\n250 AUTH PLAIN\r\n");
       } else if (text.startsWith("AUTH")) {
         socket.write("235 ok\r\n");
+      } else if (text.startsWith("MAIL") && busyTimes > 0) {
+        busyTimes -= 1;
+        socket.write("451 try again later\r\n");
       } else if (text.startsWith("DATA")) {
         inBody = true;
         socket.write("354 go on\r\n");
@@ -58,7 +68,7 @@ describe("createMailer", () => {
   it("sends an email from KIRA to the person", async () => {
     const { port, received } = await clearMailServer();
 
-    await createMailer({ ...settings, port, allowClear: true })(email);
+    await createMailer({ ...settings, port, allowClear: true }).send(email);
 
     const sent = received.join("");
     expect(sent).toContain("RCPT TO:<dana@team.example>");
@@ -69,10 +79,37 @@ describe("createMailer", () => {
   it("gives neither the password nor the link to a server without TLS", async () => {
     const { port, received } = await clearMailServer();
 
-    await expect(createMailer({ ...settings, port, allowClear: false })(email)).rejects.toThrow(
-      /ssl/i,
-    );
+    await expect(
+      createMailer({ ...settings, port, allowClear: false }).send(email),
+    ).rejects.toThrow(/ssl/i);
 
     expect(received.join("")).not.toMatch(/AUTH|DATA|link/);
+  });
+
+  it("tries once more when the server asks to come back later", async () => {
+    const { port, received } = await clearMailServer({ busyTimes: 1 });
+
+    await createMailer({ ...settings, port, allowClear: true }).send(email);
+
+    expect(received.join("").match(/MAIL FROM/g)).toHaveLength(2);
+    expect(received.join("")).toContain("https://kira.example/link/abc");
+  });
+
+  it("gives up a server that does not answer, within the time given", async () => {
+    const { port } = await clearMailServer({ silent: true });
+
+    const mailer = createMailer({ ...settings, port, allowClear: true }, 100);
+
+    await expect(mailer.send(email)).rejects.toThrow(/did not take the email/);
+    await expect(mailer.check()).rejects.toThrow(/did not take the email/);
+  });
+
+  it("checks the mailbox without sending anything", async () => {
+    const { port, received } = await clearMailServer();
+
+    await createMailer({ ...settings, port, allowClear: true }).check();
+
+    expect(received.join("")).toContain("AUTH");
+    expect(received.join("")).not.toMatch(/MAIL|DATA/);
   });
 });

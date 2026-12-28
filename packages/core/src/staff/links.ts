@@ -1,4 +1,4 @@
-import { and, asc, count, eq, gt, isNull, sql } from "drizzle-orm";
+import { and, asc, count, eq, gt, inArray, isNull, ne, notExists, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database, Transaction } from "../db/client.ts";
@@ -40,13 +40,16 @@ const lifetime = (durationMs: number) => sql`now() + ${durationMs / 1000} * inte
 const lockLinks = (tx: Transaction) =>
   tx.execute(sql`select pg_advisory_xact_lock(hashtext('staff_links'))`);
 
-// Whether someone can manage the team: the last administrator cannot be disabled or removed.
-export async function hasAdministrator(db: Database | Transaction): Promise<boolean> {
-  const [row] = await db
+// The enabled administrators.
+const administrators = (db: Database | Transaction) =>
+  db
     .select({ contactId: staffAccounts.contactId })
     .from(staffAccounts)
-    .where(and(eq(staffAccounts.role, "ADMIN"), isNull(staffAccounts.disabledAt)))
-    .limit(1);
+    .where(and(eq(staffAccounts.role, "ADMIN"), isNull(staffAccounts.disabledAt)));
+
+// Whether someone can manage the team: the last administrator cannot be disabled or removed.
+export async function hasAdministrator(db: Database | Transaction): Promise<boolean> {
+  const [row] = await administrators(db).limit(1);
   return row !== undefined;
 }
 
@@ -114,11 +117,13 @@ export const invitationInput = z.object({
   role: z.enum(staffRole.enumValues),
 });
 
-// Invites a person to the team. The account exists once they choose their password. A new invitation
-// replaces the previous one of the same email.
+// Invites a person to the team, in the name of an administrator. The account exists once the person
+// chooses their password. An earlier invitation keeps working until replaceInvitations, called once
+// this one was sent.
 export async function inviteStaff(
   db: Database,
   input: z.infer<typeof invitationInput>,
+  invitedBy: string,
 ): Promise<Result<string, "IDENTITY_TAKEN" | "CLIENT_CONTACT">> {
   return db.transaction(async (tx) => {
     await lockLinks(tx);
@@ -126,21 +131,35 @@ export async function inviteStaff(
     if (refusal !== undefined) {
       return fail(refusal);
     }
-    await tx
-      .update(staffLinks)
-      .set({ closedAt: sql`now()` })
-      .where(
-        and(eq(staffLinks.purpose, "INVITATION"), eq(staffLinks.email, input.email), isOpen()),
-      );
     const token = createToken();
     await tx.insert(staffLinks).values({
       ...input,
       purpose: "INVITATION",
+      invitedBy,
       tokenHash: hashToken(token),
       expiresAt: lifetime(invitationDurationMs),
     });
     return succeed(token);
   });
+}
+
+// Ends the earlier invitations of the same email: the one of this token was sent.
+export async function replaceInvitations(
+  db: Database,
+  email: string,
+  token: string,
+): Promise<void> {
+  await db
+    .update(staffLinks)
+    .set({ closedAt: sql`now()` })
+    .where(
+      and(
+        eq(staffLinks.purpose, "INVITATION"),
+        eq(staffLinks.email, email),
+        ne(staffLinks.tokenHash, hashToken(token)),
+        isOpen(),
+      ),
+    );
 }
 
 export interface Invitation {
@@ -151,6 +170,8 @@ export interface Invitation {
   expiresAt: string;
 }
 
+// The invitations that still work: not those of a person added since in another way, nor those of
+// someone who no longer manages the team.
 export async function listInvitations(db: Database): Promise<Invitation[]> {
   const rows = await db
     .select({
@@ -161,7 +182,14 @@ export async function listInvitations(db: Database): Promise<Invitation[]> {
       expiresAt: staffLinks.expiresAt,
     })
     .from(staffLinks)
-    .where(and(eq(staffLinks.purpose, "INVITATION"), isOpen()))
+    .where(
+      and(
+        eq(staffLinks.purpose, "INVITATION"),
+        isOpen(),
+        inArray(staffLinks.invitedBy, administrators(db)),
+        notExists(db.select().from(contacts).where(eq(contacts.email, staffLinks.email))),
+      ),
+    )
     .orderBy(asc(staffLinks.email));
   return rows.map(({ id, email, name, role, expiresAt }) => ({
     id,
@@ -175,12 +203,16 @@ export async function listInvitations(db: Database): Promise<Invitation[]> {
 // Withdraws an invitation, such as one sent to a wrong address. Its email, or undefined when it is no
 // longer open.
 export async function withdrawInvitation(db: Database, id: string): Promise<string | undefined> {
-  const [row] = await db
-    .update(staffLinks)
-    .set({ closedAt: sql`now()` })
-    .where(and(eq(staffLinks.id, id), eq(staffLinks.purpose, "INVITATION"), isOpen()))
-    .returning({ email: staffLinks.email });
-  return row?.email;
+  return db.transaction(async (tx) => {
+    // The person may be using it at this very moment: either it is withdrawn, or their account exists.
+    await lockLinks(tx);
+    const [row] = await tx
+      .update(staffLinks)
+      .set({ closedAt: sql`now()` })
+      .where(and(eq(staffLinks.id, id), eq(staffLinks.purpose, "INVITATION"), isOpen()))
+      .returning({ email: staffLinks.email });
+    return row?.email;
+  });
 }
 
 // Withdraws a link that could not be sent, so it does not count among those of the person.
@@ -201,14 +233,18 @@ export interface OpenStaffLink {
 // administrator.
 async function stillServes(
   tx: Transaction,
-  link: { purpose: Purpose; email: string; createdAt: Date },
+  link: { purpose: Purpose; email: string; invitedBy: string | null; createdAt: Date },
   firstAdminEmail: string | undefined,
 ): Promise<boolean> {
   if (link.purpose === "FIRST_ADMIN") {
     return link.email === firstAdminEmail?.toLowerCase() && !(await hasAdministrator(tx));
   }
   if (link.purpose === "INVITATION") {
-    return (await newAccountRefusal(tx, link.email)) === undefined;
+    const managers = await administrators(tx);
+    return (
+      managers.some(({ contactId }) => contactId === link.invitedBy) &&
+      (await newAccountRefusal(tx, link.email)) === undefined
+    );
   }
   // A password changed since, by any way, ends the links sent before.
   const account = await accountOf(tx, link.email);
@@ -277,7 +313,7 @@ async function applyLink(
 ): Promise<boolean> {
   const { purpose, email, name, passwordHash } = link;
   if (purpose === "FIRST_ADMIN") {
-    // Their contact may exist: someone who already wrote to the agent.
+    // Their contact may exist: someone already added as one.
     await storeAccount(tx, { email, name, role: "ADMIN", passwordHash });
     return true;
   }

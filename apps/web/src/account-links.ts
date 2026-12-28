@@ -14,7 +14,7 @@ import { z } from "zod";
 
 import { firstAdminEmail, newPasswordEmail, passwordChangedEmail } from "./account-emails.ts";
 import type { WebEnv as Env } from "./app.ts";
-import type { Email, SendEmail } from "./mailer.ts";
+import type { Email, Mailer } from "./mailer.ts";
 import type { CheckQueue } from "./password-checks.ts";
 import { addressLimits, createAttemptLimiter } from "./sign-in-limiter.ts";
 import {
@@ -30,7 +30,7 @@ import type { Fragment } from "./views/layout.ts";
 // How the links of the accounts leave: without it, no email is sent and an administrator gives the
 // passwords.
 export interface AccountMail {
-  send: SendEmail;
+  send: Mailer["send"];
   // Start of the links. Set by the installation, never read from a request, whose Host header a
   // stranger chooses (OWASP Forgot Password Cheat Sheet).
   origin: string;
@@ -53,8 +53,12 @@ export interface AccountLinksDependencies {
   clientAddress: (c: Context<Env>) => string;
   // Work that goes on after the answer. Its failures are logged.
   inBackground: (work: Promise<void>) => void;
-  // Called once a person chose a new password, so the failures of before no longer keep them out.
+  // Called once a person chose their password, so the failures of before no longer keep them out.
   onNewPassword: (email: string) => void;
+  onError: (error: unknown) => void;
+  databaseAnswers: () => Promise<boolean>;
+  // Whether nobody manages the team yet.
+  lacksAdmin: () => Promise<boolean>;
 }
 
 const emailInput = z.email().max(254).toLowerCase();
@@ -66,6 +70,7 @@ const texts = {
   DIFFERENT: "Les deux mots de passe sont différents.",
   NO_NAME: "Indiquez votre nom.",
   BUSY: "Trop de vérifications en cours. Réessayez dans quelques secondes.",
+  UNAVAILABLE: "KIRA ne répond pas en ce moment. Réessayez dans quelques minutes.",
   TOO_MANY: "Trop de demandes. Réessayez dans quelques minutes.",
   NO_MAIL:
     "KIRA ne peut pas encore envoyer d'e-mails. Demandez un nouveau mot de passe à votre administrateur.",
@@ -74,6 +79,25 @@ const texts = {
   NO_SETTINGS:
     "Pour créer le compte ici, la personne qui installe KIRA doit d'abord remplir ces réglages : WEB_ADMIN_EMAIL (l'e-mail de l'administrateur) et ceux qui commencent par WEB_SMTP_ (la boîte qui envoie les e-mails).",
 } as const;
+
+// Sends a link. One that could not leave is withdrawn, so it neither counts among those of the person nor
+// shows as pending. The failure of the mail server is the one to tell, whatever the database does.
+export async function sendOrWithdraw(
+  db: Database,
+  mail: AccountMail,
+  token: string,
+  email: Email,
+  onError: (error: unknown) => void,
+): Promise<boolean> {
+  try {
+    await mail.send(email);
+    return true;
+  } catch (error) {
+    onError(error);
+    await withdrawLink(db, token).catch(onError);
+    return false;
+  }
+}
 
 export function registerAccountLinks(app: Hono<Env>, deps: AccountLinksDependencies): void {
   const { db, mail, adminEmail, render } = deps;
@@ -90,13 +114,14 @@ export function registerAccountLinks(app: Hono<Env>, deps: AccountLinksDependenc
   ): Promise<void> {
     const token = await create();
     if (token === undefined) {
+      deps.audit(
+        `No link sent to ${JSON.stringify(email)}: no account it can serve, or enough links already open`,
+      );
       return;
     }
-    try {
-      await sender.send(write(email, linkAddress(sender, token)));
-    } catch (error) {
-      await withdrawLink(db, token);
-      throw error;
+    const link = write(email, linkAddress(sender, token));
+    if (await sendOrWithdraw(db, sender, token, link, deps.onError)) {
+      deps.audit(`Link sent to ${JSON.stringify(email)}`);
     }
   }
 
@@ -112,6 +137,10 @@ export function registerAccountLinks(app: Hono<Env>, deps: AccountLinksDependenc
     const email = emailInput.safeParse((await c.req.parseBody()).email);
     if (!email.success) {
       return render(c, linkRequestPage(kind, texts.INVALID_EMAIL), 400);
+    }
+    // The same for every address: nothing could be sent to any of them.
+    if (!(await deps.databaseAnswers())) {
+      return render(c, linkRequestPage(kind, texts.UNAVAILABLE), 503);
     }
     deps.audit(
       `Link asked for ${JSON.stringify(email.data)} from ${deps.clientAddress(c)} (${kind})`,
@@ -164,19 +193,19 @@ export function registerAccountLinks(app: Hono<Env>, deps: AccountLinksDependenc
     });
   });
 
+  const ended = async (c: Context<Env>) => render(c, endedLinkPage(await deps.lacksAdmin()), 404);
+
   // Opening the link changes nothing: mail services open the links of an email on their own.
   app.get("/link/:token", async (c) => {
     const link = await findStaffLink(db, c.req.param("token"), adminEmail);
-    return link === undefined
-      ? render(c, endedLinkPage(), 404)
-      : render(c, choosePasswordPage(link));
+    return link === undefined ? ended(c) : render(c, choosePasswordPage(link));
   });
   app.post("/link/:token", async (c) => {
     const token = c.req.param("token");
     // Before the hash of the password, which costs much more.
     const link = await findStaffLink(db, token, adminEmail);
     if (link === undefined) {
-      return render(c, endedLinkPage(), 404);
+      return ended(c);
     }
     const form = await c.req.parseBody();
     const givenName = typeof form.name === "string" ? form.name : "";
@@ -200,7 +229,7 @@ export function registerAccountLinks(app: Hono<Env>, deps: AccountLinksDependenc
       return refuse(texts.BUSY, 503);
     }
     if (outcome.value === undefined) {
-      return render(c, endedLinkPage(), 404);
+      return ended(c);
     }
     return finish(c, outcome.value);
   });
@@ -209,10 +238,10 @@ export function registerAccountLinks(app: Hono<Env>, deps: AccountLinksDependenc
   function finish(c: Context<Env>, used: OpenStaffLink): Response {
     const { purpose, email } = used;
     deps.audit(`Link used by ${JSON.stringify(email)} from ${deps.clientAddress(c)}: ${purpose}`);
+    deps.onNewPassword(email);
     if (purpose !== "NEW_PASSWORD") {
       return c.redirect("/login?done=created", 303);
     }
-    deps.onNewPassword(email);
     if (mail !== undefined) {
       deps.inBackground(mail.send(passwordChangedEmail(email, `${mail.origin}/forgot-password`)));
     }

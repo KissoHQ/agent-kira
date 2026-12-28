@@ -3,7 +3,7 @@ import { closeServer, connectDatabase, describeError, describeFailure } from "@r
 import { createWebApp } from "./app.ts";
 import { loadWebEnv } from "./config.ts";
 import { listen } from "./listen.ts";
-import { createMailer } from "./mailer.ts";
+import { createMailer, longestSendMs } from "./mailer.ts";
 
 const env = loadWebEnv();
 const { db, close } = connectDatabase(env.APP_DATABASE_URL, {
@@ -24,7 +24,7 @@ const app = createWebApp({
   accountMail:
     env.accountMail === undefined
       ? undefined
-      : { send: createMailer(env.accountMail), origin: env.accountMail.origin },
+      : { ...createMailer(env.accountMail), origin: env.accountMail.origin },
   onBackground: (work) => {
     background.add(work);
     void work.finally(() => background.delete(work));
@@ -44,14 +44,20 @@ const server = await listen(app.fetch, env.WEB_HOST, env.WEB_PORT).catch(async (
 });
 console.info(`Web interface listening on http://${env.WEB_HOST}:${env.WEB_PORT}`);
 
-// Waits this long for the requests in progress when stopping, then stops anyway, so a slow client
-// cannot keep the process alive until an orchestrator kills it.
-const shutdownTimeoutMs = 10_000;
+// Waits this long for the requests in progress and the emails leaving when stopping, then stops anyway,
+// so a slow client cannot keep the process alive until an orchestrator kills it. Within the
+// stop_grace_period of compose.production.yaml.
+const shutdownTimeoutMs = longestSendMs + 5_000;
 
 // Stops accepting requests, then closes the database pool.
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.once(signal, () => {
-    setTimeout(() => process.exit(1), shutdownTimeoutMs).unref();
+    setTimeout(() => {
+      if (background.size > 0) {
+        console.error(`Stopped with ${background.size} emails that may not have left`);
+      }
+      process.exit(1);
+    }, shutdownTimeoutMs).unref();
     void closeServer(server)
       .then(() => Promise.all(background))
       .then(close)

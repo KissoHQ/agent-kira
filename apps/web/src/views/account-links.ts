@@ -1,7 +1,7 @@
-import { minPasswordLength, type OpenStaffLink } from "@request-agent/core";
+import type { OpenStaffLink } from "@request-agent/core";
 import { html } from "hono/html";
 
-import { type Fragment, page } from "./layout.ts";
+import { type Fragment, page, passwordField } from "./layout.ts";
 
 // The pages with which a person gets into their account by email, without being signed in: the first
 // administrator, a person invited, and someone who forgot their password.
@@ -61,7 +61,8 @@ export const linkSentPage = (kind: LinkRequest): Fragment =>
     html`<p>${requests[kind].sent}</p>
       <p class="muted">
         Rien reçu après quelques minutes ? Regardez dans les courriers indésirables, puis vérifiez
-        l'adresse et recommencez.
+        l'adresse et recommencez. Vous pouvez recevoir trois liens par heure : ceux déjà reçus
+        marchent encore.
       </p>`,
   );
 
@@ -74,19 +75,6 @@ const choices = {
   INVITATION: { title: "Créer votre compte", button: "Créer mon compte" },
   NEW_PASSWORD: { title: "Nouveau mot de passe", button: "Changer mon mot de passe" },
 } as const;
-
-const newPassword = (name: string, label: string) =>
-  html`<label>
-    ${label}
-    <input
-      type="password"
-      name="${name}"
-      minlength="${minPasswordLength}"
-      maxlength="128"
-      autocomplete="new-password"
-      required
-    />
-  </label>`;
 
 // Where the link of an email leads: the person chooses their password. The form goes to the address
 // of the page itself, which holds the token.
@@ -108,22 +96,29 @@ export function choosePasswordPage(link: OpenStaffLink, name = "", error?: strin
               </label>`
             : ""
         }
-        ${newPassword("password", `Mot de passe (au moins ${minPasswordLength} caractères)`)}
-        ${newPassword("repeat", "Le même mot de passe, encore une fois")}
+        ${passwordField("password", "Mot de passe")} ${passwordField("repeat", "Encore une fois")}
         <button class="primary" type="submit">${button}</button>
       </form>`,
   );
 }
 
-export const endedLinkPage = (): Fragment =>
+export const endedLinkPage = (firstAdmin: boolean): Fragment =>
   card(
     "Ce lien ne fonctionne plus",
     html`<p>
-        Il a déjà servi, il est trop ancien, ou il a été annulé. Un lien ne sert qu'une fois.
+        Vous venez de choisir votre mot de passe ? Il est enregistré :
+        <a href="/login">connectez-vous</a>.
       </p>
-      <p>
-        Pour en recevoir un autre, utilisez
-        <a href="/forgot-password">Mot de passe oublié</a>, ou demandez une nouvelle invitation à
-        votre administrateur.
-      </p>`,
+      <p>Sinon, ce lien a déjà servi, il est trop ancien, ou il a été annulé.</p>
+      ${
+        firstAdmin
+          ? html`<p>
+              Pour en recevoir un autre :
+              <a href="/first-admin">Créer le compte administrateur</a>.
+            </p>`
+          : html`<p>
+              Pour en recevoir un autre : <a href="/forgot-password">Mot de passe oublié</a>, ou
+              demandez une nouvelle invitation à votre administrateur.
+            </p>`
+      }`,
   );

@@ -68,7 +68,7 @@ function run(answers: (ChannelPlans | Error)[], given: Partial<ChannelsOptions["
     },
     leaveToTeam: (channel, before) => {
       left.push(before === undefined ? channel : `${channel} before ${before.getTime()}`);
-      return Promise.resolve();
+      return Promise.resolve(true);
     },
     setReadiness: (name, state) => readiness.set(name, state),
     restart,

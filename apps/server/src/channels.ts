@@ -28,8 +28,8 @@ export interface ChannelsOptions {
   context: Pick<ChannelContext, "handler" | "logger" | "onStop">;
   states: ChannelStates;
   // Files for the team the messages that a channel left without an answer. With a date, only those it
-  // received before.
-  leaveToTeam: (channel: Channel, before?: Date) => Promise<void>;
+  // received before. False when the server stopped first.
+  leaveToTeam: (channel: Channel, before?: Date) => Promise<boolean>;
   // The state of each channel for /ready.
   setReadiness: (name: string, state: ChannelState) => void;
   // Stops the server once its work in progress is over, so it starts again with the new settings. The
@@ -125,8 +125,8 @@ export async function runChannels(options: ChannelsOptions): Promise<void> {
     }
     try {
       // Unplugged then plugged in again before the server could see it, or given another mailbox.
-      if (answersSince !== null) {
-        await options.leaveToTeam(channel, answersSince);
+      if (answersSince !== null && !(await options.leaveToTeam(channel, answersSince))) {
+        return;
       }
       await connect(
         {

@@ -30,7 +30,7 @@ const context = (): ChannelContext => ({
   onStop: () => {},
   onConnection: () => {},
   answersSince: null,
-  leaveToTeam: () => Promise.resolve(),
+  leaveToTeam: () => Promise.resolve(true),
   onProblem: () => {},
   onAnswer: () => {},
   onLabel: () => {},
@@ -59,7 +59,7 @@ it("reads what was written since the last time as soon as the connection opens",
   const states: boolean[] = [];
 
   const labels: string[] = [];
-  const leaveToTeam = vi.fn<() => Promise<void>>(() => Promise.resolve());
+  const leaveToTeam = vi.fn<() => Promise<boolean>>(() => Promise.resolve(true));
 
   await startSlack(
     {
@@ -150,7 +150,11 @@ it("starts afresh in another workspace, even one it was connected to before", as
     start: () => Promise.resolve(),
     close: () => Promise.resolve(),
   });
-  const leaveToTeam = vi.fn<() => Promise<void>>(() => Promise.resolve());
+  const leaveToTeam = vi.fn<() => Promise<boolean>>(() => Promise.resolve(true));
+
+  // The server stops before the messages of the other workspace went to the team: nothing changes.
+  await startSlack({ ...context(), leaveToTeam: () => Promise.resolve(false) }, tokens);
+  expect(await getSlackCursor(db, teamId)).toEqual(longAgo);
 
   await startSlack({ ...context(), leaveToTeam }, tokens);
   const cursor = await getSlackCursor(db, teamId);

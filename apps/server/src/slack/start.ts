@@ -58,10 +58,29 @@ export async function startSlack(
   onStop(() => slack.close());
   // Another workspace than last time: its people are not the ones who wait for an answer, and what was
   // written in this one meanwhile was not for the agent.
-  const lastWorkspace = await lastSlackWorkspace(db);
-  if (lastWorkspace !== undefined && lastWorkspace !== slack.teamId) {
-    await leaveToTeam();
-    await saveSlackCursor(db, slack.teamId, new Date());
+  const isReady = await retryUntilDone(
+    async () => {
+      const lastWorkspace = await lastSlackWorkspace(db);
+      if (lastWorkspace === undefined || lastWorkspace === slack.teamId) {
+        return true;
+      }
+      if (!(await leaveToTeam())) {
+        return false;
+      }
+      await saveSlackCursor(db, slack.teamId, new Date());
+      return true;
+    },
+    {
+      onFailure: (error) => {
+        logger.error("The last Slack workspace could not be read, tried again later", {
+          error: describeError(error),
+        });
+      },
+    },
+  );
+  // The server stops: the next start gives the messages to the team, then goes on here.
+  if (isReady !== true) {
+    return;
   }
   adapter = await startSlackAdapter({
     events: slack.events,

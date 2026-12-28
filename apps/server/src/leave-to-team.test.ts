@@ -64,12 +64,20 @@ it("leaves alone the messages received since the channel was plugged in again", 
   expect(await listPendingReplies(db, "SLACK")).toHaveLength(1);
 });
 
+it("tells that it did nothing when the server stops first", async () => {
+  await received("SLACK", "waiting");
+  const options = { logger: { info: () => {}, error: () => {} }, isStopping: () => true };
+
+  expect(await leaveToTeam(getServerDatabase, "SLACK", options)).toBe(false);
+  expect(await listUnhandledMessages(getServerDatabase(), "SLACK")).toHaveLength(1);
+});
+
 it("tries again when the database does not answer", async () => {
   await received("SLACK", "waiting");
   let calls = 0;
   const error = vi.fn<(message: string, error: unknown) => void>();
 
-  await leaveToTeam(
+  const isDone = await leaveToTeam(
     () => {
       calls += 1;
       if (calls === 1) {
@@ -81,6 +89,7 @@ it("tries again when the database does not answer", async () => {
     { logger: { info: () => {}, error }, isStopping: () => false, retryDelaysMs: [1] },
   );
 
+  expect(isDone).toBe(true);
   expect(error).toHaveBeenCalledTimes(1);
   expect(await listUnhandledMessages(getServerDatabase(), "SLACK")).toEqual([]);
 });

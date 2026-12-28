@@ -57,7 +57,8 @@ import {
 import type { Fragment, ViewContext } from "./views/layout.ts";
 
 import { emailChangedEmail, invitationEmail } from "./account-emails.ts";
-import { type AccountMail, linkAddress, sendOrWithdraw } from "./account-links.ts";
+import { linkAddress, sendOrWithdraw } from "./account-links.ts";
+import type { AccountMailChoice } from "./account-mail.ts";
 import type { WebEnv as AdminEnv } from "./app.ts";
 import type { CheckQueue } from "./password-checks.ts";
 import { accountLimits, createAttemptLimiter } from "./sign-in-limiter.ts";
@@ -82,7 +83,7 @@ export interface AdminDependencies {
   // the thread pool of the server either.
   passwordChecks: CheckQueue;
   // Sends the invitations. Without it, the administrator chooses the first password of each account.
-  accountMail?: AccountMail;
+  accountMail: AccountMailChoice;
   // Folder of the files attached through the widget, to delete them. Without it, none is kept.
   attachmentsDir?: string;
   // Days the daily purge keeps them, as the page of the files tells.
@@ -491,7 +492,10 @@ export function registerAdministration(app: Hono<AdminEnv>, deps: AdminDependenc
       staffPage(
         deps.view(c),
         await listStaff(db),
-        { invitations: await listInvitations(db), canInvite: accountMail !== undefined },
+        {
+          invitations: await listInvitations(db),
+          canInvite: (await accountMail.current()) !== undefined,
+        },
         feedback,
       ),
       status,
@@ -525,7 +529,8 @@ export function registerAdministration(app: Hono<AdminEnv>, deps: AdminDependenc
   app.post("/admin/invitations", async (c) => {
     const form = await formOf(c);
     const input = invitationInput.safeParse(form);
-    if (!input.success || accountMail === undefined) {
+    const mail = await accountMail.current();
+    if (!input.success || mail === undefined) {
       return showStaff(c, failure("INVALID"), 400);
     }
     const refused = await checkOwnPassword(c, form.confirm);
@@ -533,7 +538,7 @@ export function registerAdministration(app: Hono<AdminEnv>, deps: AdminDependenc
       return showStaff(c, failure(refused), statusOf(refused));
     }
     // Before anything exists: nothing could leave.
-    if (!(await accountMail.answers())) {
+    if (!(await mail.answers())) {
       return showStaff(c, failure("NOT_SENT"), 503);
     }
     const { email, role } = input.data;
@@ -541,8 +546,8 @@ export function registerAdministration(app: Hono<AdminEnv>, deps: AdminDependenc
     if (!token.ok) {
       return showStaff(c, failure(token.error), 409);
     }
-    const invitation = invitationEmail(email, linkAddress(accountMail, token.value));
-    const sending = await sendOrWithdraw(db, accountMail, token.value, invitation, deps.onError);
+    const invitation = invitationEmail(email, linkAddress(mail, token.value));
+    const sending = await sendOrWithdraw(db, mail, token.value, invitation, deps.onError);
     if (sending !== "SENT") {
       deps.audit(`Invitation of ${JSON.stringify(email)} by ${actor(c)}: ${sending}`);
       return showStaff(c, failure(sending), 503);
@@ -586,8 +591,9 @@ export function registerAdministration(app: Hono<AdminEnv>, deps: AdminDependenc
     if (!result.ok) {
       return showMember(c, failure(result.error), result.error === "NOT_FOUND" ? 404 : 409);
     }
-    if (accountMail !== undefined && oldEmail != null && oldEmail !== input.data.email) {
-      deps.inBackground(accountMail.send(emailChangedEmail(oldEmail)));
+    const mail = await accountMail.current();
+    if (mail !== undefined && oldEmail != null && oldEmail !== input.data.email) {
+      deps.inBackground(mail.send(emailChangedEmail(oldEmail)));
     }
     record(
       c,

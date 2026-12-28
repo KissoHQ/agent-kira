@@ -37,6 +37,7 @@ import {
   rejectDuplicateInput,
   reviewRequest,
   reviewRequestInput,
+  type Sealer,
   type StaffMember,
 } from "@request-agent/core";
 import type { HttpBindings } from "@hono/node-server";
@@ -48,9 +49,10 @@ import { HTTPException } from "hono/http-exception";
 import { secureHeaders } from "hono/secure-headers";
 import { z } from "zod";
 
-import { type AccountMail, registerAccountLinks } from "./account-links.ts";
+import { registerAccountLinks } from "./account-links.ts";
+import { createAccountMail, type InstalledMail } from "./account-mail.ts";
 import { registerAdministration } from "./admin.ts";
-import { watchMail } from "./mail-watch.ts";
+import { createMailer, type Mailer, type MailerSettings } from "./mailer.ts";
 import { createCheckQueue } from "./password-checks.ts";
 import {
   type Admission,
@@ -88,10 +90,13 @@ export interface WebAppOptions {
   // by default.
   attachmentRetentionDays?: number;
   // Sends the links of the accounts by email. Without it, an administrator gives the passwords.
-  accountMail?: Pick<AccountMail, "send" | "origin"> & {
-    // Signs in to the mail server without sending anything, so a wrong password shows at once.
-    check?: () => Promise<void>;
-  };
+  // An administrator can give another mailbox.
+  accountMail?: InstalledMail;
+  createMailer?: (settings: MailerSettings) => Mailer;
+  // Start of the links sent from that other mailbox. Without it, the pages take none.
+  linkOrigin?: string;
+  // Encrypts the keys of the accounts that an administrator gives. Without it, the pages take none.
+  sealer?: Sealer;
   // The only email that can create the first administrator.
   adminEmail?: string;
   // Called with the work that goes on after an answer, such as an email that leaves. It never fails.
@@ -287,7 +292,7 @@ export function createWebApp(options: WebAppOptions) {
     staff: c.get("staff"),
     formatDate,
     modelAlerts: c.get("modelAlerts"),
-    mailFailingSince: c.get("staff").role === "ADMIN" ? mailWatch?.failingSince() : undefined,
+    mailFailingSince: c.get("staff").role === "ADMIN" ? accountMail.failingSince() : undefined,
   });
   const reportError = (error: unknown) => {
     options.onError?.(error instanceof Error ? error : new Error(String(error)));
@@ -319,13 +324,19 @@ export function createWebApp(options: WebAppOptions) {
     const settled = work.catch(reportError);
     options.onBackground?.(settled);
   };
-  const { accountMail: givenMail } = options;
-  const mailWatch = givenMail && watchMail(givenMail, reportError);
-  const accountMail: AccountMail | undefined = givenMail &&
-    mailWatch && { origin: givenMail.origin, send: mailWatch.send, answers: mailWatch.answers };
-  if (mailWatch !== undefined) {
-    inBackground(mailWatch.answers().then(() => undefined));
-  }
+  const accountMail = createAccountMail({
+    db,
+    sealer: options.sealer,
+    installed: options.accountMail,
+    origin: options.linkOrigin,
+    createMailer: options.createMailer ?? createMailer,
+    onError: reportError,
+  });
+  // A wrong password of the mailbox shows at once.
+  const checkMailbox = async () => {
+    await (await accountMail.current())?.answers();
+  };
+  inBackground(checkMailbox());
   const refuse = async (
     c: Context<Env>,
     admission: Admission & { allowed: false },
@@ -484,7 +495,7 @@ export function createWebApp(options: WebAppOptions) {
 
   registerAccountLinks(app, {
     db,
-    mail: accountMail,
+    accountMail: accountMail.current,
     adminEmail: options.adminEmail,
     render,
     audit,

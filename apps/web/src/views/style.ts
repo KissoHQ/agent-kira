@@ -102,7 +102,8 @@ body:has(.sign-in) {
   align-items: center;
   background: #080810;
   position: relative;
-  overflow: hidden;
+  /* On a small screen, the button at the end of a long form is reached by scrolling. */
+  overflow-x: hidden;
 }
 body:has(.sign-in)::before, body:has(.sign-in)::after {
   content: "";

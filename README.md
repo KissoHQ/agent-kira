@@ -140,7 +140,7 @@ cp .env.example .env
 | `WEB_PUBLIC_ORIGIN`                                                        | Optional. Origin of the interface behind a reverse proxy; forms are only accepted from it, and the links sent by email start with it                                                                                                                          | `https://kira.example.com`                                                       |
 | `WEB_ADMIN_EMAIL`                                                          | Optional. The only email that can create the first administrator, from the sign-in page                                                                                                                                                                       | `dana.support@team.example`                                                      |
 | `WEB_SMTP_HOST`, `WEB_SMTP_USER`, `WEB_SMTP_PASSWORD`                      | Optional, set together with `WEB_PUBLIC_ORIGIN`. Mailbox that sends the links of the accounts: first administrator, invitations and forgotten passwords. The agent does not read it                                                                           | `smtp.gmail.com`, its address and an app password                                |
-| `WEB_SMTP_PORT`, `WEB_SMTP_FROM`                                           | Optional. Port of that server, with TLS from the start on 465 and STARTTLS on the others, and the address the emails come from                                                                                                                                | `465` and `WEB_SMTP_USER` (defaults)                                             |
+| `WEB_SMTP_PORT`, `WEB_SMTP_FROM`                                           | Optional. Port of that server, with TLS from the start on 465 and STARTTLS on the others, and the address the emails come from                                                                                                                                | `587` and `WEB_SMTP_USER` (defaults)                                             |
 
 Set a password of your choice, and use the same password and port in `DATABASE_URL` and `TEST_DATABASE_URL`. Docker Compose refuses to start the database without a password. This password is applied only when the database is created, at the first start: changing it later has no effect on the existing database.
 
@@ -194,6 +194,7 @@ The web interface (port 4112) and the widget (port 4113) open no port of the ser
 
 - two domain names, such as `kira.example.com` for the web interface and `widget.example.com` for the widget, each with a DNS `A` record to the address of the server, created before the HTTPS certificates are requested;
 - ports 80 and 443 of the server open from the Internet, for the reverse proxy and its certificates;
+- ports 993 and 587 open from the server to the Internet, to read and send emails. Hosting companies often block 25 and 465, which KIRA does not need;
 - the model services: Ollama reachable at `OLLAMA_BASE_URL` with the models of [Installation](#installation), or an API of the OpenAI kind for the chat model (`MODEL_PROVIDER=openai`) and the embeddings (`EMBEDDING_PROVIDER=openai`). Neither needs the other, and Ollama is not needed when both are on an API.
 
 ### Settings
@@ -323,6 +324,12 @@ An update stops the server first, then the agent. A message in progress has 25 s
 
    - `EMAIL_` settings without `EMAIL_IMAP_HOST`, which used to turn email off: remove them all.
    - `WIDGET_IDENTITY_SECRETS` without `WIDGET_ALLOWED_ORIGINS`: remove it, or set both.
+
+   Emails now leave through port 587 with STARTTLS, and no longer through 465:
+
+   - a mailbox given in the web interface uses 587 at once. For a provider other than Gmail, check that its server accepts it;
+   - without `WEB_SMTP_PORT`, the links of the accounts use 587: set it to 465 for a server that only accepts that one;
+   - `EMAIL_SMTP_PORT` keeps its value: write 587 when the hosting company blocks 465. Any port other than 465 must accept STARTTLS.
 
 4. With Dokploy, press Deploy. On another server, get the new version, then:
 

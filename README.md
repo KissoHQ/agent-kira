@@ -490,7 +490,7 @@ For people to write to the agent from their own mailbox, the agent gets a Gmail 
    EMAIL_IMAP_HOST=imap.gmail.com
    EMAIL_IMAP_PORT=993
    EMAIL_SMTP_HOST=smtp.gmail.com
-   EMAIL_SMTP_PORT=465
+   EMAIL_SMTP_PORT=587
    EMAIL_SECURE=true
    EMAIL_TRUSTED_AUTHSERV_ID=mx.google.com
    ```
@@ -525,7 +525,7 @@ The From address of an unverified email can be forged, to make the agent write t
 
 In a day, strangers get at most 100 notices, 20 of them for the addresses of one domain, and 150 answers for the verified ones: half of the 500 emails that a Gmail mailbox can send. The answers to the people the company knows are counted apart. A question whose answer is not sent, or replaced by the notice, is filed for the team.
 
-`EMAIL_SECURE=false` is refused for a mail server on another machine: real servers are reached on their TLS ports, such as 993 for IMAP and 465 for SMTP.
+`EMAIL_SECURE=false` is refused for a mail server on another machine: real servers are reached on their TLS ports, such as 993 for IMAP and 587 for SMTP. The connection that sends uses TLS from the start on port 465, and must switch to TLS before the password on any other port. Some hosting companies, such as Hetzner, block 465 by default.
 
 An address dedicated to a project, such as one forwarded to the agent's mailbox, is declared in `project_channels`.
 

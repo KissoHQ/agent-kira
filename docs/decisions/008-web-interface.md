@@ -125,7 +125,7 @@ Slack, the mailbox and the widget were set with environment variables only. The 
 
 - Each change that gives an access asks the password of the administrator again, and is written to the logs, without the keys. A key is never shown again, but the one of the widget, once, when it is created.
 - The encrypted keys are tied to what goes with them, such as the mail server: changed in the database, they no longer open, so a password is not sent to another server.
-- The tests of the keys go to `slack.com`, to Google, or to the mail server that the administrator names, on ports 993 and 465 only, and the page tells no more than "refused" or "does not answer as expected".
+- The tests of the keys go to `slack.com`, to Google, or to the mail server that the administrator names, on ports 993 and 587 only, and the page tells no more than "refused" or "does not answer as expected".
 - The first mailbox that sends the links is still given by the installation: nobody can sign in before the first link.
 
 ## Consequences

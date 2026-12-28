@@ -207,15 +207,15 @@ The web interface never deletes a row: a session that signed out is marked as re
 
 A link sent by email, with which a person chooses the password of their account ([decision 008](decisions/008-web-interface.md#links-sent-by-email)).
 
-| Column         | Description                                                                                                |
-| -------------- | ---------------------------------------------------------------------------------------------------------- |
-| `purpose`      | `FIRST_ADMIN`, `INVITATION` or `NEW_PASSWORD`                                                              |
-| `email`        | Where the link was sent. A link to an account whose email changed no longer works                          |
-| `name`, `role` | Of the account to create, for an invitation                                                                |
-| `invited_by`   | The administrator who invited the person. The invitation stops working when they no longer manage the team |
-| `token_hash`   | SHA-256 hash of the token of the link. The token is never stored                                           |
-| `expires_at`   | End of the link: 1 hour after it was created, 24 hours for an invitation                                   |
-| `closed_at`    | When the link was used, withdrawn or replaced, or could not be sent                                        |
+| Column         | Description                                                                                                                                              |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `purpose`      | `FIRST_ADMIN`, `INVITATION` or `NEW_PASSWORD`                                                                                                            |
+| `email`        | Where the link was sent. A link to an account whose email changed no longer works                                                                        |
+| `name`, `role` | Of the account to create, for an invitation                                                                                                              |
+| `invited_by`   | The administrator who invited the person. The invitation ends when they no longer manage the team, or have a new password                                |
+| `token_hash`   | SHA-256 hash of the token of the link. The token is never stored                                                                                         |
+| `expires_at`   | End of the link: 1 hour after it was created, 24 hours for an invitation                                                                                 |
+| `closed_at`    | When the link was used, withdrawn or replaced, could not be sent, or lost its reason, such as an invitation to an email that became the one of a contact |
 
 An account exists only once the person used their link. The daily purge deletes the links that ended more than a day ago.
 

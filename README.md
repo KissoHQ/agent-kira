@@ -228,6 +228,8 @@ The daily purge needs no job in the **Schedules** tab: the service `purge` runs 
 
 Traefik sends no one to a container whose health check fails. The health check of the server therefore reads `/health`, which says the process answers: the widget keeps receiving messages while Ollama is down, and the team answers them. `/ready` tells what is missing (see [Checking](#checking)).
 
+Leave the **Requests** page of Dokploy turned off: once activated, it writes the address of every page opened to a file, including those that start with `/link/`, which open the accounts until they are used.
+
 The commands below run in a terminal on the server, in the folder where Dokploy fetched the code, `/etc/dokploy/compose/<app name>/code`, with `-p <app name>` added after `docker compose`. `<app name>` is the name Dokploy shows for the service.
 
 ### On another server
@@ -260,6 +262,8 @@ It is created in the browser, with a link sent by email:
    WEB_SMTP_USER=the-sending-address@gmail.com
    WEB_SMTP_PASSWORD=the-app-password-without-spaces
    ```
+
+   The email of the administrator, like the one of every member, must never lead to the mailbox the agent reads: choose neither the address the clients write to nor one forwarded to it.
 
    `WEB_PUBLIC_ORIGIN` must be set too, and start with `https://`. With only a part of the `WEB_SMTP_` settings, the web interface does not start, and its logs name what is missing.
 
@@ -382,7 +386,7 @@ The team consults the requests and validates the decisions of the agent in a web
 
 The interface lists the requests with a search and filters, shows the review queue with the reasons of each review, and shows each request with its messages, the answers of the agent and its full history, the latest 50 messages first. A request can be validated with corrections, changed to another status, or confirmed or not as a duplicate, and a message filed in the wrong request can be moved: the history records the person who did it. A problem reported by several people has one line in the list, with their number: each person keeps their own request, which follows the status of the first one, and is not told of the others. When the request changed while the page was open, such as a new message, the action is refused and the page shows the request as it is now.
 
-Someone who forgot their password chooses "Mot de passe oublié ?" on the sign-in page, and receives a link to choose another one, valid for one hour. All their sessions then end, and an email tells them that the password changed. This needs the `WEB_SMTP_` settings (see [First administrator](#first-administrator)). When no email can leave, such as after the app password was revoked, a banner tells the administrators.
+Someone who forgot their password chooses "Mot de passe oublié ?" on the sign-in page, and receives a link to choose another one, valid for one hour. All their sessions then end, and an email tells them that the password changed. This needs the `WEB_SMTP_` settings (see [First administrator](#first-administrator)). When no email can leave, such as after the app password was revoked, the page says so, and a banner tells the administrators.
 
 Two roles share the interface:
 
@@ -753,6 +757,7 @@ All dependency versions are declared once in the `catalog` of `pnpm-workspace.ya
 - Answers are written by a model. The check blocks codes, promises, unknown requests, unknown links and false claims of forwarding, but a clumsy sentence can still pass. The system records no assignee and no planned date: questions about them are passed to the team.
 - The agent is reached with one password, `AGENT_PASSWORD`, shared by the server and the agent only, on the internal network. The web interface of the team has its own accounts.
 - Sign-in to the web interface allows 5 attempts per email and 30 per network address within 15 minutes, then refuses them for 15 minutes. The last account used in a browser, less than 30 days ago, has 5 attempts of its own there, so a stranger who fails on purpose does not lock its owner out; from another browser, or after a new password, the owner waits like everyone else ([decision 008](docs/decisions/008-web-interface.md#who-may-sign-in)). Two password checks run at a time and 50 more can wait; beyond, the interface asks to retry in a few seconds. These counts are kept in memory: a restart clears them.
+- The links of the accounts are limited: 3 open ones for an email, 10 requests an hour from a network address, and 300 for forgotten passwords in a day for the whole team, so invitations can always leave from a Gmail mailbox. Beyond, an administrator gives the new passwords.
 - Whoever reads the mailbox of a member of the team can choose a new password for their account: protect these mailboxes with two-step verification. The interface itself asks for the password only.
 - eve is a young project: version 1.0 came out on 15 November 2026. Its sessions are kept on the disk of the agent while a message is handled: after an upgrade of eve, a message in progress is handled again from the start ([decision 012](docs/decisions/012-eve-agent.md)).
 - The local model takes about 6 GB of memory: on a machine with 16 GB, other heavy programs such as web browsers can make Linux stop it for lack of memory.

@@ -98,7 +98,7 @@ The threshold is 0.8 with Ollama and 0.99 with a service of the OpenAI kind; `CL
 
 A message classified `OTHER` with a confidence above the threshold, such as thanks or an advertisement, is not filed as a request. When it asks nothing, the agent is not run, which saves its calls; when it asks a question, the agent answers it. The message stays stored with its conversation. Below the threshold, it is filed for a person to check.
 
-The team works through the review queue in the web interface (`pnpm web`, see [decision 008](decisions/008-web-interface.md)), with the operations of the business core: list the requests waiting for review, with their reasons; review a request, optionally correcting its type, priority, project or status; confirm or reject a duplicate; move a message filed in the wrong request; and close at once the requests left by too many messages. Each of them is recorded in the history as an action of a person (`REVIEWED`, `MARKED_DUPLICATE`, `DUPLICATE_REJECTED`, `MESSAGE_MOVED`, `STATUS_CHANGED`).
+The team works through the review queue in the web interface (`pnpm web`, see [decision 008](decisions/008-web-interface.md)), with the operations of the business core: list the requests waiting for review, with their reasons; review a request, optionally correcting its type, priority, project or status; confirm or reject a duplicate; move a message filed in the wrong request; and close at once the requests left by too many messages. Each of them is recorded in the history as an action of a person (`REVIEWED`, `UPDATED`, `MARKED_DUPLICATE`, `DUPLICATE_REJECTED`, `MESSAGE_MOVED`, `STATUS_CHANGED`).
 
 ## Duplicates
 

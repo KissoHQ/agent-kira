@@ -32,7 +32,7 @@ export const addressLimits: LimiterSettings = {
 // Requests for a link of an account from one network address: too few for one machine to use up the
 // links of the day (maxDailyPasswordLinks), and enough for an office.
 export const linkRequestLimits: LimiterSettings = {
-  maxAttempts: 10,
+  maxAttempts: 8,
   lockDurationMs: 60 * 60 * 1000,
   maxTrackedKeys: 10_000,
 };

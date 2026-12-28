@@ -29,9 +29,10 @@ export const endedLinkRetentionMs = 24 * 60 * 60 * 1000;
 // Links still open for one email, so nobody can fill the mailbox of a person. They all work until one
 // is used: a stranger who asks for some does not stop the person from using the last one.
 export const maxRecentLinks = 3;
-// Links for a forgotten password sent in a day to the whole team. Anyone can ask for them, and a mailbox
-// sends a limited number of emails a day, 500 for Gmail: the rest is kept for the invitations.
-export const maxDailyPasswordLinks = 300;
+// Links for a forgotten password sent in a day to the whole team. Anyone can ask for them, each one used
+// sends a second email, and a mailbox sends a limited number of emails a day, 500 for Gmail: the rest is
+// kept for the invitations.
+export const maxDailyPasswordLinks = 200;
 
 type Purpose = (typeof staffLinkPurpose.enumValues)[number];
 

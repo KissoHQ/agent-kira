@@ -24,7 +24,14 @@ const app = createWebApp({
   accountMail:
     env.accountMail === undefined
       ? undefined
-      : { ...createMailer(env.accountMail), origin: env.accountMail.origin },
+      : {
+          ...createMailer(env.accountMail),
+          origin: env.accountMail.origin,
+          address: env.accountMail.from,
+        },
+  linkOrigin: env.linkOrigin,
+  sealer: env.sealer,
+  widgetOrigin: env.WIDGET_PUBLIC_ORIGIN,
   onBackground: (work) => {
     background.add(work);
     void work.finally(() => background.delete(work));

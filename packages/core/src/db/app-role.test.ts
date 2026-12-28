@@ -9,7 +9,10 @@ import {
 } from "../../test/database.ts";
 import { scramVerifier } from "./app-role.ts";
 import {
+  accountMailbox,
   attachments,
+  channelSettings,
+  channelStates,
   contacts,
   conversations,
   events,
@@ -23,6 +26,8 @@ import {
   staffAccounts,
   staffLinks,
   staffSessions,
+  widgetKeys,
+  widgetSites,
 } from "./schema.ts";
 
 useTestDatabase();
@@ -107,6 +112,51 @@ describe("the files to delete", () => {
     await expect(
       getServerDatabase().insert(filesToDelete).values({ storageRef: "b" }),
     ).rejects.toMatchObject(permissionDenied);
+  });
+});
+
+describe("the settings of the channels", () => {
+  it("have keys that the web interface writes and cannot read back", async () => {
+    const db = getAppDatabase();
+    await db
+      .insert(channelSettings)
+      .values({ channel: "SLACK", options: {}, sealedKeys: "sealed" });
+
+    await expect(db.select().from(channelSettings)).rejects.toMatchObject(permissionDenied);
+    await expect(db.select().from(widgetKeys)).rejects.toMatchObject(permissionDenied);
+    await expect(db.delete(channelSettings)).rejects.toMatchObject(permissionDenied);
+    await expect(db.delete(widgetSites)).resolves.toBeDefined();
+  });
+
+  it("are read and never changed by the server, which does not see the mailbox of the accounts", async () => {
+    const db = getServerDatabase();
+    const change = { options: {}, sealedKeys: null };
+
+    expect(await db.select().from(channelSettings)).toEqual([]);
+    expect(await db.select().from(widgetSites)).toEqual([]);
+    expect(await db.select().from(widgetKeys)).toEqual([]);
+    await expect(
+      db.insert(channelSettings).values({ channel: "SLACK", ...change }),
+    ).rejects.toMatchObject(permissionDenied);
+    await expect(db.update(channelSettings).set(change)).rejects.toMatchObject(permissionDenied);
+    await expect(db.select().from(accountMailbox)).rejects.toMatchObject(permissionDenied);
+  });
+
+  it("have a state that only the server tells", async () => {
+    const now = new Date();
+    const state = { channel: "SLACK", state: "ON", since: now, seenAt: now } as const;
+
+    await expect(getAppDatabase().insert(channelStates).values(state)).rejects.toMatchObject(
+      permissionDenied,
+    );
+    await getServerDatabase().insert(channelStates).values(state);
+    expect(await getAppDatabase().select().from(channelStates)).toHaveLength(1);
+  });
+
+  it("are not seen by the purge", async () => {
+    await expect(getPurgeDatabase().select().from(channelSettings)).rejects.toMatchObject(
+      permissionDenied,
+    );
   });
 });
 

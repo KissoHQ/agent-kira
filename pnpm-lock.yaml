@@ -359,6 +359,9 @@ importers:
       hono:
         specifier: 'catalog:'
         version: 4.13.28
+      imapflow:
+        specifier: 'catalog:'
+        version: 2.15.2
       nodemailer:
         specifier: 'catalog:'
         version: 11.4.1

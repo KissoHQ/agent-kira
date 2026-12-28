@@ -54,6 +54,8 @@ export interface CatchUpOptions {
   // Whether messages already received still wait to be stored.
   isWaiting: () => boolean;
   logger: { info: (message: string) => void; error: (message: string, error: unknown) => void };
+  // What was written before is left to the team, such as while Slack was unplugged on purpose.
+  answersSince?: Date | null;
   retryDelaysMs?: number[] | undefined;
   holdMs?: number | undefined;
   now?: () => Date;
@@ -214,12 +216,15 @@ export function createCatchUp(options: CatchUpOptions): CatchUp {
 
   // Reads the channels that are not done yet, and adds to them those read to the end.
   async function readMissed(connectedAt: Date, done: Set<string>): Promise<void> {
-    const cursor = await getSlackCursor(db, teamId);
-    if (cursor === undefined) {
+    const receivedUntil = await getSlackCursor(db, teamId);
+    if (receivedUntil === undefined) {
       // The first connection: what was written before was not for this server.
       await saveSlackCursor(db, teamId, connectedAt);
       return;
     }
+    const cursor = new Date(
+      Math.max(receivedUntil.getTime(), options.answersSince?.getTime() ?? 0),
+    );
     const oldest = connectedAt.getTime() - longestCutMs;
     if (cursor.getTime() < oldest) {
       logger.info(

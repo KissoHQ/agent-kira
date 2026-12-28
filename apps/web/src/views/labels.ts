@@ -71,6 +71,7 @@ const reviewReasonLabels: Record<string, string> = {
   UNHANDLED: "Message non traité par l'agent",
   TOO_MANY_MESSAGES: "Trop de messages reçus : celui-ci n'est pas passé par l'agent",
   UNREADABLE: "Message illisible, à ouvrir là où il est arrivé",
+  UNPLUGGED: "Canal débranché avant la réponse de KIRA : personne n'a répondu",
   QUESTION_FOR_TEAM: "Question transmise à l'équipe",
   QUESTION_TO_SENDER: "Précision demandée à l'auteur",
   CLARIFICATION_LIMIT: "Toujours pas assez précise après les questions de l'agent",

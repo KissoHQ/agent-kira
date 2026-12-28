@@ -1,28 +1,22 @@
 import {
   describeError,
   getMailboxCursor,
+  isRefusedMailbox,
+  isSignInRefused,
   type MailboxCursor,
   saveMailboxCursor,
 } from "@request-agent/core";
 
 import type { ChannelContext } from "../channel.ts";
-import { loadEmailEnv } from "../config.ts";
+import type { EmailEnv } from "../config.ts";
 import { startEmailAdapter } from "./adapter.ts";
 import { imapMailbox, smtpSender } from "./connect.ts";
 
-// Connects the agent to its mailbox when one is configured. Returns false otherwise, so the server
-// keeps running without email.
-export async function startEmailIfConfigured({
-  handler,
-  logger,
-  onStop,
-  onConnection,
-}: ChannelContext): Promise<boolean> {
-  const env = loadEmailEnv();
-  if (env === undefined) {
-    logger.info("Email is not configured: set EMAIL_IMAP_HOST and the other EMAIL_ variables");
-    return false;
-  }
+// Connects the agent to its mailbox.
+export async function startEmail(
+  { handler, logger, onStop, answersSince, onConnection, onProblem, onAnswer }: ChannelContext,
+  env: EmailEnv,
+): Promise<void> {
   if (env.EMAIL_TRUST_LOCAL_SENDERS) {
     logger.warn("Every email sender is trusted: only for tests with the local mail server");
   }
@@ -45,14 +39,34 @@ export async function startEmailIfConfigured({
   // Another account or server starts with its own cursor.
   const mailboxName = `imap://${env.EMAIL_USER}@${env.EMAIL_IMAP_HOST}/INBOX`;
   const cursorStore = {
-    load: () => getMailboxCursor(db, mailboxName),
+    load: () => getMailboxCursor(db, mailboxName, answersSince),
     save: (cursor: MailboxCursor) => saveMailboxCursor(db, mailboxName, cursor),
   };
-  const mailbox = imapMailbox(settings, errorLogger, cursorStore, { onConnection });
+  const mailbox = imapMailbox(settings, errorLogger, cursorStore, {
+    onConnection,
+    onFailure: (error) => {
+      onProblem(isRefusedMailbox(error) ? "KEY_REFUSED" : "UNREACHABLE");
+    },
+  });
   onStop(() => mailbox.close());
+  const sender = smtpSender(settings);
   await startEmailAdapter({
     mailbox,
-    sender: smtpSender(settings),
+    sender: {
+      // Another server than the one that is read: it can refuse the password on its own.
+      send: async (email) => {
+        try {
+          const sent = await sender.send(email);
+          onAnswer(undefined);
+          return sent;
+        } catch (error) {
+          if (isSignInRefused(error)) {
+            onAnswer("KEY_REFUSED");
+          }
+          throw error;
+        }
+      },
+    },
     db,
     handle,
     address: env.EMAIL_ADDRESS,
@@ -68,5 +82,4 @@ export async function startEmailIfConfigured({
     },
     onStop,
   });
-  return true;
 }

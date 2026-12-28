@@ -1,4 +1,4 @@
-import { eq, sql } from "drizzle-orm";
+import { and, eq, gte, sql } from "drizzle-orm";
 
 import type { Database } from "../db/client.ts";
 import { mailboxCursors } from "../db/schema.ts";
@@ -8,14 +8,21 @@ export interface MailboxCursor {
   lastUid: number;
 }
 
+// Undefined for a mailbox never read, or not since that time: it was unplugged meanwhile.
 export async function getMailboxCursor(
   db: Database,
   mailbox: string,
+  since: Date | null = null,
 ): Promise<MailboxCursor | undefined> {
   const [row] = await db
     .select({ uidValidity: mailboxCursors.uidValidity, lastUid: mailboxCursors.lastUid })
     .from(mailboxCursors)
-    .where(eq(mailboxCursors.mailbox, mailbox));
+    .where(
+      and(
+        eq(mailboxCursors.mailbox, mailbox),
+        since === null ? undefined : gte(mailboxCursors.updatedAt, since),
+      ),
+    );
   return row;
 }
 

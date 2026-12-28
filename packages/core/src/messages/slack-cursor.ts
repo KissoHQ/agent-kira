@@ -1,4 +1,4 @@
-import { and, eq, inArray, max, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, max, sql } from "drizzle-orm";
 
 import type { Database } from "../db/client.ts";
 import { conversations, messages, requests, slackCursors } from "../db/schema.ts";
@@ -12,6 +12,16 @@ export async function getSlackCursor(db: Database, workspace: string): Promise<D
     .from(slackCursors)
     .where(eq(slackCursors.workspace, workspace));
   return row?.receivedUntil;
+}
+
+// The workspace the agent was connected to last, or undefined before the first connection.
+export async function lastSlackWorkspace(db: Database): Promise<string | undefined> {
+  const [row] = await db
+    .select({ workspace: slackCursors.workspace })
+    .from(slackCursors)
+    .orderBy(desc(slackCursors.receivedUntil))
+    .limit(1);
+  return row?.workspace;
 }
 
 // Moves the cursor forward, never back.

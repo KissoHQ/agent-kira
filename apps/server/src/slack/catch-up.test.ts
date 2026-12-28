@@ -102,6 +102,28 @@ describe("the messages sent on Slack while the server is off", () => {
     expect(await getSlackCursor(getServerDatabase(), teamId)).toEqual(now);
   });
 
+  it("leaves to the team what was written before Slack was plugged in again", async () => {
+    await saveSlackCursor(getServerDatabase(), teamId, cutAt);
+    const { history } = writtenInSlack([
+      {
+        channel: support,
+        messages: [
+          { ts: today("10:30"), text: "<@UBOT> pendant le débranchement" },
+          { ts: today("11:30"), text: "<@UBOT> après" },
+        ],
+      },
+    ]);
+    const slack = await fakeSlack(getServerDatabase(), answered("Bien reçu."), {
+      history,
+      now: () => now,
+      answersSince: new Date("2026-12-20T11:00:00Z"),
+    });
+
+    await slack.connect();
+
+    expect(await handledTexts()).toEqual(["après"]);
+  });
+
   it("handles a mention, its follow-up and a direct message, once, and answers in their threads", async () => {
     await saveSlackCursor(getServerDatabase(), teamId, cutAt);
     await receivedBefore(today("09:00"), undefined, { user_team: teamId });

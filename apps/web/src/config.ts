@@ -3,8 +3,10 @@ import { isAbsolute } from "node:path";
 import {
   attachmentRetentionDays,
   loadAppDatabaseEnv,
+  loadSealer,
   originOnly,
   parseEnv,
+  type Sealer,
   timeZone,
 } from "@request-agent/core";
 import { z } from "zod";
@@ -31,6 +33,9 @@ const webEnvSchema = z.object({
   // Origin of the interface as people reach it behind a reverse proxy, such as
   // https://kira.example.com: forms are only accepted from it.
   WEB_PUBLIC_ORIGIN: originOnly.optional(),
+  // Origin of the widget as the browsers reach it, such as https://widget.example.com: written in the code
+  // that a site copies.
+  WIDGET_PUBLIC_ORIGIN: originOnly.optional(),
   // Time zone of the dates shown to the team, as an IANA name.
   WEB_TIME_ZONE: timeZone,
   // The only email that can create the first administrator, from the sign-in page. It receives a link,
@@ -39,6 +44,9 @@ const webEnvSchema = z.object({
 });
 
 const localHosts = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+// The links to the accounts are only sent with an address that nobody can listen to.
+const isLinkOrigin = (origin: string) =>
+  new URL(origin).protocol === "https:" || localHosts.has(new URL(origin).hostname);
 
 // The mailbox that sends the links of the accounts: first administrator, invitations and forgotten
 // passwords. Optional. Apart from the EMAIL_ settings, which make the agent read and answer a mailbox.
@@ -50,10 +58,9 @@ const mailerEnvSchema = z.object({
   // Address the emails come from: the login of the mailbox when it is an address.
   WEB_SMTP_FROM: z.email().optional(),
   // The links start with it, never with an address read from a request.
-  WEB_PUBLIC_ORIGIN: originOnly.refine(
-    (origin) => new URL(origin).protocol === "https:" || localHosts.has(new URL(origin).hostname),
-    { message: "Must start with https://, since links to the accounts are sent with it" },
-  ),
+  WEB_PUBLIC_ORIGIN: originOnly.refine(isLinkOrigin, {
+    message: "Must start with https://, since links to the accounts are sent with it",
+  }),
 });
 
 export type AccountMailSettings = MailerSettings & { origin: string };
@@ -61,6 +68,10 @@ export type AccountMailSettings = MailerSettings & { origin: string };
 export type WebEnv = z.infer<typeof webEnvSchema> & {
   APP_DATABASE_URL: string;
   accountMail?: AccountMailSettings;
+  // Start of the links of a mailbox given in the web interface.
+  linkOrigin?: string;
+  // Encrypts the keys that an administrator gives in the web interface.
+  sealer?: Sealer;
 };
 
 function loadAccountMail(source: NodeJS.ProcessEnv): AccountMailSettings | undefined {
@@ -87,9 +98,13 @@ function loadAccountMail(source: NodeJS.ProcessEnv): AccountMailSettings | undef
 }
 
 export function loadWebEnv(source: NodeJS.ProcessEnv = process.env): WebEnv {
+  const env = parseEnv(webEnvSchema, source);
+  const origin = env.WEB_PUBLIC_ORIGIN;
   return {
-    ...parseEnv(webEnvSchema, source),
+    ...env,
     ...loadAppDatabaseEnv(source),
     accountMail: loadAccountMail(source),
+    linkOrigin: origin !== undefined && isLinkOrigin(origin) ? origin : undefined,
+    sealer: loadSealer(source),
   };
 }

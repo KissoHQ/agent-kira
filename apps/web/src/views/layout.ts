@@ -18,6 +18,8 @@ export interface ViewContext {
   modelAlerts: ModelAlert[];
   // Since when no email about the accounts could leave, given to the administrators only.
   mailFailingSince?: string;
+  // What is wrong with a channel, given to the administrators only.
+  channelNotices: Fragment[];
 }
 
 // Page of the navigation that is open, marked for the screen readers and the stylesheet.
@@ -73,9 +75,9 @@ function modelNotice(alert: ModelAlert, formatDate: ViewContext["formatDate"]): 
 const mailNotice = (since: string): Fragment =>
   html`<div class="warning" role="status">
     <strong>KIRA n'arrive plus à envoyer d'e-mails depuis le ${since}.</strong><br />
-    Les invitations et les liens « Mot de passe oublié » ne partent pas. À faire : demander à la
-    personne qui gère le serveur de vérifier les réglages WEB_SMTP_, surtout le mot de passe de la
-    boîte d'envoi et l'adresse d'expédition.
+    Les invitations et les liens « Mot de passe oublié » ne partent pas. À faire :
+    <a href="/admin/channels/sending">vérifier la boîte qui les envoie</a>, surtout son mot de
+    passe.
   </div>`;
 
 export function page(
@@ -120,6 +122,7 @@ export function page(
         }
         <main>
           ${view?.modelAlerts.map((alert) => modelNotice(alert, view.formatDate)) ?? ""}
+          ${view?.channelNotices ?? ""}
           ${view?.mailFailingSince === undefined ? "" : mailNotice(view.formatDate(view.mailFailingSince))}
           ${body}
         </main>

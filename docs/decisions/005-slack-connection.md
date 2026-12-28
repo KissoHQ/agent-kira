@@ -56,6 +56,10 @@ Slack delivers an event again [three times over about six minutes](https://docs.
 - After a failure of Slack, only the channels that failed are read again, and the others go on. After one of the database, or when the connection was lost again meanwhile, all are.
 - Of a message read again, only the fields the agent uses are kept: Slack adds who replied and who reacted.
 
+## Revision: the app and its keys (December 2026)
+
+An administrator can give the two tokens in the web interface, which opens Slack with the manifest already filled in ([decision 008](008-web-interface.md#revision-the-channels-plugged-in-from-the-pages-december-2026)). The app is now named KIRA, as people call it: `/invite @KIRA`. The apps created before keep their name, and nothing has to change in them.
+
 ## Sources
 
 - [Slack Socket Mode](https://docs.slack.dev/apis/events-api/using-socket-mode/)

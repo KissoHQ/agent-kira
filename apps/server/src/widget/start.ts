@@ -3,7 +3,7 @@ import { type ServerType, serve } from "@hono/node-server";
 import { closeServer, describeError, keepAliveBehindProxyMs } from "@request-agent/core";
 
 import type { ChannelContext } from "../channel.ts";
-import { loadWidgetEnv } from "../config.ts";
+import type { WidgetEnv } from "../config.ts";
 import { createWidgetApp } from "./adapter.ts";
 
 type Fetch = Parameters<typeof serve>[0]["fetch"];
@@ -30,30 +30,32 @@ export function listenForWidget(fetch: Fetch, hostname: string, port: number): P
   });
 }
 
-// Starts the widget when the origins of the applications that embed it are configured. Returns
-// false otherwise, so the server keeps running without it.
+// The sites and the keys in use, which change while the widget runs.
+export type WidgetAccess = Pick<WidgetEnv, "WIDGET_ALLOWED_ORIGINS" | "WIDGET_IDENTITY_SECRETS">;
+
+// Starts the widget for the applications that embed it.
 //
 // The widget listens on its own port, apart from /health and /ready: it sees the address of each
 // person and reads no request body before its own limits.
-export async function startWidgetIfConfigured({
-  handler,
-  logger,
-  onStop,
-}: ChannelContext): Promise<boolean> {
-  const env = loadWidgetEnv();
-  if (env === undefined) {
-    logger.info("The widget is not configured: set WIDGET_ALLOWED_ORIGINS and ATTACHMENTS_DIR");
-    return false;
-  }
+export async function startWidget(
+  { handler, logger, onStop }: Pick<ChannelContext, "handler" | "logger" | "onStop">,
+  { env, access }: { env: WidgetEnv; access: () => WidgetAccess },
+): Promise<void> {
   if (env.WIDGET_IDENTITY_SECRETS.size === 0) {
-    logger.warn("WIDGET_IDENTITY_SECRETS is not set: every person of the widget is unverified");
+    logger.warn(
+      "The widget has no key of an application: every person of the widget is unverified",
+    );
   }
   const { db, handle } = handler();
   const { app } = await createWidgetApp({
     db,
     handle,
-    allowedOrigins: env.WIDGET_ALLOWED_ORIGINS,
-    identitySecrets: env.WIDGET_IDENTITY_SECRETS,
+    get allowedOrigins() {
+      return access().WIDGET_ALLOWED_ORIGINS;
+    },
+    get identitySecrets() {
+      return access().WIDGET_IDENTITY_SECRETS;
+    },
     attachmentsDir: env.ATTACHMENTS_DIR,
     attachmentsQuotaBytes: env.WIDGET_ATTACHMENTS_QUOTA_MB * 1024 * 1024,
     trustProxy: env.WIDGET_TRUST_PROXY,
@@ -70,5 +72,4 @@ export async function startWidgetIfConfigured({
   const server = await listenForWidget(app.fetch, env.WIDGET_HOST, env.WIDGET_PORT);
   onStop(() => closeServer(server));
   logger.info(`Widget listening on ${env.WIDGET_HOST}:${env.WIDGET_PORT}`);
-  return true;
 }

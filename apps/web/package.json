@@ -13,6 +13,7 @@
     "@hono/node-server": "catalog:",
     "@request-agent/core": "workspace:*",
     "hono": "catalog:",
+    "imapflow": "catalog:",
     "nodemailer": "catalog:",
     "zod": "catalog:"
   },

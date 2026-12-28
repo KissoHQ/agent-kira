@@ -42,6 +42,17 @@ import { fail, type RequestView, type Result, selectRequestViews, succeed } from
 // message closed meanwhile, such as one erased at the request of its sender while the agent read
 // it, is refused: the agent must not write its text into a request again.
 async function lockTurnMessage(tx: Transaction, turn: Turn) {
+  const message = await lockMessage(tx, turn.messageId);
+  if (message === undefined) {
+    throw new Error(`Message ${turn.messageId} must be stored before the agent handles it`);
+  }
+  if (message.handledAt !== null) {
+    throw new Error(`Message ${turn.messageId} was closed while the agent handled it`);
+  }
+  return message;
+}
+
+async function lockMessage(tx: Transaction, messageId: string) {
   const [message] = await tx
     .select({
       id: messages.id,
@@ -50,16 +61,11 @@ async function lockTurnMessage(tx: Transaction, turn: Turn) {
       handledAt: messages.handledAt,
       sender: messages.sender,
       conversationId: messages.conversationId,
+      pendingReply: messages.pendingReply,
     })
     .from(messages)
-    .where(eq(messages.id, turn.messageId))
+    .where(eq(messages.id, messageId))
     .for("update");
-  if (message === undefined) {
-    throw new Error(`Message ${turn.messageId} must be stored before the agent handles it`);
-  }
-  if (message.handledAt !== null) {
-    throw new Error(`Message ${turn.messageId} was closed while the agent handled it`);
-  }
   return message;
 }
 
@@ -296,7 +302,7 @@ export function createRequest(
 export function fileUnhandledMessage(
   db: Database,
   turn: ClassifiedTurn,
-  reason: "UNHANDLED" | "UNREADABLE" = "UNHANDLED",
+  reason: "UNHANDLED" | "UNREADABLE" | "UNPLUGGED" = "UNHANDLED",
 ): Promise<RequestView | undefined> {
   return db.transaction(async (tx) => {
     const message = await lockTurnMessage(tx, turn);
@@ -422,29 +428,57 @@ export function fileFailedMessage(db: Database, turn: ClassifiedTurn): Promise<R
       });
       return loadView(tx, requestId);
     }
-    const requestId = message.requestId;
-    const [request] = await tx
-      .update(requests)
-      .set({ needsReview: true })
-      .where(eq(requests.id, requestId))
-      .returning({ status: requests.status });
-    // A question asked by the failed handling never reached the sender: nobody will answer it.
-    const [asked] = await tx
-      .select({ value: count() })
-      .from(events)
-      .where(and(eq(events.messageId, message.id), eq(events.type, "CLARIFICATION_REQUESTED")));
-    if (request?.status === "WAITING_FOR_INFO" && (asked?.value ?? 0) > 0) {
-      await stopWaiting(tx, requestId, message);
+    await giveToPerson(tx, message.requestId, message, "UNHANDLED");
+    return loadView(tx, message.requestId);
+  });
+}
+
+// A person looks at the request of a message whose sender got no answer.
+async function giveToPerson(
+  tx: Transaction,
+  requestId: string,
+  message: TurnMessage,
+  reason: "UNHANDLED" | "UNPLUGGED",
+): Promise<void> {
+  const [request] = await tx
+    .update(requests)
+    .set({ needsReview: true })
+    .where(eq(requests.id, requestId))
+    .returning({ status: requests.status });
+  // A question asked then never reached the sender: nobody will answer it.
+  const [asked] = await tx
+    .select({ value: count() })
+    .from(events)
+    .where(and(eq(events.messageId, message.id), eq(events.type, "CLARIFICATION_REQUESTED")));
+  if (request?.status === "WAITING_FOR_INFO" && (asked?.value ?? 0) > 0) {
+    await stopWaiting(tx, requestId, message);
+  }
+  await tx.insert(events).values({
+    requestId,
+    type: "REVIEW_REQUESTED",
+    actorType: "SYSTEM",
+    channel: message.channel,
+    messageId: message.id,
+    data: { reason },
+  });
+}
+
+// Gives up the answer that a channel did not send, and will not. The request of the message goes to a
+// person; without one, the message is no longer handled, so it can be filed for them.
+export function giveUpReply(db: Database, messageId: string): Promise<void> {
+  return db.transaction(async (tx) => {
+    const message = await lockMessage(tx, messageId);
+    if (message === undefined || message.pendingReply === null) {
+      return;
     }
-    await tx.insert(events).values({
-      requestId,
-      type: "REVIEW_REQUESTED",
-      actorType: "SYSTEM",
-      channel: message.channel,
-      messageId: message.id,
-      data: { reason: "UNHANDLED" },
-    });
-    return loadView(tx, requestId);
+    const { requestId } = message;
+    await tx
+      .update(messages)
+      .set({ pendingReply: null, ...(requestId === null && { handledAt: null }) })
+      .where(eq(messages.id, messageId));
+    if (requestId !== null) {
+      await giveToPerson(tx, requestId, message, "UNPLUGGED");
+    }
   });
 }
 

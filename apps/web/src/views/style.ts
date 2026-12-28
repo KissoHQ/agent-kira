@@ -206,6 +206,84 @@ main > .card { margin-top: 16px; max-width: 640px; }
 .checks legend { margin-bottom: 6px; font-size: 12px; color: var(--text-secondary); }
 .checks label { flex-direction: row; align-items: center; gap: 6px; color: var(--text-primary); }
 
+/* Channels: the steps to plug one in, the choice of a provider, and the code to copy. */
+main > .card { overflow-wrap: anywhere; }
+.connections, .choices, .alert { max-width: 760px; }
+.connections td .muted { display: block; margin-top: 4px; font-size: 12px; white-space: normal; }
+.connections td:first-child { white-space: normal; }
+.actions { white-space: nowrap; text-align: right; }
+a.button {
+  display: inline-block;
+  padding: 7px 14px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+  background: var(--bg-surface);
+}
+a.button:hover { background: var(--bg-surface-hover); }
+a.button.primary { color: #ffffff; background: var(--primary); border-color: var(--primary); }
+a.button.primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); }
+.card > a.button { margin: 12px 0; }
+.card > dl { margin-bottom: 12px; }
+.card > p:last-child { margin-bottom: 0; }
+.steps { margin: 0; padding: 0; list-style: none; counter-reset: step; }
+.steps li { position: relative; padding: 0 0 18px 40px; counter-increment: step; }
+.steps li::before {
+  content: counter(step);
+  position: absolute;
+  top: -2px;
+  left: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--badge-blue-txt);
+  background: var(--badge-blue-bg);
+}
+.steps strong, .steps .muted { display: block; }
+.steps .muted { font-size: 13px; }
+.steps a.button { margin-top: 8px; }
+main > details { margin-top: 24px; }
+main > details summary { cursor: pointer; }
+main > details summary h2 { display: inline; }
+main > details .choices { margin-top: 12px; }
+main > details .card { margin-top: 16px; max-width: 640px; }
+.choices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.choice {
+  padding: 12px 14px;
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  font-size: 13px;
+  color: var(--text-primary);
+  background: var(--bg-card);
+}
+.choice strong { display: block; margin-bottom: 4px; }
+.choice[aria-current] { border-color: var(--border-focus); box-shadow: 0 0 0 1px var(--border-focus); }
+.choice.unavailable { opacity: 0.6; }
+.code {
+  margin: 0 0 12px;
+  padding: 12px;
+  background: var(--bg-app);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+kbd {
+  padding: 1px 6px;
+  font: 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  background: var(--bg-app);
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+}
+
 /* Filters: a dark card above the table. */
 .filters {
   display: flex;
@@ -273,6 +351,7 @@ p.review { padding: 8px 12px; border-radius: 8px; font-size: 13px; color: var(--
 .card form { display: flex; flex-direction: column; gap: 12px; }
 .card form button { align-self: flex-start; }
 .card input, .card select { width: 100%; }
+.card .checks input { width: auto; }
 dl { display: grid; grid-template-columns: max-content 1fr; gap: 8px 16px; margin: 0; font-size: 13px; }
 dt { color: var(--text-secondary); }
 dd { margin: 0; overflow-wrap: anywhere; }
@@ -344,5 +423,6 @@ dd { margin: 0; overflow-wrap: anywhere; }
   header .muted { margin-top: 0; padding-top: 0; border-top: none; }
   header form button { width: auto; }
   main { margin-left: 0; max-width: none; padding: 8px 16px 32px; }
+  .choices { grid-template-columns: 1fr; }
 }
 `;

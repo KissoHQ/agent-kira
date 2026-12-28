@@ -34,15 +34,20 @@ export interface CursorStore {
 // stored before. Without a valid cursor, as on the first start, only the unread ones.
 async function emailsToRead(
   client: ImapFlow,
-  cursor: MailboxCursor | undefined,
-  uidValidity: number,
+  { uidValidity, uidNext }: { uidValidity: number; uidNext: number },
+  cursorStore: CursorStore,
 ): Promise<number[]> {
+  const cursor = await cursorStore.load();
   const found = async (query: SearchObject) => {
     const uids = await client.search(query, { uid: true });
     return Array.isArray(uids) ? uids : [];
   };
   const unseen = await found({ seen: false });
   if (cursor === undefined || cursor.uidValidity !== uidValidity) {
+    // Kept before the first of them is read: from an old unread email on, the next reading would take
+    // every email that people had already read. If this first reading is cut, an email that a person
+    // opens before the next one is left to them.
+    await cursorStore.save({ uidValidity, lastUid: uidNext - 1 });
     return unseen;
   }
   // "n:*" also matches the last email when its UID is below n (RFC 9051), hence the filter.
@@ -98,6 +103,8 @@ export function imapMailbox(
   options: {
     // Told when the mailbox opens, and when its connection is lost.
     onConnection?: (isConnected: boolean) => void;
+    // Told each time the mailbox could not be opened.
+    onFailure?: (error: unknown) => void;
     // Waits between attempts to open the mailbox; by default from 10 seconds to 5 minutes.
     retryDelaysMs?: number[];
     maxBytes?: number;
@@ -119,7 +126,8 @@ export function imapMailbox(
             return;
           }
           const uidValidity = Number(current.mailbox.uidValidity);
-          const uids = await emailsToRead(current, await cursorStore.load(), uidValidity);
+          const { uidNext } = current.mailbox;
+          const uids = await emailsToRead(current, { uidValidity, uidNext }, cursorStore);
           for (const uid of uids) {
             // The next start reads the others.
             if (closed) {
@@ -157,7 +165,7 @@ export function imapMailbox(
 
       // Reads the emails that just arrived. An email that cannot be stored, such as while the
       // database is down, stops the read before the cursor passes it: it is read again until it is
-      // stored, even if a person opened it meanwhile.
+      // stored, even if a person opened it meanwhile, but for the first reading of a mailbox.
       let isRetryPlanned = false;
       const readArrived = (current: ImapFlow) => {
         if (closed || client !== current || !current.usable) {
@@ -192,6 +200,7 @@ export function imapMailbox(
             stopped: () => closed,
             onFailure: (error, attempt) => {
               logger.error(`The mailbox could not be opened, attempt ${attempt}`, error);
+              options.onFailure?.(error);
             },
           });
         } finally {

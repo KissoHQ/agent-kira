@@ -51,7 +51,7 @@ const unknownPersonErrors = new Set([
 const platformError = "slack_webapi_platform_error";
 
 // The name Slack gives to its refusal, or undefined for another failure, such as one of the network.
-function refusalOf(error: unknown): string | undefined {
+export function refusalOf(error: unknown): string | undefined {
   if (typeof error !== "object" || error === null || !("code" in error) || !("data" in error)) {
     return undefined;
   }

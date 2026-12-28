@@ -24,7 +24,7 @@ const priorityTones: Record<Value<typeof requestPriority>, Tone> = {
   LOW: "blue",
 };
 
-const badge = (label: string, tone: Tone): Fragment =>
+export const badge = (label: string, tone: Tone): Fragment =>
   html`<span class="badge badge-${tone}">${label}</span>`;
 
 export const statusBadge = (status: Value<typeof requestStatus>) =>

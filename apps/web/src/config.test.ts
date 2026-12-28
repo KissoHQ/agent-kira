@@ -6,6 +6,9 @@ const required = {
   APP_DATABASE_URL: "postgresql://request_agent_app:secret@127.0.0.1:5433/request_agent",
 };
 
+const linkOriginAt = (origin: string) =>
+  loadWebEnv({ ...required, WEB_PUBLIC_ORIGIN: origin }).linkOrigin;
+
 describe("loadWebEnv", () => {
   it("listens on this machine and trusts no proxy by default", () => {
     for (const env of [required, { ...required, WEB_TRUST_PROXY: "", WEB_TIME_ZONE: "" }]) {
@@ -98,6 +101,19 @@ describe("loadWebEnv", () => {
     const clear = { ...mail, WEB_PUBLIC_ORIGIN: "http://kira.example.com" };
     expect(() => loadWebEnv(clear)).toThrow(/https/);
     expect(() => loadWebEnv({ ...mail, WEB_SMTP_USER: "kira" })).toThrow(/WEB_SMTP_FROM/);
+  });
+
+  it("sends links from a mailbox given in the pages only with an address nobody can listen to", () => {
+    expect(linkOriginAt("https://kira.example.com")).toBe("https://kira.example.com");
+    expect(linkOriginAt("http://localhost:4112")).toBe("http://localhost:4112");
+    expect(linkOriginAt("http://kira.example.com")).toBeUndefined();
+    expect(linkOriginAt("")).toBeUndefined();
+  });
+
+  it("reads the secret of the keys given in the pages, long enough or not at all", () => {
+    expect(loadWebEnv({ ...required, SETTINGS_SECRET: "" }).sealer).toBeUndefined();
+    expect(loadWebEnv({ ...required, SETTINGS_SECRET: "s".repeat(32) }).sealer).toBeDefined();
+    expect(() => loadWebEnv({ ...required, SETTINGS_SECRET: "short" })).toThrow(/SETTINGS_SECRET/);
   });
 
   it("reads the email of the first administrator in lower case", () => {

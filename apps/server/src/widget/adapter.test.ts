@@ -61,7 +61,13 @@ beforeEach(async () => {
 async function widgetFor(
   handle?: (input: TurnInput) => Promise<HandledMessage>,
   attachmentsQuotaBytes = 1024 * 1024 * 1024,
-  more: { db?: Database; now?: () => Date; trustProxy?: boolean } = {},
+  more: {
+    db?: Database;
+    now?: () => Date;
+    trustProxy?: boolean;
+    allowedOrigins?: string[];
+    identitySecrets?: Map<string, string>;
+  } = {},
 ) {
   const inputs: TurnInput[] = [];
   const folder = await mkdtemp(join(tmpdir(), "widget-"));
@@ -76,8 +82,8 @@ async function widgetFor(
         inputs.push(input);
         return Promise.resolve({ reply: answer, filedBySystem: false });
       }),
-    allowedOrigins: [portal],
-    identitySecrets: new Map([["PORTAL", secret]]),
+    allowedOrigins: more.allowedOrigins ?? [portal],
+    identitySecrets: more.identitySecrets ?? new Map([["PORTAL", secret]]),
     attachmentsDir: folder,
     attachmentsQuotaBytes,
     logger: { info: () => undefined, error: () => undefined },
@@ -514,6 +520,25 @@ describe("the widget channel", () => {
 
     expect([empty.status, zip.status, unknown.status]).toEqual([400, 400, 404]);
     expect(await getDatabase().select().from(messages)).toHaveLength(0);
+  });
+
+  it("lets in a site, and trusts a key, added while it runs", async () => {
+    const allowedOrigins: string[] = [];
+    const identitySecrets = new Map<string, string>();
+    const widget = await widgetFor(undefined, undefined, { allowedOrigins, identitySecrets });
+    const send = () =>
+      widget.app.request(
+        "/widget/messages",
+        newMessage({ kind: "BUG", text: "Bonjour", ...signed(), project: "portal" }),
+      );
+
+    expect((await send()).headers.get("access-control-allow-origin")).toBeNull();
+    allowedOrigins.push(portal);
+    identitySecrets.set("PORTAL", secret);
+    expect((await send()).headers.get("access-control-allow-origin")).toBe(portal);
+
+    await widget.idle();
+    expect(widget.inputs.map(({ trust }) => trust)).toEqual(["UNVERIFIED", "VERIFIED"]);
   });
 
   it("answers preflight requests of the allowed applications only", async () => {

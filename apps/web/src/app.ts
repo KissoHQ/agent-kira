@@ -21,6 +21,7 @@ import {
   getStoredAttachment,
   hasAdministrator,
   isKnownDevice,
+  listChannelStates,
   listModelAlerts,
   listProjects,
   listRequests,
@@ -37,7 +38,9 @@ import {
   rejectDuplicateInput,
   reviewRequest,
   reviewRequestInput,
+  type Sealer,
   type StaffMember,
+  type ToldState,
 } from "@request-agent/core";
 import type { HttpBindings } from "@hono/node-server";
 import { type Context, Hono } from "hono";
@@ -48,9 +51,11 @@ import { HTTPException } from "hono/http-exception";
 import { secureHeaders } from "hono/secure-headers";
 import { z } from "zod";
 
-import { type AccountMail, registerAccountLinks } from "./account-links.ts";
+import { type AccountChecks, createAccountChecks } from "./account-checks.ts";
+import { registerAccountLinks } from "./account-links.ts";
+import { createAccountMail, type InstalledMail } from "./account-mail.ts";
 import { registerAdministration } from "./admin.ts";
-import { watchMail } from "./mail-watch.ts";
+import { createMailer, type Mailer, type MailerSettings } from "./mailer.ts";
 import { createCheckQueue } from "./password-checks.ts";
 import {
   type Admission,
@@ -62,6 +67,7 @@ import {
 import { dateFormatter } from "./views/labels.ts";
 import { icon } from "./views/icon.ts";
 import { type Fragment, problemPage, type ViewContext } from "./views/layout.ts";
+import { channelNotices } from "./views/channels.ts";
 import { type Notice, notices, requestPage } from "./views/request.ts";
 import { requestListPage, reviewQueuePage } from "./views/requests.ts";
 import { script } from "./views/script.ts";
@@ -88,10 +94,17 @@ export interface WebAppOptions {
   // by default.
   attachmentRetentionDays?: number;
   // Sends the links of the accounts by email. Without it, an administrator gives the passwords.
-  accountMail?: Pick<AccountMail, "send" | "origin"> & {
-    // Signs in to the mail server without sending anything, so a wrong password shows at once.
-    check?: () => Promise<void>;
-  };
+  // An administrator can give another mailbox.
+  accountMail?: InstalledMail;
+  createMailer?: (settings: MailerSettings) => Mailer;
+  // Start of the links sent from that other mailbox. Without it, the pages take none.
+  linkOrigin?: string;
+  // Encrypts the keys of the accounts that an administrator gives. Without it, the pages take none.
+  sealer?: Sealer;
+  // Tries these keys before they are saved.
+  accountChecks?: AccountChecks;
+  // Where the browsers load the widget from, to write the code that a site copies.
+  widgetOrigin?: string;
   // The only email that can create the first administrator.
   adminEmail?: string;
   // Called with the work that goes on after an answer, such as an email that leaves. It never fails.
@@ -100,7 +113,12 @@ export interface WebAppOptions {
 
 export type WebEnv = {
   Bindings: Partial<HttpBindings>;
-  Variables: { staff: StaffMember; sessionToken: string; modelAlerts: ModelAlert[] };
+  Variables: {
+    staff: StaffMember;
+    sessionToken: string;
+    modelAlerts: ModelAlert[];
+    channelStates: ToldState[];
+  };
 };
 type Env = WebEnv;
 
@@ -287,15 +305,19 @@ export function createWebApp(options: WebAppOptions) {
     staff: c.get("staff"),
     formatDate,
     modelAlerts: c.get("modelAlerts"),
-    mailFailingSince: c.get("staff").role === "ADMIN" ? mailWatch?.failingSince() : undefined,
+    // The pages of the channels tell it themselves, with what to do.
+    channelNotices: c.req.path.startsWith("/admin/channels")
+      ? []
+      : channelNotices(c.get("channelStates"), formatDate),
+    mailFailingSince: c.get("staff").role === "ADMIN" ? accountMail.failingSince() : undefined,
   });
   const reportError = (error: unknown) => {
     options.onError?.(error instanceof Error ? error : new Error(String(error)));
   };
-  // The pages stay usable when this notice cannot be read.
-  const modelAlerts = async (): Promise<ModelAlert[]> => {
+  // The pages stay usable when a notice cannot be read.
+  const unlessItFails = async <Item>(read: Promise<Item[]>): Promise<Item[]> => {
     try {
-      return await listModelAlerts(db, options.timeZone);
+      return await read;
     } catch (error) {
       reportError(error);
       return [];
@@ -319,13 +341,19 @@ export function createWebApp(options: WebAppOptions) {
     const settled = work.catch(reportError);
     options.onBackground?.(settled);
   };
-  const { accountMail: givenMail } = options;
-  const mailWatch = givenMail && watchMail(givenMail, reportError);
-  const accountMail: AccountMail | undefined = givenMail &&
-    mailWatch && { origin: givenMail.origin, send: mailWatch.send, answers: mailWatch.answers };
-  if (mailWatch !== undefined) {
-    inBackground(mailWatch.answers().then(() => undefined));
-  }
+  const accountMail = createAccountMail({
+    db,
+    sealer: options.sealer,
+    installed: options.accountMail,
+    origin: options.linkOrigin,
+    createMailer: options.createMailer ?? createMailer,
+    onError: reportError,
+  });
+  // A wrong password of the mailbox shows at once.
+  const checkMailbox = async () => {
+    await (await accountMail.current())?.answers();
+  };
+  inBackground(checkMailbox());
   const refuse = async (
     c: Context<Env>,
     admission: Admission & { allowed: false },
@@ -484,7 +512,7 @@ export function createWebApp(options: WebAppOptions) {
 
   registerAccountLinks(app, {
     db,
-    mail: accountMail,
+    accountMail: accountMail.current,
     adminEmail: options.adminEmail,
     render,
     audit,
@@ -513,7 +541,15 @@ export function createWebApp(options: WebAppOptions) {
     }
     c.set("staff", staff);
     c.set("sessionToken", token);
-    c.set("modelAlerts", staff.role === "ADMIN" ? await modelAlerts() : []);
+    const [modelAlerts, channelStates] =
+      staff.role === "ADMIN"
+        ? await Promise.all([
+            unlessItFails(listModelAlerts(db, options.timeZone)),
+            unlessItFails(listChannelStates(db)),
+          ])
+        : [[], []];
+    c.set("modelAlerts", modelAlerts);
+    c.set("channelStates", channelStates);
     return next();
   });
 
@@ -731,6 +767,10 @@ export function createWebApp(options: WebAppOptions) {
     audit,
     passwordChecks,
     accountMail,
+    accountChecks: options.accountChecks ?? createAccountChecks({ onError: reportError }),
+    sealer: options.sealer,
+    linkOrigin: options.linkOrigin,
+    widgetOrigin: options.widgetOrigin,
     onError: reportError,
     inBackground,
     attachmentsDir: options.attachmentsDir,

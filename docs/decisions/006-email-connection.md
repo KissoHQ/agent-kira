@@ -142,7 +142,21 @@ What a sender passes on (`TR:`, `Fwd:`), with a comment or not, is often the req
 - `pnpm db:up` starts the mail server with the database, and the tests use a separate mailbox that they empty.
 - Attachments are described but their content is not stored yet.
 
+## Revision: the mailbox given in the web interface (December 2026)
+
+An administrator can give the mailbox in the web interface ([decision 008](008-web-interface.md#revision-the-channels-plugged-in-from-the-pages-december-2026)). Three kinds of provider were compared:
+
+| Provider               | Assessment                                                                                                                                                                                                                                                                                                                                 |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Gmail                  | **Offered**, with an app password. Its servers and `mx.google.com` are set by KIRA. A sign-in with a Google button would need the scope `https://mail.google.com/`, which Google calls restricted: a verification of the app and possibly a security assessment every year                                                                 |
+| Any other mail server  | **Offered**, over TLS on ports 993 and 465 only. The name its server writes in `Authentication-Results` is not known, so no sender is verified and each request waits for the team. A server with a private address is allowed, since an institution may run its own: only an administrator can name it, and its certificate must be valid |
+| Microsoft 365, Outlook | **Not yet.** Exchange Online no longer accepts a password over IMAP, and asks for OAuth                                                                                                                                                                                                                                                    |
+
+At its first connection, KIRA answers the unread emails. A mailbox that was already in use may hold many: the test counts them, and the mailbox is only saved when there is none or when the administrator agrees.
+
 ## Sources
+
+- [Microsoft, deprecation of Basic authentication in Exchange Online](https://learn.microsoft.com/en-us/exchange/clients-and-mobile-in-exchange-online/deprecation-of-basic-authentication-exchange-online), [Google, restricted scopes](https://support.google.com/cloud/answer/13464325)
 
 - [GreenMail](https://greenmail-mail-test.github.io/greenmail/) and its [Docker image](https://hub.docker.com/r/greenmail/standalone)
 - [Mailpit documentation](https://mailpit.axllent.org/docs/)

@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { createServer, Socket } from "node:net";
 import { fileURLToPath } from "node:url";
 
-import type { MailboxCursor } from "@request-agent/core";
+import { isRefusedMailbox, type MailboxCursor } from "@request-agent/core";
 
 import { ImapFlow } from "imapflow";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -107,7 +107,10 @@ function memoryCursorStore(): CursorStore & { cursor: MailboxCursor | undefined 
     cursor: undefined as MailboxCursor | undefined,
     load: () => Promise.resolve(store.cursor),
     save: (cursor: MailboxCursor) => {
-      store.cursor = cursor;
+      // As the database keeps it: never back for the same mailbox.
+      const before = store.cursor;
+      const isSame = before?.uidValidity === cursor.uidValidity;
+      store.cursor = isSame && before.lastUid > cursor.lastUid ? before : cursor;
       return Promise.resolve();
     },
   };
@@ -217,6 +220,23 @@ describe("imapMailbox, after a restart", { timeout: 30_000 }, () => {
     await deliver("Encore non lu");
 
     expect(await subjectsOf(await watchOnce(memoryCursorStore()))).toEqual(["Encore non lu"]);
+  });
+
+  it("never takes an email read before the first start, even from an old unread one on", async () => {
+    await emptyTestMailbox();
+    await deliver("Ancien");
+    await openAllEmails();
+    const client = await openTestMailbox();
+    await client.append("INBOX", "From: a@acme.example\r\nSubject: Non lu\r\n\r\nBonjour\r\n", []);
+    await client.append("INBOX", "From: a@acme.example\r\nSubject: Lu\r\n\r\nBonjour\r\n", [
+      "\\Seen",
+    ]);
+    await client.logout();
+    const store = memoryCursorStore();
+
+    expect(await subjectsOf(await watchOnce(store))).toEqual(["Non lu"]);
+    // Still unread, it is handed over again: the adapter recognizes it.
+    expect(await subjectsOf(await watchOnce(store))).toEqual(["Non lu"]);
   });
 
   it("reads only the beginning of an email larger than the limit, and says so", async () => {
@@ -394,6 +414,20 @@ describe("imapMailbox, closed while it reads", { timeout: 20_000 }, () => {
   });
 });
 
+// Whether the mailbox could not be opened with these settings because they are refused.
+async function refusedBy(given: Partial<MailServerSettings>) {
+  const failures: unknown[] = [];
+  const mailbox = imapMailbox({ ...settings, ...given }, { error: () => {} }, memoryCursorStore(), {
+    retryDelaysMs: [20],
+    onFailure: (error) => failures.push(error),
+  });
+  const watching = mailbox.watch(() => Promise.resolve());
+  await until(() => (failures.length > 0 ? true : undefined));
+  await mailbox.close();
+  await watching;
+  return isRefusedMailbox(failures[0]);
+}
+
 describe("imapMailbox, while the mail server is unreachable", { timeout: 20_000 }, () => {
   it("keeps trying to open the mailbox, then stops when it is closed", async () => {
     const errors: string[] = [];
@@ -415,6 +449,11 @@ describe("imapMailbox, while the mail server is unreachable", { timeout: 20_000 
       "The mailbox could not be opened, attempt 2",
       "The mailbox could not be opened, attempt 3",
     ]);
+  });
+
+  it("gives the reason, which tells a refused password from an outage", async () => {
+    expect(await refusedBy({ password: "not-this-one" })).toBe(true);
+    expect(await refusedBy({ imapPort: 1 })).toBe(false);
   });
 
   it("closes each connection whose opening failed, so none stays open on the mail server", async () => {

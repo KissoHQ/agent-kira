@@ -14,8 +14,8 @@ import { z } from "zod";
 
 import { firstAdminEmail, newPasswordEmail, passwordChangedEmail } from "./account-emails.ts";
 import type { WebEnv as Env } from "./app.ts";
-import type { MailWatch } from "./mail-watch.ts";
-import { type Email, type Mailer, UnconfirmedEmailError } from "./mailer.ts";
+import type { AccountMail } from "./account-mail.ts";
+import { type Email, UnconfirmedEmailError } from "./mailer.ts";
 import type { CheckQueue } from "./password-checks.ts";
 import { createAttemptLimiter, linkRequestLimits } from "./sign-in-limiter.ts";
 import {
@@ -28,23 +28,13 @@ import {
 } from "./views/account-links.ts";
 import type { Fragment } from "./views/layout.ts";
 
-// How the links of the accounts leave: without it, no email is sent and an administrator gives the
-// passwords.
-export interface AccountMail {
-  send: Mailer["send"];
-  // Start of the links. Set by the installation, never read from a request, whose Host header a
-  // stranger chooses (OWASP Forgot Password Cheat Sheet).
-  origin: string;
-  // Whether the mail server signs KIRA in, whoever the next email is for.
-  answers: MailWatch["answers"];
-}
-
 export const linkAddress = (mail: Pick<AccountMail, "origin">, token: string) =>
   `${mail.origin}/link/${token}`;
 
 export interface AccountLinksDependencies {
   db: Database;
-  mail?: AccountMail;
+  // The mailbox in use. Without one, no email is sent and an administrator gives the passwords.
+  accountMail: () => Promise<AccountMail | undefined>;
   // The only email that can create the first administrator.
   adminEmail?: string;
   render: (
@@ -113,7 +103,7 @@ export async function sendOrWithdraw(
 }
 
 export function registerAccountLinks(app: Hono<Env>, deps: AccountLinksDependencies): void {
-  const { db, mail, adminEmail, render } = deps;
+  const { db, accountMail, adminEmail, render } = deps;
   // Apart from the attempts to sign in: asking for a link never stops a person from signing in.
   const addressLimiter = createAttemptLimiter(linkRequestLimits);
 
@@ -166,24 +156,27 @@ export function registerAccountLinks(app: Hono<Env>, deps: AccountLinksDependenc
     return render(c, linkSentPage(kind));
   }
 
-  app.get("/forgot-password", (c) =>
+  app.get("/forgot-password", async (c) =>
     render(
       c,
-      mail === undefined ? noLinkPage("password", texts.NO_MAIL) : linkRequestPage("password"),
+      (await accountMail()) === undefined
+        ? noLinkPage("password", texts.NO_MAIL)
+        : linkRequestPage("password"),
     ),
   );
-  app.post("/forgot-password", async (c) =>
-    mail === undefined
+  app.post("/forgot-password", async (c) => {
+    const mail = await accountMail();
+    return mail === undefined
       ? render(c, noLinkPage("password", texts.NO_MAIL))
       : answerRequest(c, "password", mail, (email) => {
           deps.inBackground(
             sendLink(mail, email, () => createPasswordLink(db, email), newPasswordEmail),
           );
-        }),
-  );
+        });
+  });
 
   // Why the first administrator cannot be created here, if so.
-  const firstAdminRefusal = async () =>
+  const firstAdminRefusal = async (mail: AccountMail | undefined) =>
     (await hasAdministrator(db))
       ? texts.HAS_ADMIN
       : mail === undefined || adminEmail === undefined
@@ -195,7 +188,7 @@ export function registerAccountLinks(app: Hono<Env>, deps: AccountLinksDependenc
     if (!(await deps.databaseAnswers())) {
       return firstAdminUnavailable(c);
     }
-    const refusal = await firstAdminRefusal();
+    const refusal = await firstAdminRefusal(await accountMail());
     return render(
       c,
       refusal === undefined ? linkRequestPage("first-admin") : noLinkPage("first-admin", refusal),
@@ -205,7 +198,8 @@ export function registerAccountLinks(app: Hono<Env>, deps: AccountLinksDependenc
     if (!(await deps.databaseAnswers())) {
       return firstAdminUnavailable(c);
     }
-    const refusal = await firstAdminRefusal();
+    const mail = await accountMail();
+    const refusal = await firstAdminRefusal(mail);
     if (refusal !== undefined || mail === undefined) {
       return render(c, noLinkPage("first-admin", refusal ?? texts.NO_SETTINGS));
     }
@@ -256,11 +250,11 @@ export function registerAccountLinks(app: Hono<Env>, deps: AccountLinksDependenc
     if (outcome.value === undefined) {
       return ended(c);
     }
-    return finish(c, outcome.value);
+    return finish(c, outcome.value, await accountMail());
   });
 
   // The person signs in as usual with their new password (OWASP: no automatic sign-in).
-  function finish(c: Context<Env>, used: OpenStaffLink): Response {
+  function finish(c: Context<Env>, used: OpenStaffLink, mail: AccountMail | undefined): Response {
     const { purpose, email } = used;
     deps.audit(`Link used by ${JSON.stringify(email)} from ${deps.clientAddress(c)}: ${purpose}`);
     deps.onNewPassword(email);

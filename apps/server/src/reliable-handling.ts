@@ -40,9 +40,9 @@ export interface HandlingOptions {
   // Runs the agent on a stored message.
   handle: (input: TurnInput) => Promise<HandledMessage>;
   // Why the message goes to a person without the agent. The text of one that could not be read only says
-  // where to find it, and its sender, who is not known, gets no answer. The sender of one beyond a
-  // limit gets the reference.
-  withoutAgent?: "UNREADABLE" | { beyond: MessageLimit } | undefined;
+  // where to find it, and its sender, who is not known, gets no answer. Neither does the sender of one
+  // whose channel is unplugged. The sender of one beyond a limit gets the reference.
+  withoutAgent?: "UNREADABLE" | "UNPLUGGED" | { beyond: MessageLimit } | undefined;
   // What the sender will read of the answer, decided once: the answer itself, a fixed notice in its
   // place, or nothing. The answer by default.
   answerAs?: () => "ANSWER" | "NOTICE" | "NOTHING";
@@ -116,7 +116,7 @@ export function createHandling(
 
   async function attempt(): Promise<HandlingOutcome> {
     if (withoutAgent !== undefined) {
-      if (withoutAgent === "UNREADABLE") {
+      if (typeof withoutAgent === "string") {
         await file((turn) => fileUnhandledMessage(db, turn, withoutAgent));
         return { kind: "handled", reply: null };
       }

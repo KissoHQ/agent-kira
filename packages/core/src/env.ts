@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import type { ModelProvider } from "./classification/model.ts";
 import { defaultOpenAIBaseUrl } from "./classification/openai.ts";
+import { createSealer, type Sealer } from "./settings/seal.ts";
 
 // Reads settings against their schema. An empty value means not set: Docker Compose passes one for each
 // setting left out of .env, and it must not be read as 0, as false or as a name.
@@ -119,6 +120,21 @@ export const agentPassword = z
     message: "Is the one of the example: generate another one with openssl rand -hex 32",
   });
 
+const minSettingsSecretLength = 32;
+
+// Encrypts the keys that an administrator gives in the web interface (see settings/seal.ts). Only the
+// server and the web interface know it. Optional: without it, the channels are only set here, by the
+// installation.
+const settingsSecretEnvSchema = z.object({
+  SETTINGS_SECRET: z
+    .string()
+    .min(minSettingsSecretLength, `Must have at least ${minSettingsSecretLength} characters`)
+    .refine((secret) => !isExample(secret), {
+      message: "Is the one of the example: generate another one with openssl rand -hex 32",
+    })
+    .optional(),
+});
+
 const classifierEnvSchema = z.object({
   CLASSIFICATION_REVIEW_THRESHOLD: z.coerce.number().min(0).max(1).optional(),
 });
@@ -202,6 +218,11 @@ export function loadPurgeDatabaseEnv(source: NodeJS.ProcessEnv = process.env): P
 
 export function loadTestDatabaseEnv(source: NodeJS.ProcessEnv = process.env): TestDatabaseEnv {
   return parseEnv(testDatabaseEnvSchema, source);
+}
+
+export function loadSealer(source: NodeJS.ProcessEnv = process.env): Sealer | undefined {
+  const { SETTINGS_SECRET: secret } = parseEnv(settingsSecretEnvSchema, source);
+  return secret === undefined ? undefined : createSealer(secret);
 }
 
 export function loadChatModel(source: NodeJS.ProcessEnv = process.env): ChatModel {

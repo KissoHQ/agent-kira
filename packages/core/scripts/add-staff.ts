@@ -1,8 +1,8 @@
 // Creates the web interface account of a team member, or sets a new password, which ends their
 // open sessions. The password is read from the terminal without being shown, or from standard
 // input, never from the command line, which would keep it in the shell history. A new account is a
-// member unless --role admin is given; the first administrator is created this way, and manages
-// the other accounts from the web interface.
+// member unless --role admin is given. Where the web interface sends emails, the first administrator is
+// created from its sign-in page instead; they manage the other accounts there.
 // Usage: pnpm staff:add --email dana@team.example --name "Dana Support" [--role admin|member]
 import { text } from "node:stream/consumers";
 import { parseArgs } from "node:util";

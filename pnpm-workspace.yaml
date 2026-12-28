@@ -29,7 +29,7 @@ catalog:
   hono: 4.13.28
   imapflow: 2.15.2
   mailauth: 8.2.4
-  nodemailer: 11.3.0
+  nodemailer: 11.4.1
   ollama-ai-provider-v2: 4.1.0
   oxlint: 1.99.0
   oxlint-tsgolint: 7.1.2000

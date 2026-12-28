@@ -23,6 +23,10 @@ for (const form of document.querySelectorAll("form.filters")) {
     const url = form.action + "?" + query.toString();
     try {
       const response = await fetch(url, { signal: running.signal });
+      // The site starts again: its proxy answers in the meantime.
+      if (response.status >= 500) {
+        throw new Error("Not back yet");
+      }
       const page = new DOMParser().parseFromString(await response.text(), "text/html");
       const fresh = page.getElementById("results");
       if (!response.ok || response.redirected || fresh === null) {
@@ -65,6 +69,10 @@ for (const states of document.querySelectorAll("[data-refresh]")) {
   async function refresh() {
     try {
       const response = await fetch(window.location.pathname);
+      // The site starts again: its proxy answers in the meantime.
+      if (response.status >= 500) {
+        throw new Error("Not back yet");
+      }
       const page = new DOMParser().parseFromString(await response.text(), "text/html");
       const fresh = page.getElementById(states.id);
       if (!response.ok || response.redirected || fresh === null) {
@@ -75,7 +83,7 @@ for (const states of document.querySelectorAll("[data-refresh]")) {
         return;
       }
     } catch {
-      // The network is back in a moment, or the person reloads the page.
+      // The site is back in a moment, or the person reloads the page.
     }
     setTimeout(refresh, delayMs);
   }

@@ -247,6 +247,8 @@ export type ReviewReason =
   | "UNHANDLED"
   // The message could not be read, so a person opens it where it arrived.
   | "UNREADABLE"
+  // Its channel was unplugged before the agent read it: nobody answered its sender.
+  | "UNPLUGGED"
   // Its sender, or strangers together, wrote more than the model is given.
   | "TOO_MANY_MESSAGES"
   // The agent asked the sender for details: a person takes over if no answer comes.

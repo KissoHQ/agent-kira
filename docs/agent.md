@@ -89,6 +89,7 @@ A request waits for a person (`needs_review`) when at least one of these is true
 | `CLARIFICATION_LIMIT` | The agent asked its two questions, and something is still missing                                                   |
 | `CHANGED_BY_AGENT`    | The agent changed the request, as its sender asked                                                                  |
 | `UNREADABLE`          | The email could not be read: the request tells how to find it in the mailbox                                        |
+| `UNPLUGGED`           | An administrator unplugged the channel before the answer: nobody answered the sender                                |
 | `QUESTION_FOR_TEAM`   | The agent passed a question or a wish of the sender to the team                                                     |
 | `REPLY_AFTER_CLOSING` | The sender wrote about a request that was resolved or closed, or a person moved a message to it                     |
 | `MOVED_MESSAGE`       | A person made the request of a message filed in the wrong one                                                       |

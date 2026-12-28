@@ -21,6 +21,7 @@ import {
   getStoredAttachment,
   hasAdministrator,
   isKnownDevice,
+  listChannelStates,
   listModelAlerts,
   listProjects,
   listRequests,
@@ -39,6 +40,7 @@ import {
   reviewRequestInput,
   type Sealer,
   type StaffMember,
+  type ToldState,
 } from "@request-agent/core";
 import type { HttpBindings } from "@hono/node-server";
 import { type Context, Hono } from "hono";
@@ -65,6 +67,7 @@ import {
 import { dateFormatter } from "./views/labels.ts";
 import { icon } from "./views/icon.ts";
 import { type Fragment, problemPage, type ViewContext } from "./views/layout.ts";
+import { channelNotices } from "./views/channels.ts";
 import { type Notice, notices, requestPage } from "./views/request.ts";
 import { requestListPage, reviewQueuePage } from "./views/requests.ts";
 import { script } from "./views/script.ts";
@@ -110,7 +113,12 @@ export interface WebAppOptions {
 
 export type WebEnv = {
   Bindings: Partial<HttpBindings>;
-  Variables: { staff: StaffMember; sessionToken: string; modelAlerts: ModelAlert[] };
+  Variables: {
+    staff: StaffMember;
+    sessionToken: string;
+    modelAlerts: ModelAlert[];
+    channelStates: ToldState[];
+  };
 };
 type Env = WebEnv;
 
@@ -297,15 +305,19 @@ export function createWebApp(options: WebAppOptions) {
     staff: c.get("staff"),
     formatDate,
     modelAlerts: c.get("modelAlerts"),
+    // The pages of the channels tell it themselves, with what to do.
+    channelNotices: c.req.path.startsWith("/admin/channels")
+      ? []
+      : channelNotices(c.get("channelStates"), formatDate),
     mailFailingSince: c.get("staff").role === "ADMIN" ? accountMail.failingSince() : undefined,
   });
   const reportError = (error: unknown) => {
     options.onError?.(error instanceof Error ? error : new Error(String(error)));
   };
-  // The pages stay usable when this notice cannot be read.
-  const modelAlerts = async (): Promise<ModelAlert[]> => {
+  // The pages stay usable when a notice cannot be read.
+  const unlessItFails = async <Item>(read: Promise<Item[]>): Promise<Item[]> => {
     try {
-      return await listModelAlerts(db, options.timeZone);
+      return await read;
     } catch (error) {
       reportError(error);
       return [];
@@ -529,7 +541,15 @@ export function createWebApp(options: WebAppOptions) {
     }
     c.set("staff", staff);
     c.set("sessionToken", token);
-    c.set("modelAlerts", staff.role === "ADMIN" ? await modelAlerts() : []);
+    const [modelAlerts, channelStates] =
+      staff.role === "ADMIN"
+        ? await Promise.all([
+            unlessItFails(listModelAlerts(db, options.timeZone)),
+            unlessItFails(listChannelStates(db)),
+          ])
+        : [[], []];
+    c.set("modelAlerts", modelAlerts);
+    c.set("channelStates", channelStates);
     return next();
   });
 

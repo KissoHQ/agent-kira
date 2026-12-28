@@ -144,7 +144,7 @@ describe("the page of the channels", () => {
     expect(text).toContain("KIRA ne reçoit aucun e-mail");
     expect(text).toContain("Le widget ne démarre pas");
     // Nothing changes by itself: the page does not load again under the hand of the person.
-    expect(text).not.toContain('http-equiv="refresh"');
+    expect(text).not.toContain("data-refresh");
   });
 
   it("follows a change until the server took it up", async () => {
@@ -153,10 +153,26 @@ describe("the page of the channels", () => {
 
     const during = await page("/admin/channels");
     expect(during).toContain("Changement en cours");
-    expect(during).toContain('http-equiv="refresh"');
+    expect(during).toContain('data-refresh="5"');
 
     await tell({ settingsAt: (await accounts()).SLACK?.updatedAt ?? null });
     expect(await page("/admin/channels")).not.toContain("Changement en cours");
+  });
+
+  it("warns the administrators on the other pages, and nobody else", async () => {
+    await tell({});
+    expect(await page("/requests")).not.toContain("voir comment le réparer");
+    await tell({ state: "PROBLEM", problem: "KEY_REFUSED" });
+
+    expect(await page("/requests")).toContain('href="/admin/channels/slack">voir comment');
+    // The page of the channels tells it itself.
+    expect(await page("/admin/channels")).not.toContain("voir comment le réparer");
+
+    await tell({}, new Date(Date.now() - 10 * 60_000));
+    expect(await page("/requests")).toContain("Le serveur de KIRA ne répond pas");
+
+    cookie = await signIn("dana.support@team.example");
+    expect(await page("/requests")).not.toContain("Le serveur de KIRA ne répond pas");
   });
 
   it("tells when the server stopped", async () => {
@@ -256,6 +272,19 @@ describe("Slack", () => {
     await post("/admin/channels/slack/unplug", right);
 
     expect((await accounts()).SLACK?.kind).toBe("UNPLUGGED");
+
+    // Plugged in again, KIRA leaves to the team what was written meanwhile.
+    await post("/admin/channels/slack", { ...slackKeys, ...right });
+    expect((await accounts()).SLACK).toMatchObject({ answersSince: expect.any(Date) });
+  });
+
+  it("is not unplugged when it could not be plugged in again", async () => {
+    await post("/admin/channels/slack", { ...slackKeys, ...right });
+    start({ sealer: undefined });
+
+    expect(await page("/admin/channels/slack")).not.toContain("/admin/channels/slack/unplug");
+    expect((await post("/admin/channels/slack/unplug", right)).status).toBe(409);
+    expect((await accounts()).SLACK?.kind).toBe("ACCOUNT");
   });
 
   it("tells what is missing when the installation cannot keep keys", async () => {
@@ -319,6 +348,38 @@ describe("the mailbox of the clients", () => {
 
     expect((await accounts()).EMAIL).toMatchObject({
       account: { options: { imapHost: "imap.exemple.fr" }, keys: { password: "nouveau" } },
+    });
+  });
+
+  it("asks for the password of the administrator before anything", async () => {
+    await post("/admin/channels/email", { ...other, ...right });
+
+    const answers = [
+      await post("/admin/channels/email", { ...gmail, confirm: "wrong" }),
+      await post("/admin/channels/email/password", { password: "nouveau", confirm: "wrong" }),
+      await post("/admin/channels/email/unplug", { confirm: "wrong" }),
+    ];
+
+    expect(answers.map(({ status }) => status)).toEqual([400, 400, 400]);
+    expect(checkMailbox).toHaveBeenCalledOnce();
+    expect((await accounts()).EMAIL).toMatchObject({
+      account: { options: { address: other.address }, keys: { password: other.password } },
+    });
+  });
+
+  it("does not put a password on a mailbox that someone else just changed", async () => {
+    await post("/admin/channels/email", { ...other, ...right });
+    checkMailbox.mockImplementationOnce(async () => {
+      await post("/admin/channels/email", { ...gmail, ...right });
+      return { ok: true, value: { unread: 0 } };
+    });
+
+    const answer = await post("/admin/channels/email/password", { password: "nouveau", ...right });
+
+    expect(answer.status).toBe(409);
+    expect(await answer.text()).toContain("une autre personne a changé cette boîte");
+    expect((await accounts()).EMAIL).toMatchObject({
+      account: { options: { address: gmail.address }, keys: { password: "abcdefghijklmnop" } },
     });
   });
 
@@ -491,10 +552,23 @@ describe("the widget", () => {
     const path = (await add()).headers.get("location") ?? "";
     const siteId = new URL(path, origin).searchParams.get("site") ?? "";
 
-    await post(`/admin/channels/widget/sites/${siteId}/remove`, {});
+    const answer = await post(`/admin/channels/widget/sites/${siteId}/remove`, {});
 
+    expect(answer.headers.get("location")).toContain("done=siteRemoved");
     expect((await savedWidget()).origins).toEqual([]);
     expect((await post(`/admin/channels/widget/sites/${siteId}/remove`, {})).status).toBe(404);
+  });
+
+  it("cancels the key of a project with its last site", async () => {
+    const path = (await add()).headers.get("location") ?? "";
+    const siteId = new URL(path, origin).searchParams.get("site") ?? "";
+    await post("/admin/channels/widget/key", { site: siteId, ...right });
+    expect((await savedWidget()).keys.size).toBe(1);
+
+    const answer = await post(`/admin/channels/widget/sites/${siteId}/remove`, {});
+
+    expect(await page(answer.headers.get("location") ?? "")).toContain("sa clé est annulée");
+    expect((await savedWidget()).keys.size).toBe(0);
   });
 
   it("tells what is missing to write the code", async () => {

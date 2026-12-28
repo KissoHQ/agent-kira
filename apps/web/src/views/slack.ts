@@ -9,6 +9,7 @@ import {
   noSecret,
   outsideLink,
   statusBadge,
+  tellServer,
   trouble,
   unplugCard,
 } from "./channels.ts";
@@ -19,6 +20,7 @@ const todo: Record<ChannelProblem, string> = {
   KEY_REFUSED: newKeys,
   SECOND_KEY_REFUSED: newKeys,
   UNREADABLE: newKeys,
+  INVALID_SETTINGS: tellServer,
   UNREACHABLE:
     "rien pour l'instant, KIRA réessaie toute seule. Si cela dure, prévenir la personne qui gère le serveur.",
 };
@@ -112,7 +114,7 @@ export function slackPage(
         </p>
       </section>
       ${
-        isOff
+        isOff || !canSave
           ? ""
           : unplugCard(
               "/admin/channels/slack/unplug",

@@ -11,6 +11,7 @@ import {
   outsideLink,
   type SendingState,
   statusBadge,
+  tellServer,
   trouble,
   unplugCard,
 } from "./channels.ts";
@@ -132,6 +133,7 @@ const todo = (provider: Provider | undefined): Record<ChannelProblem, string> =>
     KEY_REFUSED: refused,
     SECOND_KEY_REFUSED: refused,
     UNREADABLE: newPassword,
+    INVALID_SETTINGS: tellServer,
     UNREACHABLE: wait,
   };
 };
@@ -149,7 +151,7 @@ export function emailPage(view: ViewContext, page: EmailPage, feedback: Feedback
       "EMAIL",
       status,
       view,
-      "Les nouveaux e-mails ne sont plus lus. Ils restent dans la boîte : KIRA les lira dès que le canal sera rebranché.",
+      "KIRA ne peut plus lire les e-mails, ou y répondre. Rien n'est perdu : elle reprendra dès que ce sera réparé.",
       todo(saved?.provider),
     )}
     ${
@@ -195,7 +197,7 @@ export function emailPage(view: ViewContext, page: EmailPage, feedback: Feedback
           </details>`
     }
     ${
-      isOff
+      isOff || !canSave
         ? ""
         : unplugCard(
             "/admin/channels/email/unplug",

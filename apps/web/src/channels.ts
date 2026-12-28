@@ -14,6 +14,7 @@ import {
   listWidgetSites,
   removeChannelLink,
   removeWidgetSite,
+  renewMailboxPassword,
   renewWidgetKey,
   saveAccountMailbox,
   saveChannelAccount,
@@ -140,7 +141,11 @@ export function registerChannels(app: Hono<AdminEnv>, deps: ChannelsDependencies
       const isWaiting = ({ settingsAt }: ToldState) =>
         settingsAt?.getTime() !== row?.updatedAt.getTime();
       const state = states.find((item) => item.channel === channel);
-      return { state, status: channelStatus(state, isWaiting), email: row?.email };
+      return {
+        status: channelStatus(state, isWaiting),
+        email: row?.email,
+        savedAt: row?.updatedAt,
+      };
     };
     return { slack: of("SLACK"), email: of("EMAIL"), states };
   }
@@ -259,6 +264,8 @@ export function registerChannels(app: Hono<AdminEnv>, deps: ChannelsDependencies
     c: Context<AdminEnv>,
     account: ChannelAccounts["EMAIL"],
     isUnreadAccepted: boolean,
+    // When the mailbox was saved, to give it a new password. Undefined for another mailbox.
+    savedAt?: Date,
   ): Promise<{ feedback: Feedback; status: Status } | undefined> {
     if (sealer === undefined) {
       return { feedback: failure("NO_SECRET"), status: 409 };
@@ -276,7 +283,11 @@ export function registerChannels(app: Hono<AdminEnv>, deps: ChannelsDependencies
     if (checked.value.unread > 0 && !isUnreadAccepted) {
       return { feedback: { error: unreadWaiting(checked.value.unread) }, status: 409 };
     }
-    await saveChannelAccount(db, sealer, "EMAIL", account);
+    if (savedAt === undefined) {
+      await saveChannelAccount(db, sealer, "EMAIL", account, { isAnotherAccount: true });
+    } else if (!(await renewMailboxPassword(db, sealer, account, savedAt))) {
+      return { feedback: failure("CHANGED_MEANWHILE"), status: 409 };
+    }
     record(c, `saved the mailbox ${JSON.stringify(address)}`);
     return undefined;
   }
@@ -304,7 +315,7 @@ export function registerChannels(app: Hono<AdminEnv>, deps: ChannelsDependencies
   // A new password for the same mailbox: what arrived meanwhile is waited for, and answered.
   app.post(`${emailPath}/password`, async (c) => {
     const form = await formOf(c);
-    const saved = (await accountStates()).email.email;
+    const { email: saved, savedAt } = (await accountStates()).email;
     const typed = { provider: saved?.provider ?? "GMAIL" };
     const account = emailAccountInput.safeParse({ ...saved, password: form.password });
     if (!account.success) {
@@ -314,13 +325,14 @@ export function registerChannels(app: Hono<AdminEnv>, deps: ChannelsDependencies
     if (refused !== undefined) {
       return showEmail(c, failure(refused), statusOf(refused), typed, false);
     }
-    const problem = await plugMailbox(c, account.data, true);
+    const problem = await plugMailbox(c, account.data, true, savedAt);
     return problem === undefined
       ? done(c, channelsPath, "email")
       : showEmail(c, problem.feedback, problem.status, typed, false);
   });
 
-  // Unplugging takes effect whatever the installation says, until new keys are given.
+  // Unplugging takes effect whatever the installation says, until new keys are given: without the secret,
+  // none could be, and nobody could plug the channel in again from here.
   for (const [channel, path, show] of [
     ["SLACK", slackPath, showSlack],
     [
@@ -334,6 +346,9 @@ export function registerChannels(app: Hono<AdminEnv>, deps: ChannelsDependencies
       const refused = await deps.checkOwnPassword(c, (await formOf(c)).confirm);
       if (refused !== undefined) {
         return show(c, failure(refused), statusOf(refused));
+      }
+      if (!canSave) {
+        return show(c, failure("NO_SECRET"), 409);
       }
       await unplugChannel(db, channel);
       return done(c, channelsPath, "unplugged", `unplugged ${channel}`);
@@ -463,8 +478,12 @@ export function registerChannels(app: Hono<AdminEnv>, deps: ChannelsDependencies
     if (removed?.ok !== true) {
       return showWidget(c, failure("NOT_FOUND"), 404);
     }
-    record(c, `removed the site ${JSON.stringify(removed.value)} from the widget`);
-    return back(c, widgetPath, "siteRemoved");
+    const { origin, isKeyCancelled } = removed.value;
+    record(
+      c,
+      `removed the site ${JSON.stringify(origin)} from the widget${isKeyCancelled ? ", and the key of its project" : ""}`,
+    );
+    return back(c, widgetPath, isKeyCancelled ? "lastSiteRemoved" : "siteRemoved");
   });
   app.post(`${widgetPath}/key`, async (c) => {
     const form = await formOf(c);

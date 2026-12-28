@@ -4,14 +4,21 @@ import { html } from "hono/html";
 import type { ChannelStatus } from "../channel-status.ts";
 import { actionButton, adminPage, confirmField, type Feedback } from "./admin.ts";
 import { badge } from "./badges.ts";
-import { backToChannels, missingSetting, noSecret, statusBadge, trouble } from "./channels.ts";
+import {
+  backToChannels,
+  missingSetting,
+  noSecret,
+  statusBadge,
+  tellServer,
+  trouble,
+} from "./channels.ts";
 import { type Fragment, options, type ViewContext } from "./layout.ts";
 
-const tellServer = "prévenir la personne qui gère le serveur : ses journaux disent pourquoi.";
 const todo: Record<ChannelProblem, string> = {
   KEY_REFUSED: tellServer,
   SECOND_KEY_REFUSED: tellServer,
   UNREACHABLE: tellServer,
+  INVALID_SETTINGS: tellServer,
   UNREADABLE:
     "créer une nouvelle clé pour chaque projet où les clients étaient reconnus, et la donner à votre développeur.",
 };
@@ -166,7 +173,8 @@ const sitesTable = (sites: WidgetSiteRow[]): Fragment =>
           )}
         </tbody>
       </table>
-    </div>`;
+    </div>
+    <p class="muted">Retirer le dernier site d'un projet annule aussi sa clé.</p>`;
 
 export function widgetPage(view: ViewContext, page: WidgetPage, feedback: Feedback = {}): Fragment {
   const { status, sites, shown, projects, typed } = page;

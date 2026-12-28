@@ -22,7 +22,10 @@ const notices = {
   sending: "Boîte changée : les invitations et les liens partent maintenant de cette adresse.",
   forgotten: "Boîte retirée. Son mot de passe est effacé.",
   site: "Site ajouté. Il reste à poser le code ci-dessous.",
-  siteRemoved: "Site retiré : la bulle d'aide n'y répond plus.",
+  siteRemoved:
+    "Site retiré. S'il est aussi ajouté pour un autre projet, ou réglé à l'installation, la bulle d'aide y répond encore.",
+  lastSiteRemoved:
+    "Site retiré. C'était le dernier de ce projet : sa clé est annulée, plus personne ne peut écrire au nom de vos clients.",
   deleted: "Fichier supprimé.",
   password: "Mot de passe changé.",
 } as const;
@@ -46,7 +49,9 @@ const errors = {
   INVALID_SLACK:
     "Ces clés ne conviennent pas : la première commence par xoxb-, la deuxième par xapp-.",
   INVALID_MAILBOX: "Vérifiez l'adresse, le mot de passe et, s'il est demandé, le nom des serveurs.",
-  NO_SECRET: "Rien n'est enregistré : le réglage SETTINGS_SECRET manque sur le serveur.",
+  NO_SECRET: "Rien n'est changé : le réglage SETTINGS_SECRET manque sur le serveur.",
+  CHANGED_MEANWHILE:
+    "Rien n'est enregistré : une autre personne a changé cette boîte au même moment. Regardez son état avant de recommencer.",
   LAST_ADMIN: "Il doit rester au moins un administrateur actif.",
   NOT_FOUND: "Élément introuvable.",
   WRONG_PASSWORD: "Mot de passe actuel incorrect.",

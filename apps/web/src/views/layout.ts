@@ -18,8 +18,8 @@ export interface ViewContext {
   modelAlerts: ModelAlert[];
   // Since when no email about the accounts could leave, given to the administrators only.
   mailFailingSince?: string;
-  // Seconds before the browser asks for the page again, while something in it changes by itself.
-  refreshAfterSeconds?: number;
+  // What is wrong with a channel, given to the administrators only.
+  channelNotices: Fragment[];
 }
 
 // Page of the navigation that is open, marked for the screen readers and the stylesheet.
@@ -92,11 +92,6 @@ export function page(
       <head>
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
-        ${
-          view?.refreshAfterSeconds === undefined
-            ? ""
-            : html`<meta http-equiv="refresh" content="${view.refreshAfterSeconds}" />`
-        }
         <title>${title} · Demandes</title>
         <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
         <link rel="stylesheet" href="/app.css" />
@@ -127,6 +122,7 @@ export function page(
         }
         <main>
           ${view?.modelAlerts.map((alert) => modelNotice(alert, view.formatDate)) ?? ""}
+          ${view?.channelNotices ?? ""}
           ${view?.mailFailingSince === undefined ? "" : mailNotice(view.formatDate(view.mailFailingSince))}
           ${body}
         </main>

@@ -21,7 +21,6 @@ import {
 } from "./commands.ts";
 import type { ClassifiedTurn } from "./classified-turn.ts";
 import type { CreateRequestInput } from "./inputs.ts";
-import { changeRequestStatus } from "./console.ts";
 import { findRequest } from "./queries.ts";
 import { listReviewQueue, markDuplicate, rejectDuplicate, reviewRequest } from "./review.ts";
 import { prepareTurn, type Trust } from "./turn.ts";
@@ -770,8 +769,8 @@ describe("fileMessageBeyondLimit", () => {
     const reviewer = { contactId: null };
     const reference = "REQ-0002";
     await markDuplicate(getAppDatabase(), reviewer, { reference, duplicateOf: "REQ-0001" });
-    const closing = { reference: "REQ-0001", status: "CLOSED" } as const;
-    await changeRequestStatus(getAppDatabase(), reviewer, closing);
+    const closing = { reference: "REQ-0001", changes: { status: "CLOSED" } } as const;
+    await reviewRequest(getAppDatabase(), reviewer, closing);
     await rejectDuplicate(getAppDatabase(), reviewer, { reference });
     await fileBeyondLimit(eve, { trust: "UNVERIFIED", thread: "t-2" });
 
@@ -891,8 +890,8 @@ async function confirmedDuplicate() {
   const team = { contactId: null };
   const pair = { reference: "REQ-0002", duplicateOf: "REQ-0001" };
   await markDuplicate(getAppDatabase(), team, pair);
-  const started = { reference: "REQ-0001", status: "IN_PROGRESS" } as const;
-  await changeRequestStatus(getAppDatabase(), team, started);
+  const started = { reference: "REQ-0001", changes: { status: "IN_PROGRESS" } } as const;
+  await reviewRequest(getAppDatabase(), team, started);
 }
 
 const about = (text: string) => turnFor(alice, { text });

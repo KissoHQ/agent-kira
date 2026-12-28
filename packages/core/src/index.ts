@@ -197,8 +197,6 @@ export {
   type ReviewRequestInput,
 } from "./requests/review.ts";
 export {
-  changeRequestStatus,
-  changeStatusInput,
   consolePageSize,
   getRequestRecord,
   recordEvents,
@@ -207,7 +205,6 @@ export {
   listProjects,
   listRequests,
   listRequestsInput,
-  type ChangeStatusInput,
   type ConsoleRequest,
   type ListRequestsInput,
   type RequestRecord,

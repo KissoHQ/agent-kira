@@ -286,8 +286,11 @@ Under Administration → Canaux, an administrator plugs in Slack, the mailbox an
 
 - Each page says where to find the keys, step by step. KIRA tries them before it saves them: one that is refused never replaces the one in use.
 - The keys are encrypted with `SETTINGS_SECRET`, and never shown again. Without this setting, the pages say that it is missing, and the variables of `.env` keep working.
+- An administrator who opens another page is told when a channel stopped working.
 - What is saved there replaces the variables of `.env` for Slack and the mailbox, even once unplugged. For the widget, the sites of both are allowed.
-- For new keys of Slack or of the mailbox, the server ends the messages in progress, stops, and Docker starts it again with them, in less than a minute. No message is lost, as for an [update](#updating). A site of the widget is added while it runs; only the first one makes the server start again.
+- For new keys of Slack or of the mailbox, the server ends the messages in progress, stops, and Docker starts it again with them, in less than a minute. No message is lost, as for an [update](#updating). A site of the widget is added while it runs; only the first one, and the removal of the last one, make the server start again. A server started by hand (`pnpm start`) stops, and has to be started again.
+- Once a channel is unplugged, the messages without an answer go to the review queue, and nobody is answered. Plugged in again, or for another mailbox, KIRA starts afresh: what people wrote on Slack meanwhile, and the emails already read, are left to the team. New keys for the same channel change nothing to where KIRA stands.
+- The key of the widget is cancelled when the last site of its project is removed.
 - A mailbox with unread emails is refused until the administrator marks them as read, or ticks the box that lets KIRA answer them.
 
 Keep `SETTINGS_SECRET` with the other settings, apart from the copies of the database: neither gives the keys without the other. With another value, or without it, the saved keys cannot be read: the page says so, and they have to be given again.
@@ -783,6 +786,7 @@ All dependency versions are declared once in the `catalog` of `pnpm-workspace.ya
 - The agent works at most 2000 seconds (about 33 minutes) on one message, its rewrite included. Beyond, the message is filed for a person, who gets its reference.
 - An answer is kept with its message until the channel takes it. When Slack or the mail server refuses it, it is sent again after 1, 5 and 15 minutes, then every 15 minutes, and again after a restart. On Slack, the server first looks whether the answer is already in the thread, so a call without an answer does not post it twice. It is given up a day after its message was handled, counted from the database so a restart does not start again, or at once when the refusal is final: a Slack channel deleted or archived, the bot removed from it, an address or a message the mail server refuses for good. The log says so, and the request stays in the web interface. A Slack call waits at most 30 seconds.
 - A mailbox of Microsoft 365 or Outlook cannot be plugged in: Microsoft no longer accepts a password for the programs that read a mailbox, and KIRA does not support the sign-in it asks for instead (OAuth). With another provider than Google, no sender is verified: every request waits for the team.
+- The page of the channels tells that Slack or the mail server refuses a key, not that the server that sends the emails is down: only the logs tell it.
 - When Slack or the mail server is unreachable at startup, the server tries again after 10 seconds, then waits longer each time, up to every 5 minutes.
 - Some duplicates are missed: on 10 messages written on purpose without the words of the request they repeat, the search found 6. A person can mark them.
 - The files of the widget are kept as long as their request is open: when many requests stay open, an administrator frees the space.

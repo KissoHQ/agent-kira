@@ -155,6 +155,6 @@ A new channel, such as Microsoft Teams, is a new adapter in `apps/server`. The a
 5. Tell the server when the channel connects, loses its connection or is refused, with the functions of its `ChannelContext` (`apps/server/src/channel.ts`), so the web interface shows its state.
 6. Give, with the function that sends the answer, the one that stores it with `storeOutboundMessage`, with `inReplyTo` set to the external ID of the message it answers. The answer is then sent once, even when the database is down just after.
 7. When storing a message fails, let the channel give it again: do not acknowledge it.
-8. Start in `apps/server/src/main.ts` only when its configuration is present, like Slack and Email.
+8. Give its settings in `apps/server/src/channel-plans.ts` and its start in `apps/server/src/main.ts`: `runChannels` (`apps/server/src/channels.ts`) starts it only when it is set, like Slack and Email.
 
 The Slack adapter (`apps/server/src/slack/`), the Email adapter (`apps/server/src/email/`) and the web widget (`apps/server/src/widget/`, [decision 011](decisions/011-web-widget.md)) follow these steps, and their tests show how to test an adapter with a fake channel. The widget was added this way, without changing the agent: its answer is stored in the conversation, which the browser reads.

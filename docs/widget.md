@@ -83,7 +83,7 @@ The widget signs every message again with the attributes of the page, replies in
 
 ## API
 
-The script uses these routes of the widget server. They need no session, and only answer the browsers of `WIDGET_ALLOWED_ORIGINS`.
+The script uses these routes of the widget server. They need no session, and only answer the browsers of the sites allowed in `WIDGET_ALLOWED_ORIGINS` or in the web interface.
 
 | Route                                | Role                                                                                                                                                                            |
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

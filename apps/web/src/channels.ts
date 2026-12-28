@@ -12,6 +12,7 @@ import {
   listProjectRows,
   listSavedChannels,
   listWidgetSites,
+  mailPorts,
   removeChannelLink,
   removeWidgetSite,
   renewMailboxPassword,
@@ -88,24 +89,24 @@ const slackProblems: Record<SlackProblem, string> = {
 
 const refusedByGoogle =
   "Google refuse cette adresse ou ce mot de passe. Il faut le mot de passe d'application de 16 lettres, créé sur ce même compte Google.";
+const ifItLasts =
+  "Réessayez dans quelques minutes. Si cela dure, demandez à la personne qui gère le serveur de KIRA si ce port est bloqué.";
 const mailboxProblems: Record<MailboxProblem, Record<Provider, string>> = {
   MAILBOX_REFUSED: {
     GMAIL: refusedByGoogle,
     OTHER: "La boîte refuse cette adresse ou ce mot de passe.",
   },
   MAILBOX_UNREACHABLE: {
-    GMAIL: "Google ne répond pas en ce moment. Réessayez dans quelques minutes.",
-    OTHER:
-      "Le serveur qui reçoit ne répond pas comme prévu. Vérifiez son nom : KIRA s'y connecte par le port 993, avec un certificat valide.",
+    GMAIL: `KIRA n'arrive pas à lire la boîte : Google ne répond pas sur le port ${mailPorts.imap}. ${ifItLasts}`,
+    OTHER: `Le serveur qui reçoit ne répond pas comme prévu. Vérifiez son nom : KIRA s'y connecte par le port ${mailPorts.imap}, avec un certificat valide.`,
   },
   SENDING_REFUSED: {
     GMAIL: refusedByGoogle,
     OTHER: "Le serveur qui envoie refuse cette adresse ou ce mot de passe.",
   },
   SENDING_UNREACHABLE: {
-    GMAIL: "Google ne répond pas en ce moment. Réessayez dans quelques minutes.",
-    OTHER:
-      "Le serveur qui envoie ne répond pas comme prévu. Vérifiez son nom : KIRA s'y connecte par le port 465, avec un certificat valide.",
+    GMAIL: `KIRA n'arrive pas à envoyer d'e-mail : Google ne répond pas sur le port ${mailPorts.smtp}. ${ifItLasts}`,
+    OTHER: `Le serveur qui envoie ne répond pas comme prévu. Vérifiez son nom : KIRA s'y connecte par le port ${mailPorts.smtp}, avec un certificat valide.`,
   },
 };
 

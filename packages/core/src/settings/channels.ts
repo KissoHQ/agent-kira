@@ -41,8 +41,20 @@ export type EmailOptions = z.infer<typeof emailOptions>;
 const emailKeys = z.object({ password: z.string().min(1).max(500) });
 export type EmailKeys = z.infer<typeof emailKeys>;
 
-// The TLS ports of every mail server (RFC 8314).
-export const mailPorts = { imap: 993, smtp: 465 } as const;
+// The ports of every mail server, always with TLS (RFC 8314). Emails leave by 587 and not 465, which
+// some hosting companies block by default (https://docs.hetzner.com/cloud/servers/faq/).
+export const mailPorts = { imap: 993, smtp: 587 } as const;
+
+// TLS from the first byte on this port; on the others, the connection must switch to TLS before the
+// password is given.
+const implicitTlsPort = 465;
+
+// How to protect a connection that sends emails. In clear only for a mail server on this machine, such
+// as the one of the tests.
+export const smtpTls = (port: number, allowClear: boolean) => ({
+  secure: port === implicitTlsPort,
+  requireTLS: !allowClear,
+});
 
 // The servers of Gmail (https://developers.google.com/workspace/gmail/imap/imap-smtp).
 const gmail = { imapHost: "imap.gmail.com", smtpHost: "smtp.gmail.com" };

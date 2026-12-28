@@ -1,6 +1,6 @@
 import type { Readable } from "node:stream";
 
-import type { MailboxCursor } from "@request-agent/core";
+import { type MailboxCursor, smtpTls } from "@request-agent/core";
 
 import { ImapFlow, type SearchObject } from "imapflow";
 import { createTransport } from "nodemailer";
@@ -16,6 +16,7 @@ export interface MailServerSettings {
   imapPort: number;
   smtpHost: string;
   smtpPort: number;
+  // TLS required. False only for the local mail server of the tests.
   secure: boolean;
 }
 
@@ -285,7 +286,7 @@ export function smtpSender(
   const transport = createTransport({
     host: settings.smtpHost,
     port: settings.smtpPort,
-    secure: settings.secure,
+    ...smtpTls(settings.smtpPort, !settings.secure),
     auth: { user: settings.user, pass: settings.password },
     connectionTimeout: timeoutsMs.opening,
     greetingTimeout: timeoutsMs.opening,

@@ -47,7 +47,7 @@ describe("the mailbox that sends the links", () => {
     expect(await choice.current()).toMatchObject({ address: mailbox.address, source: "SITE" });
     expect(createMailer).toHaveBeenCalledExactlyOnceWith({
       host: "smtp.exemple.fr",
-      port: 465,
+      port: 587,
       user: mailbox.address,
       password: "secret",
       from: mailbox.address,

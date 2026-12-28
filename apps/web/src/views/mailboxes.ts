@@ -1,4 +1,4 @@
-import type { ChannelProblem, EmailOptions } from "@request-agent/core";
+import { type ChannelProblem, type EmailOptions, mailPorts } from "@request-agent/core";
 import { html } from "hono/html";
 
 import type { ChannelStatus } from "../channel-status.ts";
@@ -241,13 +241,13 @@ const accountForm = (provider: Provider, fields: MailboxFields): Fragment =>
         provider === "OTHER"
           ? html`${hostField(
               "imapHost",
-              "Serveur qui reçoit (IMAP, port 993)",
+              `Serveur qui reçoit (IMAP, port ${mailPorts.imap})`,
               fields.imapHost,
               "imap.exemple.fr",
             )}
             ${hostField(
               "smtpHost",
-              "Serveur qui envoie (SMTP, port 465)",
+              `Serveur qui envoie (SMTP, port ${mailPorts.smtp})`,
               fields.smtpHost,
               "smtp.exemple.fr",
             )}`
@@ -355,7 +355,7 @@ const sendingForm = (provider: Provider, fields: MailboxFields): Fragment =>
         provider === "OTHER"
           ? hostField(
               "smtpHost",
-              "Serveur qui envoie (SMTP, port 465)",
+              `Serveur qui envoie (SMTP, port ${mailPorts.smtp})`,
               fields.smtpHost,
               "smtp.exemple.fr",
             )

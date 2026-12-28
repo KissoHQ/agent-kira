@@ -1,5 +1,6 @@
 import { setTimeout } from "node:timers/promises";
 
+import { smtpTls } from "@request-agent/core";
 import { createTransport } from "nodemailer";
 
 // The mailbox that sends the links of the accounts, apart from the one the agent reads.
@@ -27,9 +28,6 @@ export interface Mailer {
   check: () => Promise<void>;
 }
 
-// TLS from the first byte on this port (RFC 8314); on the others, such as 587, the connection must
-// switch to TLS before the password is given.
-const implicitTlsPort = 465;
 // A person may wait in front of the page for an invitation to leave, and a stop waits for the emails
 // leaving: a slow server is given up after this time, whatever it does.
 export const longestSendMs = 20_000;
@@ -96,8 +94,7 @@ export function isAddressRefused(error: unknown): boolean {
 export const connectionTo = (settings: MailerSettings) => ({
   host: settings.host,
   port: settings.port,
-  secure: settings.port === implicitTlsPort,
-  requireTLS: !settings.allowClear,
+  ...smtpTls(settings.port, settings.allowClear),
   auth: { user: settings.user, pass: settings.password },
 });
 

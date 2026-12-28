@@ -166,6 +166,23 @@ describe("the page of the channels", () => {
     expect(await page("/admin/channels/slack")).toContain("Aucun canal ne reçoit de message");
   });
 
+  it.each([
+    ["slack", 2],
+    ["email", 1],
+    ["sending", 1],
+  ])(
+    "keeps the browser from filling in the password of KIRA as a key of %s",
+    async (path, keys) => {
+      const text = await page(`/admin/channels/${path}`);
+
+      const kinds = [...text.matchAll(/type="password"[^>]*autocomplete="([a-z-]+)"/g)].map(
+        ([, kind]) => kind,
+      );
+      expect(kinds.filter((kind) => kind === "new-password")).toHaveLength(keys);
+      expect(kinds).not.toContain("off");
+    },
+  );
+
   it.each(["slack", "email", "email/password", "sending", "widget/sites", "widget/key"])(
     "lets no member change %s",
     async (path) => {

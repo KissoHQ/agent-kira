@@ -33,7 +33,8 @@ export const noSecret = missingSetting(
   "KIRA ne peut pas encore garder de mot de passe ni de clé ici",
 );
 
-// Where a key is typed: never shown again, and never kept by the browser as a password of KIRA.
+// Where a key is typed, never shown again. Browsers ignore "off" on a password: "new-password" keeps
+// them from filling in the password of KIRA, which would then be sent to the mail server.
 export const keyField = (name: string, label: string, placeholder: string): Fragment =>
   html`<label>
     ${label}
@@ -42,7 +43,7 @@ export const keyField = (name: string, label: string, placeholder: string): Frag
       name="${name}"
       placeholder="${placeholder}"
       maxlength="500"
-      autocomplete="off"
+      autocomplete="new-password"
       spellcheck="false"
       required
     />

@@ -238,6 +238,23 @@ export {
   sessionDurationMs,
   sessionIdleMs,
 } from "./staff/sessions.ts";
+export {
+  createFirstAdminLink,
+  createPasswordLink,
+  findStaffLink,
+  hasAdministrator,
+  type Invitation,
+  invitationDurationMs,
+  invitationInput,
+  inviteStaff,
+  linkDurationMs,
+  listInvitations,
+  maxRecentLinks,
+  type OpenStaffLink,
+  useStaffLink,
+  withdrawInvitation,
+  withdrawLink,
+} from "./staff/links.ts";
 export { isContactEmail, worksOnProjectByEmail } from "./contacts/membership.ts";
 export { addressKey } from "./limits/address-key.ts";
 export { cachedCheck, readinessCheckPeriodMs } from "./limits/cached-check.ts";

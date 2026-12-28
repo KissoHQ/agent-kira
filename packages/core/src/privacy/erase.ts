@@ -15,6 +15,7 @@ import {
 } from "../db/schema.ts";
 import { unreadableSender } from "../messages/inbox.ts";
 import { fail, type Result, succeed } from "../requests/views.ts";
+import { endedLinkRetentionMs } from "../staff/links.ts";
 import { endedSessionRetentionMs } from "../staff/sessions.ts";
 
 // Erasing the personal data of a person who asks for it (GDPR, article 17). Nothing is deleted
@@ -311,11 +312,12 @@ export async function erasePerson(
 
 export interface Purge {
   sessions: number;
+  links: number;
   sources: number;
 }
 
 // Keeps no data longer than the system needs it: sessions of the web interface that ended more
-// than a month ago, and the original payload of messages handled and answered long ago, and of the
+// than a month ago, links sent by email that ended more than a day ago, and the original payload of messages handled and answered long ago, and of the
 // answers sent long ago, which name their recipient. Their text stays, so the requests keep their
 // messages.
 export async function purgeOldData(
@@ -324,14 +326,22 @@ export async function purgeOldData(
 ): Promise<Purge> {
   const now = options.now ?? new Date();
   const sessionLimit = new Date(now.getTime() - endedSessionRetentionMs);
+  const linkLimit = new Date(now.getTime() - endedLinkRetentionMs);
   const sourceLimit = new Date(now.getTime() - options.sourceRetentionDays * 24 * 60 * 60 * 1000);
   return purgeDb.transaction(async (tx) => {
     const sessions = await tx.execute(
       sql`delete from staff_sessions where expires_at < ${sessionLimit} or revoked_at < ${sessionLimit}`,
     );
+    const links = await tx.execute(
+      sql`delete from staff_links where expires_at < ${linkLimit} or closed_at < ${linkLimit}`,
+    );
     const sources = await tx.execute<{ emptied: number }>(
       sql`select empty_message_sources(${sourceLimit}) as emptied`,
     );
-    return { sessions: sessions.rowCount ?? 0, sources: sources.rows[0]?.emptied ?? 0 };
+    return {
+      sessions: sessions.rowCount ?? 0,
+      links: links.rowCount ?? 0,
+      sources: sources.rows[0]?.emptied ?? 0,
+    };
   });
 }

@@ -1,0 +1,275 @@
+import { eq, sql } from "drizzle-orm";
+import { describe, expect, it } from "vitest";
+
+import { contacts, staffLinks } from "../db/schema.ts";
+import { useAppTestDatabase, useTestDatabase } from "../../test/index.ts";
+import {
+  authenticateStaff,
+  listStaff,
+  saveStaffAccount,
+  setStaffDisabled,
+  setStaffIdentity,
+  setStaffPassword,
+} from "./accounts.ts";
+import {
+  createFirstAdminLink,
+  createPasswordLink,
+  findStaffLink,
+  hasAdministrator,
+  inviteStaff,
+  listInvitations,
+  maxRecentLinks,
+  useStaffLink,
+  withdrawInvitation,
+  withdrawLink,
+} from "./links.ts";
+import { findSession, openSession } from "./sessions.ts";
+
+const getDatabase = useTestDatabase();
+const getAppDatabase = useAppTestDatabase();
+
+const eve = "eve.admin@team.example";
+const dana = "dana.support@team.example";
+const password = "a long staff password";
+const chosen = { password: "another long password", name: "Eve Admin" };
+
+async function account(email: string, role: "ADMIN" | "MEMBER" = "MEMBER"): Promise<string> {
+  const saved = await saveStaffAccount(getAppDatabase(), { email, name: "Dana", password, role });
+  if (!saved.ok) {
+    throw new Error("The account was not saved");
+  }
+  return saved.value;
+}
+
+async function tokenOf(link: Promise<string | undefined>): Promise<string> {
+  const token = await link;
+  if (token === undefined) {
+    throw new Error("No link was created");
+  }
+  return token;
+}
+
+async function invite(email: string): Promise<string> {
+  const input = { email, name: "Fred", role: "MEMBER" as const };
+  const invited = await inviteStaff(getAppDatabase(), input);
+  if (!invited.ok) {
+    throw new Error("The person was not invited");
+  }
+  return invited.value;
+}
+
+// Moves a link back in time, as if it had been sent earlier.
+const age = (interval: string) =>
+  getDatabase()
+    .update(staffLinks)
+    .set({
+      createdAt: sql`${staffLinks.createdAt} - ${interval}::interval`,
+      expiresAt: sql`${staffLinks.expiresAt} - ${interval}::interval`,
+    });
+
+describe("the first administrator", () => {
+  it("is created with the link, for the email of the installation only", async () => {
+    const db = getAppDatabase();
+    const token = await tokenOf(createFirstAdminLink(db, eve));
+
+    expect(await findStaffLink(db, token, eve)).toMatchObject({ purpose: "FIRST_ADMIN" });
+    // The setting changed since, or is gone.
+    expect(await findStaffLink(db, token, dana)).toBeUndefined();
+    expect(await useStaffLink(db, token, chosen, dana)).toBeUndefined();
+    expect(await useStaffLink(db, token, chosen)).toBeUndefined();
+    expect(await hasAdministrator(db)).toBe(false);
+
+    expect(await useStaffLink(db, token, chosen, eve)).toMatchObject({ email: eve });
+    expect(await hasAdministrator(db)).toBe(true);
+    expect(await authenticateStaff(db, eve, chosen.password)).toMatchObject({
+      name: "Eve Admin",
+      role: "ADMIN",
+    });
+  });
+
+  it("is created even when they already wrote to the agent", async () => {
+    const db = getAppDatabase();
+    await getDatabase().insert(contacts).values({ email: eve, name: "eve" });
+    const token = await tokenOf(createFirstAdminLink(db, eve));
+
+    expect(await useStaffLink(db, token, chosen, eve)).toBeDefined();
+    expect(await listStaff(db)).toMatchObject([{ email: eve, role: "ADMIN" }]);
+  });
+
+  it("is only one: with an administrator, no link is created and those sent stop working", async () => {
+    const db = getAppDatabase();
+    const first = await tokenOf(createFirstAdminLink(db, eve));
+    await account(dana, "ADMIN");
+
+    expect(await createFirstAdminLink(db, eve)).toBeUndefined();
+    expect(await useStaffLink(db, first, chosen, eve)).toBeUndefined();
+    expect(await listStaff(db)).toHaveLength(1);
+  });
+
+  it("is created once by two links used at the same time", async () => {
+    const db = getAppDatabase();
+    const tokens = [
+      await tokenOf(createFirstAdminLink(db, eve)),
+      await tokenOf(createFirstAdminLink(db, eve)),
+    ];
+
+    const used = await Promise.all(tokens.map((token) => useStaffLink(db, token, chosen, eve)));
+
+    expect(used.filter((link) => link !== undefined)).toHaveLength(1);
+  });
+});
+
+describe("a forgotten password", () => {
+  it("is replaced once, and the sessions of the person end", async () => {
+    const db = getAppDatabase();
+    const contactId = await account(dana);
+    const { token: session } = await openSession(db, contactId);
+    const token = await tokenOf(createPasswordLink(db, ` ${dana.toUpperCase()} `));
+    const other = await tokenOf(createPasswordLink(db, dana));
+
+    expect(await useStaffLink(db, token, chosen)).toMatchObject({ purpose: "NEW_PASSWORD" });
+
+    expect(await authenticateStaff(db, dana, password)).toBeUndefined();
+    // The name and the role stay.
+    expect(await authenticateStaff(db, dana, chosen.password)).toMatchObject({
+      name: "Dana",
+      role: "MEMBER",
+    });
+    expect(await findSession(db, session)).toBeUndefined();
+    expect(await useStaffLink(db, token, chosen)).toBeUndefined();
+    expect(await findStaffLink(db, other)).toBeUndefined();
+  });
+
+  it("is replaced once by one link used twice at the same time", async () => {
+    const db = getAppDatabase();
+    await account(dana);
+    const token = await tokenOf(createPasswordLink(db, dana));
+
+    const used = await Promise.all([1, 2].map(() => useStaffLink(db, token, chosen)));
+
+    expect(used.filter((link) => link !== undefined)).toHaveLength(1);
+  });
+
+  it("gets no link without an enabled account", async () => {
+    const db = getAppDatabase();
+    await account(eve, "ADMIN");
+    const contactId = await account(dana);
+    await setStaffDisabled(db, contactId, true);
+
+    expect(await createPasswordLink(db, dana)).toBeUndefined();
+    expect(await createPasswordLink(db, "nobody@team.example")).toBeUndefined();
+  });
+
+  it.each([
+    [
+      "the password changed",
+      (id: string) => setStaffPassword(getAppDatabase(), id, "x".repeat(15)),
+    ],
+    ["the account is disabled", (id: string) => setStaffDisabled(getAppDatabase(), id, true)],
+    [
+      "the email changed",
+      (id: string) =>
+        setStaffIdentity(getAppDatabase(), id, { email: "dana@new.example", name: "Dana" }),
+    ],
+  ])("cannot use a link once %s", async (_, change) => {
+    const db = getAppDatabase();
+    const contactId = await account(dana);
+    const token = await tokenOf(createPasswordLink(db, dana));
+    await change(contactId);
+
+    expect(await findStaffLink(db, token)).toBeUndefined();
+    expect(await useStaffLink(db, token, chosen)).toBeUndefined();
+  });
+
+  it("cannot use a link after an hour", async () => {
+    const db = getAppDatabase();
+    await account(dana);
+    await getDatabase().execute(
+      sql`update staff_accounts set password_changed_at = now() - interval '1 day'`,
+    );
+    const token = await tokenOf(createPasswordLink(db, dana));
+
+    await age("59 minutes");
+    expect(await findStaffLink(db, token)).toBeDefined();
+    await age("2 minutes");
+    expect(await findStaffLink(db, token)).toBeUndefined();
+    expect(await useStaffLink(db, token, chosen)).toBeUndefined();
+  });
+
+  it("does not fill a mailbox, and a link that did not leave does not count", async () => {
+    const db = getAppDatabase();
+    await account(dana);
+    const asked = await Promise.all(
+      Array.from({ length: maxRecentLinks + 2 }, () => createPasswordLink(db, dana)),
+    );
+    const tokens = asked.filter((token) => token !== undefined);
+
+    expect(tokens).toHaveLength(maxRecentLinks);
+    // Those already sent still work, whoever asked for them.
+    expect(await findStaffLink(db, tokens[0] ?? "")).toBeDefined();
+    await withdrawLink(db, tokens[0] ?? "");
+    expect(await createPasswordLink(db, dana)).toBeDefined();
+  });
+
+  it("stores only a hash of the link", async () => {
+    await account(dana);
+    const token = await tokenOf(createPasswordLink(getAppDatabase(), dana));
+
+    expect(JSON.stringify(await getDatabase().select().from(staffLinks))).not.toContain(token);
+  });
+});
+
+describe("an invitation", () => {
+  it("creates the account with the role chosen, once the person accepts", async () => {
+    const db = getAppDatabase();
+    const token = await invite(dana);
+    expect(await listStaff(db)).toHaveLength(0);
+    expect(await listInvitations(db)).toMatchObject([{ email: dana, role: "MEMBER" }]);
+
+    expect(await useStaffLink(db, token, { password: chosen.password })).toBeDefined();
+
+    expect(await listStaff(db)).toMatchObject([{ email: dana, name: "Fred", role: "MEMBER" }]);
+    expect(await listInvitations(db)).toHaveLength(0);
+  });
+
+  it("is replaced by the next one, and can be withdrawn", async () => {
+    const db = getAppDatabase();
+    const first = await invite(dana);
+    const second = await invite(dana);
+
+    expect(await findStaffLink(db, first)).toBeUndefined();
+    const [open] = await listInvitations(db);
+    expect(await withdrawInvitation(db, open?.id ?? "")).toBe(dana);
+    expect(await useStaffLink(db, second, chosen)).toBeUndefined();
+    expect(await withdrawInvitation(db, open?.id ?? "")).toBeUndefined();
+  });
+
+  it("lasts 24 hours", async () => {
+    const token = await invite(dana);
+
+    await age("23 hours 59 minutes");
+    expect(await findStaffLink(getAppDatabase(), token)).toBeDefined();
+    await age("2 minutes");
+    expect(await findStaffLink(getAppDatabase(), token)).toBeUndefined();
+  });
+
+  it("never takes over a member or a contact of a client, even one added since", async () => {
+    const db = getAppDatabase();
+    await account(eve, "ADMIN");
+    const input = { name: "Fred", role: "ADMIN" as const };
+    expect(await inviteStaff(db, { ...input, email: eve })).toEqual({
+      ok: false,
+      error: "IDENTITY_TAKEN",
+    });
+
+    const token = await invite(dana);
+    await getDatabase().insert(contacts).values({ email: dana, name: "Dana" });
+    expect(await useStaffLink(db, token, chosen)).toBeUndefined();
+    expect(await inviteStaff(db, { ...input, email: dana })).toEqual({
+      ok: false,
+      error: "CLIENT_CONTACT",
+    });
+    const [contact] = await getDatabase().select().from(contacts).where(eq(contacts.email, dana));
+    expect(contact?.name).toBe("Dana");
+  });
+});

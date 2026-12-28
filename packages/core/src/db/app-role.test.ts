@@ -21,6 +21,7 @@ import {
   requestEmbeddings,
   requests,
   staffAccounts,
+  staffLinks,
   staffSessions,
 } from "./schema.ts";
 
@@ -158,6 +159,7 @@ describe("role of the agent server", () => {
 
     await expect(db.select().from(staffAccounts)).rejects.toMatchObject(permissionDenied);
     await expect(db.select().from(staffSessions)).rejects.toMatchObject(permissionDenied);
+    await expect(db.select().from(staffLinks)).rejects.toMatchObject(permissionDenied);
     await expect(
       db.insert(contacts).values({ email: "intruder@evil.example" }),
     ).rejects.toMatchObject(permissionDenied);
@@ -198,6 +200,10 @@ describe("role of the purge", () => {
     [
       "the session of a person",
       () => getPurgeDatabase().select({ c: staffSessions.tokenHash }).from(staffSessions),
+    ],
+    [
+      "the links sent to a person",
+      () => getPurgeDatabase().select({ c: staffLinks.tokenHash }).from(staffLinks),
     ],
     ["the people", () => getPurgeDatabase().select().from(contacts)],
     ["the accounts of the team", () => getPurgeDatabase().select().from(staffAccounts)],

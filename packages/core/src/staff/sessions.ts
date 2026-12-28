@@ -21,7 +21,8 @@ export const deviceLifetimeMs = endedSessionRetentionMs;
 // 256 random bits, far more than the 64 bits OWASP asks for.
 const tokenBytes = 32;
 
-const hashToken = (token: string) => createHash("sha256").update(token).digest("hex");
+export const createToken = () => randomBytes(tokenBytes).toString("base64url");
+export const hashToken = (token: string) => createHash("sha256").update(token).digest("hex");
 
 // What a browser keeps to show, later, that it signed in: the stored hash of the token, which does not
 // open the session.
@@ -63,7 +64,7 @@ export async function openSession(
   contactId: string,
   now = new Date(),
 ): Promise<{ token: string; expiresAt: Date }> {
-  const token = randomBytes(tokenBytes).toString("base64url");
+  const token = createToken();
   const expiresAt = new Date(now.getTime() + sessionDurationMs);
   await db
     .insert(staffSessions)

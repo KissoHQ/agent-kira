@@ -1,0 +1,131 @@
+import { eq } from "drizzle-orm";
+import { describe, expect, it } from "vitest";
+
+import { useAppTestDatabase, useServerTestDatabase, useTestDatabase } from "../../test/database.ts";
+import { channelSettings } from "../db/schema.ts";
+import {
+  emailAccountInput,
+  listSavedChannels,
+  openChannelAccounts,
+  saveChannelAccount,
+  slackKeysInput,
+  unplugChannel,
+} from "./channels.ts";
+import { createSealer } from "./seal.ts";
+
+const getDatabase = useTestDatabase();
+const getAppDatabase = useAppTestDatabase();
+const getServerDatabase = useServerTestDatabase();
+
+const sealer = createSealer("s".repeat(32));
+const slack = { options: {}, keys: { botToken: "xoxb-1", appToken: "xapp-1" } };
+const email = emailAccountInput.parse({
+  provider: "GMAIL",
+  address: " Demandes@Exemple.fr ",
+  password: "abcd efgh ijkl mnop",
+});
+
+describe("the accounts of the channels", () => {
+  it("are saved by the web interface and opened by the server", async () => {
+    await saveChannelAccount(getAppDatabase(), sealer, "SLACK", slack);
+    await saveChannelAccount(getAppDatabase(), sealer, "EMAIL", email);
+
+    expect(await openChannelAccounts(getServerDatabase(), sealer)).toEqual({
+      SLACK: { kind: "ACCOUNT", updatedAt: expect.any(Date), account: slack },
+      EMAIL: {
+        kind: "ACCOUNT",
+        updatedAt: expect.any(Date),
+        account: {
+          options: {
+            provider: "GMAIL",
+            address: "demandes@exemple.fr",
+            imapHost: "imap.gmail.com",
+            smtpHost: "smtp.gmail.com",
+          },
+          keys: { password: "abcdefghijklmnop" },
+        },
+      },
+    });
+  });
+
+  it("are listed without their keys, which are not written in clear", async () => {
+    await saveChannelAccount(getAppDatabase(), sealer, "EMAIL", email);
+
+    const saved = await listSavedChannels(getAppDatabase());
+    const stored = await getDatabase().select().from(channelSettings);
+
+    expect(saved).toEqual([
+      { channel: "EMAIL", updatedAt: expect.any(Date), email: email.options },
+    ]);
+    expect(JSON.stringify(stored)).not.toContain("abcdefghijklmnop");
+  });
+
+  it("are replaced, then erased when the channel is unplugged", async () => {
+    await saveChannelAccount(getAppDatabase(), sealer, "SLACK", slack);
+    const keys = { botToken: "xoxb-2", appToken: "xapp-2" };
+    await saveChannelAccount(getAppDatabase(), sealer, "SLACK", { options: {}, keys });
+    expect((await openChannelAccounts(getServerDatabase(), sealer)).SLACK).toMatchObject({
+      account: { keys },
+    });
+
+    await unplugChannel(getAppDatabase(), "SLACK");
+
+    expect((await openChannelAccounts(getServerDatabase(), sealer)).SLACK?.kind).toBe("UNPLUGGED");
+    const [row] = await getDatabase().select().from(channelSettings);
+    expect(row?.sealedKeys).toBeNull();
+  });
+
+  it("cannot be read without the secret, nor sent to another mail server", async () => {
+    await saveChannelAccount(getAppDatabase(), sealer, "EMAIL", email);
+    const kind = async (given: typeof sealer | undefined) =>
+      (await openChannelAccounts(getServerDatabase(), given)).EMAIL?.kind;
+
+    expect(await kind(undefined)).toBe("UNREADABLE");
+    expect(await kind(createSealer("t".repeat(32)))).toBe("UNREADABLE");
+
+    await getAppDatabase()
+      .update(channelSettings)
+      .set({ options: { ...email.options, imapHost: "imap.evil.example" } })
+      .where(eq(channelSettings.channel, "EMAIL"));
+    expect(await kind(sealer)).toBe("UNREADABLE");
+  });
+});
+
+const parse = (imapHost: string) =>
+  emailAccountInput.safeParse({
+    provider: "OTHER",
+    address: "demandes@exemple.fr",
+    imapHost,
+    smtpHost: "smtp.exemple.fr",
+    password: "secret with spaces",
+  });
+
+describe("what an administrator types", () => {
+  it("refuses the keys of Slack in the wrong place", () => {
+    expect(slackKeysInput.safeParse({ botToken: "xoxb-1", appToken: "xapp-1" }).success).toBe(true);
+    expect(slackKeysInput.safeParse({ botToken: "xapp-1", appToken: "xoxb-1" }).success).toBe(
+      false,
+    );
+  });
+
+  it("takes the name of a mail server alone", () => {
+    expect(parse("Imap.Exemple.fr").data).toEqual({
+      options: {
+        provider: "OTHER",
+        address: "demandes@exemple.fr",
+        imapHost: "imap.exemple.fr",
+        smtpHost: "smtp.exemple.fr",
+      },
+      keys: { password: "secret with spaces" },
+    });
+    for (const wrong of [
+      "postgres",
+      "127.0.0.1",
+      "imap.exemple.fr:993",
+      "https://exemple.fr",
+      "",
+    ]) {
+      expect(parse(wrong).success).toBe(false);
+    }
+  });
+});

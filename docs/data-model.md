@@ -248,14 +248,14 @@ It is not linked to the other tables.
 
 The account of Slack and of the mailbox, given in the web interface: one row per channel, which wins over the environment of the installation. The web interface writes `sealed_keys` and cannot read it.
 
-| Column          | Description                                                                                                                   |
-| --------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `channel`       | `SLACK` or `EMAIL`                                                                                                            |
-| `options`       | What is not secret: for the mailbox, its address, its provider and its servers. Empty once unplugged                          |
-| `sealed_keys`   | The keys, encrypted with `SETTINGS_SECRET` for these options: they do not open next to others. Empty once unplugged           |
-| `updated_at`    | When it was saved. The server compares it with the settings it runs with                                                      |
-| `has_keys`      | Whether there are keys, for the web interface, which cannot read them                                                         |
-| `answers_since` | Set when the channel is plugged in again after an unplug, or for another mailbox: what was written before is left to the team |
+| Column          | Description                                                                                                                                                                                       |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `channel`       | `SLACK` or `EMAIL`                                                                                                                                                                                |
+| `options`       | What is not secret: for the mailbox, its address, its provider and its servers. Empty once unplugged                                                                                              |
+| `sealed_keys`   | The keys, encrypted with `SETTINGS_SECRET` for these options: they do not open next to others. Empty once unplugged                                                                               |
+| `updated_at`    | When it was saved. The server compares it with the settings it runs with                                                                                                                          |
+| `has_keys`      | Whether there are keys, for the web interface, which cannot read them                                                                                                                             |
+| `answers_since` | Set when the channel is plugged in again after an unplug, or for another mailbox: what was written before is left to the team. For another Slack workspace, the server sees it in `slack_cursors` |
 
 ### `channel_states`
 

@@ -668,12 +668,18 @@ export function createWebApp(options: WebAppOptions) {
         return showProblem(c, "NO_REQUEST");
       }
       if (result.error === "CHANGED") {
-        return showRequest(c, { error: choicesKept, choices }, 409);
+        // A page opened before this form existed does not tell what was changed in it.
+        const isKnown = form["shown.type"] !== undefined;
+        return showRequest(
+          c,
+          isKnown ? { error: choicesKept, choices } : { error: changedMeanwhile },
+          409,
+        );
       }
       const error = result.error === "FOLLOWS_ORIGINAL" ? followsOriginal : "Projet inconnu.";
       return showRequest(c, { error, choices }, 400);
     }
-    return done(c, result.value.reference, result.value.needsReview ? "unread" : "reviewed");
+    return done(c, result.value.reference, result.value.hasNews ? "unread" : "reviewed");
   });
 
   app.post("/requests/:reference/duplicate", async (c) => {
@@ -688,13 +694,10 @@ export function createWebApp(options: WebAppOptions) {
     }
     const result = await markDuplicate(db, { contactId: c.get("staff").contactId }, input.data);
     if (!result.ok) {
+      const choices = { duplicateOf: input.data.duplicateOf };
       return result.error === "CHANGED"
-        ? showRequest(
-            c,
-            { error: changedMeanwhile, choices: { duplicateOf: input.data.duplicateOf } },
-            409,
-          )
-        : showRequest(c, { error: duplicateErrors[result.error] }, 400);
+        ? showRequest(c, { error: changedMeanwhile, choices }, 409)
+        : showRequest(c, { error: duplicateErrors[result.error], choices }, 400);
     }
     return done(c, result.value.reference, "duplicate");
   });

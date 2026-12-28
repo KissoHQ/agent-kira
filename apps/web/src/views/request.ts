@@ -20,9 +20,9 @@ import { type Fragment, options, page, type ViewContext } from "./layout.ts";
 
 // Results of the actions, shown after the redirection that follows them.
 export const notices = {
-  reviewed: "Modifications enregistrées.",
+  reviewed: "Enregistré : la demande est à jour.",
   unread:
-    "Modifications enregistrées. La demande reste à revoir : un nouveau message est arrivé pendant que vous la consultiez.",
+    "Enregistré. La demande a reçu du nouveau pendant que vous la consultiez (message ou action de l'agent) : lisez-la avant de continuer.",
   duplicate: "Demande marquée comme doublon : elle suit la demande d'origine.",
   notDuplicate: "Doublon écarté : la demande a de nouveau son propre statut.",
   moved: "Message déplacé dans cette demande.",

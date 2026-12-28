@@ -176,9 +176,8 @@ describe("listReviewQueue, a page at a time", () => {
 describe("reviewRequest", () => {
   it("refuses a review made on a request that changed since the person opened it", async () => {
     const reference = await reviewedLater();
-    const [seen] = await getDatabase().select({ updatedAt: requests.updatedAt }).from(requests);
-    const version = seen?.updatedAt.toISOString() ?? "";
-    // The agent adds a message meanwhile.
+    const version = await versionSeen(reference);
+    // The agent changes it meanwhile.
     await getDatabase().update(requests).set({ summary: "Nouveau message" });
 
     expect(
@@ -250,6 +249,59 @@ describe("reviewRequest", () => {
       ok: true,
       value: { status: "CLOSED", needsReview: false },
     });
+  });
+
+  it("sees that a colleague made of its original a duplicate of it", async () => {
+    const reference = await reviewedLater();
+    const other = await reviewedLater();
+    await linkAsPossible(1, 2);
+    const version = await versionSeen(reference);
+    await markDuplicate(getAppDatabase(), reviewer, { reference: other, duplicateOf: reference });
+
+    expect(
+      await reviewRequest(getAppDatabase(), reviewer, {
+        reference,
+        changes: { status: "IN_PROGRESS" },
+        version,
+      }),
+    ).toEqual({ ok: false, error: "CHANGED" });
+    expect(await dataOf("UPDATED")).toEqual([
+      { changes: { duplicateOf: { from: other, to: null } } },
+    ]);
+  });
+
+  it("accepts the same change twice, such as after a double click, and records it once", async () => {
+    const reference = await reviewedLater();
+    const input = {
+      reference,
+      changes: { status: "RESOLVED" as const },
+      version: await versionSeen(reference),
+    };
+
+    await reviewRequest(getAppDatabase(), reviewer, input);
+
+    expect(await reviewRequest(getAppDatabase(), reviewer, input)).toMatchObject({
+      ok: true,
+      value: { status: "RESOLVED", hasNews: false },
+    });
+    expect(await dataOf("STATUS_CHANGED")).toHaveLength(1);
+    expect(await dataOf("REVIEWED")).toHaveLength(1);
+  });
+
+  it("does not call a review the change of a request that waits for nobody", async () => {
+    const reference = await reviewedLater();
+    await reviewRequest(getAppDatabase(), reviewer, { reference, changes: {} });
+
+    await reviewRequest(getAppDatabase(), reviewer, {
+      reference,
+      changes: { status: "IN_PROGRESS" },
+    });
+    await reviewRequest(getAppDatabase(), reviewer, { reference, changes: { type: "SUPPORT" } });
+
+    expect(await dataOf("REVIEWED")).toHaveLength(1);
+    expect(await dataOf("UPDATED")).toEqual([
+      { changes: { type: { from: "BUG", to: "SUPPORT" } } },
+    ]);
   });
 
   it("refuses to overwrite what a colleague did meanwhile, even with a message since", async () => {
@@ -705,6 +757,24 @@ describe("rejectDuplicate", () => {
     expect((await linksOf())[1]).toEqual({ duplicateOf: null, confirmed: false });
   });
 
+  it("refuses to take out of the queue a request with a message nobody saw", async () => {
+    const original = await reviewedLater();
+    const repeated = await reviewedLater();
+    await linkAsPossible(2, 1);
+    const version = await versionSeen(repeated);
+    await addMessageTo(repeated);
+
+    expect(
+      await rejectDuplicate(getAppDatabase(), reviewer, { reference: repeated, version }),
+    ).toEqual({ ok: false, error: "CHANGED" });
+    const input = { reference: repeated, duplicateOf: original, version };
+    expect(await markDuplicate(getAppDatabase(), reviewer, input)).toEqual({
+      ok: false,
+      error: "CHANGED",
+    });
+    expect((await linksOf())[1]).toEqual({ duplicateOf: 1, confirmed: false });
+  });
+
   it("refuses a request that repeats no other, or that changed meanwhile", async () => {
     const reference = await reviewedLater();
 
@@ -815,6 +885,16 @@ describe("moveMessage", () => {
       .where(eq(messages.id, joined.messageId));
 
     expect(await move({ reference, messageId, to: ofAlice })).toMatchObject({ ok: true });
+  });
+
+  it("moves a message even when another one arrived since the page was opened", async () => {
+    const { reference, messageId } = await requestWithTwo();
+    const version = await versionSeen(reference);
+    const more = classified(await turnFor(bruno, "Encore un détail."));
+    await addMessageToRequest(getAppDatabase(), more, { reference });
+
+    const input = { reference, messageId, to: null, version };
+    expect(await moveMessage(getAppDatabase(), reviewer, input)).toMatchObject({ ok: true });
   });
 
   it("puts back in front of the team a request that was over and gets a message", async () => {

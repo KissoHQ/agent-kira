@@ -89,6 +89,11 @@ export type MoveMessageInput = z.infer<typeof moveMessageInput>;
 export type ReviewRequestInput = z.infer<typeof reviewRequestInput>;
 export type MarkDuplicateInput = z.infer<typeof markDuplicateInput>;
 
+export interface ReviewedRequest extends RequestView {
+  // The request changed since the person opened it: they have something to read.
+  hasNews: boolean;
+}
+
 export interface ReviewItem {
   request: RequestView;
   // Why the request waits for a person, as recorded when it was classified.
@@ -142,14 +147,14 @@ export async function listReviewQueue(db: Database, page = 1): Promise<ReviewQue
 }
 
 // A person checked the request: it leaves the queue, with the corrections they made, recorded in
-// its history. When it got a message they did not see, the corrections are kept and the request stays
-// in the queue: nobody checked it as it is now.
+// its history. When it changed since they opened it, by a message or the agent, the corrections are kept
+// and the request stays in the queue: nobody checked it as it is now.
 export function reviewRequest(
   db: Database,
   reviewer: Reviewer,
   input: ReviewRequestInput,
 ): Promise<
-  Result<RequestView, "NOT_FOUND" | "PROJECT_NOT_FOUND" | "CHANGED" | "FOLLOWS_ORIGINAL">
+  Result<ReviewedRequest, "NOT_FOUND" | "PROJECT_NOT_FOUND" | "CHANGED" | "FOLLOWS_ORIGINAL">
 > {
   return db.transaction(async (tx) => {
     const locked = await lockForPerson(tx, input.reference, input.version);
@@ -189,7 +194,10 @@ export function reviewRequest(
     if (isMoved && request.duplicateConfirmed) {
       return fail("FOLLOWS_ORIGINAL");
     }
-    if (isMoved && !isOpen(status) && !isRead) {
+    const hasCorrections = Object.keys(changes).length > 0;
+    // Nothing is lost when all is already as they want it, such as after a double click.
+    const isContradicted = since === "CHANGED" && (isMoved || hasCorrections);
+    if (isContradicted || (isMoved && !isOpen(status) && !isRead)) {
       return fail("CHANGED");
     }
     if (Object.keys(values).length > 0) {
@@ -199,33 +207,33 @@ export function reviewRequest(
     if (isMoved) {
       await changeStatus(tx, request, status, author);
     }
-    if (isRead || Object.keys(changes).length > 0) {
+    const isReviewed = isRead && request.needsReview;
+    if (isReviewed || hasCorrections) {
       await tx.insert(events).values({
         ...author,
         requestId: request.id,
-        type: isRead ? "REVIEWED" : "UPDATED",
+        type: isReviewed ? "REVIEWED" : "UPDATED",
         data: { changes },
       });
     }
-    return succeed(await view(tx, request.id));
+    const hasNews = since === "UNREAD" || (since === "CHANGED" && request.needsReview);
+    return succeed({ ...(await view(tx, request.id)), hasNews });
   });
 }
 
-// The request a person acts on, locked with its duplicates, unless someone else acted on it since they
-// opened it.
+// The request a person acts on, locked with its duplicates, and what happened since they opened it.
 async function lockForPerson(
   tx: Transaction,
   value: string,
   seen: string | undefined,
-): Promise<Result<{ request: RequestRow; since: SinceSeen }, "NOT_FOUND" | "CHANGED">> {
+): Promise<Result<{ request: RequestRow; since: SinceSeen }, "NOT_FOUND">> {
   const number = parseReference(value);
   const locked = number === undefined ? [] : await lockRequests(tx, [number]);
   const request = locked.find((row) => row.number === number);
   if (request === undefined) {
     return fail("NOT_FOUND");
   }
-  const since = await sinceSeen(tx, request, seen);
-  return since === "CHANGED" ? fail("CHANGED") : succeed({ request, since });
+  return succeed({ request, since: await sinceSeen(tx, request, seen) });
 }
 
 const byPerson = (reviewer: Reviewer): Author => ({
@@ -275,6 +283,12 @@ export function markDuplicate(
         .update(requests)
         .set({ duplicateOfRequestId: null, needsReview })
         .where(eq(requests.id, original.id));
+      await tx.insert(events).values({
+        ...author,
+        requestId: original.id,
+        type: "UPDATED",
+        data: { changes: { duplicateOf: { from: formatReference(request.number), to: null } } },
+      });
     }
     const followers = locked.filter(
       (row) => row.duplicateOfRequestId === request.id && row.id !== original.id,
@@ -327,7 +341,11 @@ export function rejectDuplicate(
     if (!locked.ok) {
       return locked;
     }
-    const { request } = locked.value;
+    const { request, since } = locked.value;
+    // It may leave the queue: not with a message nobody saw.
+    if (since !== "SAME") {
+      return fail("CHANGED");
+    }
     if (request.duplicateOfRequestId === null) {
       return fail("NOT_A_DUPLICATE");
     }

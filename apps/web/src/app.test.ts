@@ -821,7 +821,7 @@ describe("actions", () => {
     const page = await (
       await app.request(response.headers.get("location") ?? "", { headers: { cookie } })
     ).text();
-    expect(page).toContain("Modifications enregistrées.");
+    expect(page).toContain("Enregistré : la demande est à jour.");
   });
 
   it("refuses a review of a request that changed since the page was opened, and shows it again", async () => {
@@ -1082,14 +1082,11 @@ describe("actions", () => {
     expect(response.status).toBe(303);
     const changed = await record(reference);
     expect(changed.status).toBe("IN_PROGRESS");
-    expect(changed.history.slice(-2)).toMatchObject([
-      {
-        type: "STATUS_CHANGED",
-        actorName: "Dana Support",
-        data: { from: "NEW", to: "IN_PROGRESS" },
-      },
-      { type: "REVIEWED", actorName: "Dana Support" },
-    ]);
+    expect(changed.history.at(-1)).toMatchObject({
+      type: "STATUS_CHANGED",
+      actorName: "Dana Support",
+      data: { from: "NEW", to: "IN_PROGRESS" },
+    });
     const page = await (
       await app.request(`/requests/${reference}`, { headers: { cookie } })
     ).text();
@@ -1116,7 +1113,7 @@ describe("actions", () => {
     const fields = { ...treatmentForm(page), status: "IN_PROGRESS" };
     const response = await post(`/requests/${reference}/review`, fields, { cookie });
 
-    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toBe(`/requests/${reference}?done=unread`);
     expect((await record(reference)).status).toBe("IN_PROGRESS");
   });
 
@@ -1131,7 +1128,7 @@ describe("actions", () => {
 
     expect(response.headers.get("location")).toBe(`/requests/${reference}?done=unread`);
     expect(await open(`/requests/${reference}?done=unread`, cookie)).toContain(
-      "La demande reste à revoir",
+      "La demande a reçu du nouveau pendant que vous la consultiez",
     );
     expect(await record(reference)).toMatchObject({ status: "IN_PROGRESS", needsReview: true });
   });
@@ -1171,6 +1168,52 @@ describe("actions", () => {
     const saved = await post(`/requests/${reference}/review`, again, { cookie });
     expect(saved.status).toBe(303);
     expect(await record(reference)).toMatchObject({ status: "IN_PROGRESS", type: "EVOLUTION" });
+  });
+
+  it("keeps the choice to close when a message arrived meanwhile, and closes at the second click", async () => {
+    const cookie = await signIn();
+    const reference = await portalRequest("Le portail plante.");
+    const page = await open(`/requests/${reference}`, cookie);
+    await addMessage(reference, "Encore une chose.");
+
+    const fields = { ...treatmentForm(page), status: "CLOSED" };
+    const refused = await post(`/requests/${reference}/review`, fields, { cookie });
+    const again = treatmentForm(await refused.text());
+    const statusBefore = (await record(reference)).status;
+    const closed = await post(`/requests/${reference}/review`, again, { cookie });
+
+    expect(refused.status).toBe(409);
+    expect(statusBefore).toBe("NEW");
+    expect(again).toMatchObject({ status: "CLOSED" });
+    expect(closed.status).toBe(303);
+    expect((await record(reference)).status).toBe("CLOSED");
+  });
+
+  it("explains why the status chosen is refused once a colleague confirmed a duplicate", async () => {
+    const cookie = await signIn();
+    const original = await requestToReview();
+    const repeated = await possibleDuplicate(original);
+    const page = await open(`/requests/${repeated}`, cookie);
+    await post(`/requests/${repeated}/duplicate`, { duplicateOf: original }, { cookie });
+
+    const fields = { ...treatmentForm(page), status: "RESOLVED" };
+    const refused = await post(`/requests/${repeated}/review`, fields, { cookie });
+
+    expect(refused.status).toBe(400);
+    expect(await refused.text()).toContain("elle suit le statut de la demande");
+  });
+
+  it("does not present the values of a page of the previous version as choices", async () => {
+    const cookie = await signIn();
+    const reference = await portalRequest("Le portail plante.");
+    const { updatedAt } = await record(reference);
+    await addMessage(reference, "Encore une chose.");
+
+    const fields = { version: updatedAt, status: "WAITING_FOR_INFO", type: "EVOLUTION" };
+    const refused = await post(`/requests/${reference}/review`, fields, { cookie });
+
+    expect(refused.status).toBe(409);
+    expect(treatmentForm(await refused.text())).toMatchObject({ status: "NEW", type: "BUG" });
   });
 
   it("refuses an unknown status", async () => {

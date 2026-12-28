@@ -48,6 +48,17 @@ Si vous n'avez rien demandé, ignorez cet e-mail : votre mot de passe ne change 
 `,
 });
 
+export const emailChangedEmail = (to: string): Email => ({
+  to,
+  subject: "L'e-mail de votre compte KIRA a été changé",
+  text: `Bonjour,
+
+Un administrateur a remplacé cette adresse par une autre pour votre compte KIRA. Vous ne pouvez plus vous connecter avec celle-ci.
+
+Si ce n'était pas prévu, prévenez votre administrateur.
+`,
+});
+
 export const passwordChangedEmail = (to: string, forgotPage: string): Email => ({
   to,
   subject: "Votre mot de passe KIRA a été changé",

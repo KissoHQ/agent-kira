@@ -4,6 +4,7 @@ import {
   loadAppDatabaseEnv,
   loadChatModel,
   loadPurgeDatabaseEnv,
+  loadSealer,
   loadServerDatabaseEnv,
   loadClassifierEnv,
   loadDatabaseEnv,
@@ -231,5 +232,17 @@ describe("loadPurgeDatabaseEnv", () => {
         PURGE_DATABASE_URL: "postgresql://request_agent:secret@127.0.0.1:5433/request_agent",
       }),
     ).toThrow(/request_agent_purge/);
+  });
+});
+
+describe("loadSealer", () => {
+  it("needs a secret of its own, long enough, and none is a choice", () => {
+    expect(loadSealer({})).toBeUndefined();
+    expect(loadSealer({ SETTINGS_SECRET: "" })).toBeUndefined();
+    expect(loadSealer({ SETTINGS_SECRET: "s".repeat(32) })).toBeDefined();
+    expect(() => loadSealer({ SETTINGS_SECRET: "s".repeat(31) })).toThrow(/SETTINGS_SECRET/);
+    expect(() =>
+      loadSealer({ SETTINGS_SECRET: "change-me-to-a-random-value-of-32-characters" }),
+    ).toThrow(/the one of the example/);
   });
 });

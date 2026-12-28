@@ -70,13 +70,17 @@ The interface is public, so who may create the first administrator had to be dec
 The next members are invited by an administrator, by email, and choose their own password: nobody else ever knows it. The links follow the OWASP Forgot Password Cheat Sheet and NIST SP 800-63B-4:
 
 - A link holds 256 random bits, of which only the hash is stored. It works once, for one hour, or 24 hours for an invitation, the most NIST allows for a code sent by email. Opening it changes nothing, since mail services open the links they receive: only the form uses it.
-- It stops working when the account is disabled, or when its email or its password changes. A link for the first administrator stops working once there is one, checked again when it is used.
+- It stops working when the account is disabled, or when its email or its password changes. A link for the first administrator stops working once there is one, and an invitation once the administrator who sent it no longer manages the team. All this is checked again when the link is used.
 - The page answers the same for every address, before the email leaves, so neither the answer nor its time tells who has an account.
 - One address has at most 3 open links of a kind, and one network address asks for 30 at most in 15 minutes. These limits never stop anyone from signing in, and the links already sent keep working, so a stranger who asks for them does not keep the person out.
-- The links start with `WEB_PUBLIC_ORIGIN`, never with an address read from the request, and must be in HTTPS. The pages send `Referrer-Policy: no-referrer`, and the token is never written to the logs.
+- The links start with `WEB_PUBLIC_ORIGIN`, never with an address read from the request, and must be in HTTPS. The pages send `Referrer-Policy: no-referrer`, and the interface never writes the token to its logs. A reverse proxy that logs addresses would: the README tells how to exclude them.
 - After a new password, every session ends, an email tells the person, and they sign in as usual.
 
-The mailbox has its own settings, `WEB_SMTP_*`. With those of the agent (`EMAIL_*`), KIRA would also have read and answered this mailbox, and the web interface would have held the password of the messages of the clients. The emails leave over TLS only: from the start on port 465, and with STARTTLS required on the others. They are sent with Nodemailer, which the server already uses.
+The mailbox has its own settings, `WEB_SMTP_*`. With those of the agent (`EMAIL_*`), KIRA would also have read and answered this mailbox, and the web interface would have held the password of the messages of the clients. An email that cannot leave is tried once more when the server only asks to wait, and given up after 20 seconds: its link is withdrawn, the logs tell why, and a banner tells the administrators until an email leaves again. The mailbox is also checked when the interface starts. The page itself cannot tell the person, or it would reveal who has an account. An administrator can still create an account with a first password.
+
+An administrator who changes the email of an account chooses who can recover it: the page says so, and the old address is told. The new address is not confirmed first.
+
+The emails leave over TLS only: from the start on port 465, and with STARTTLS required on the others. They are sent with Nodemailer, which the server already uses.
 
 ## Protection of the pages
 

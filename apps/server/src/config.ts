@@ -6,6 +6,7 @@ import {
   loadChatModel,
   loadClassifierEnv,
   loadEmbeddingModel,
+  loadSealer,
   loadServerDatabaseEnv,
   originOnly,
   parseEnv,
@@ -221,6 +222,28 @@ export function loadWidgetEnv(source: NodeJS.ProcessEnv = process.env): WidgetEn
   return parseEnv(widgetEnvSchema, source);
 }
 
+// The widget settings with the sites and the keys that an administrator gave in the web interface, added
+// to those of the installation: adding the first site there must not take away the ones already set.
+// Undefined without any site.
+export function widgetEnvWith(
+  saved: { origins: string[]; keys: ReadonlyMap<string, string> },
+  source: NodeJS.ProcessEnv = process.env,
+): WidgetEnv | undefined {
+  const installed = loadWidgetEnv(source);
+  const origins = [...new Set([...(installed?.WIDGET_ALLOWED_ORIGINS ?? []), ...saved.origins])];
+  if (origins.length === 0) {
+    return undefined;
+  }
+  const env =
+    installed ??
+    parseEnv(widgetEnvSchema, { ...source, WIDGET_ALLOWED_ORIGINS: origins.join(",") });
+  return {
+    ...env,
+    WIDGET_ALLOWED_ORIGINS: origins,
+    WIDGET_IDENTITY_SECRETS: new Map([...env.WIDGET_IDENTITY_SECRETS, ...saved.keys]),
+  };
+}
+
 const everySetting = [
   loadEnv,
   loadAgentEnv,
@@ -231,6 +254,7 @@ const everySetting = [
   loadSlackTokens,
   loadEmailEnv,
   loadWidgetEnv,
+  loadSealer,
 ];
 
 // What is wrong in the settings, those of the channels included. Such a mistake never mends itself: a

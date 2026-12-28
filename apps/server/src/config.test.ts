@@ -8,6 +8,7 @@ import {
   loadSlackTokens,
   loadWidgetEnv,
   settingsProblems,
+  widgetEnvWith,
 } from "./config.ts";
 
 const validEnv = {
@@ -392,5 +393,36 @@ describe("settingsProblems", () => {
       expect(problems).toContain(name);
     }
     expect(problems.split("at OLLAMA_MODEL")).toHaveLength(2);
+  });
+});
+
+describe("widgetEnvWith", () => {
+  const installed = {
+    WIDGET_ALLOWED_ORIGINS: "https://portal.example.com",
+    WIDGET_IDENTITY_SECRETS: `PORTAL=${"p".repeat(32)}`,
+    ATTACHMENTS_DIR: "/data/attachments",
+  };
+  const site = "https://shop.example.com";
+  const none = { origins: [], keys: new Map<string, string>() };
+
+  it("adds the sites of the web interface to those of the installation", () => {
+    const keys = new Map([["SHOP", "k".repeat(64)]]);
+
+    const env = widgetEnvWith({ origins: [site, "https://portal.example.com"], keys }, installed);
+
+    expect(env?.WIDGET_ALLOWED_ORIGINS).toEqual(["https://portal.example.com", site]);
+    expect(env?.WIDGET_IDENTITY_SECRETS).toEqual(new Map([["PORTAL", "p".repeat(32)], ...keys]));
+  });
+
+  it("runs with the sites of the web interface alone, and is off without any", () => {
+    const { ATTACHMENTS_DIR } = installed;
+
+    expect(widgetEnvWith({ ...none, origins: [site] }, { ATTACHMENTS_DIR })).toMatchObject({
+      WIDGET_ALLOWED_ORIGINS: [site],
+      ATTACHMENTS_DIR,
+      WIDGET_PORT: 4113,
+    });
+    expect(widgetEnvWith(none, { ATTACHMENTS_DIR })).toBeUndefined();
+    expect(() => widgetEnvWith({ ...none, origins: [site] }, {})).toThrow(/ATTACHMENTS_DIR/);
   });
 });

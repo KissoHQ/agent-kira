@@ -75,16 +75,16 @@ describe("loadWebEnv", () => {
   it("reads the mailbox of the accounts, over TLS from its own address by default", () => {
     expect(loadWebEnv(mail).accountMail).toEqual({
       host: "smtp.gmail.com",
-      port: 465,
+      port: 587,
       user: "kira@team.example",
       password: "app-password",
       from: "kira@team.example",
       allowClear: false,
       origin: "https://kira.example.com",
     });
-    const other = { WEB_SMTP_PORT: "587", WEB_SMTP_FROM: "no-reply@team.example" };
+    const other = { WEB_SMTP_PORT: "465", WEB_SMTP_FROM: "no-reply@team.example" };
     expect(loadWebEnv({ ...mail, ...other }).accountMail).toMatchObject({
-      port: 587,
+      port: 465,
       from: "no-reply@team.example",
     });
     expect(loadWebEnv({ ...mail, WEB_SMTP_HOST: "127.0.0.1" }).accountMail?.allowClear).toBe(true);

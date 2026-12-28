@@ -1,4 +1,11 @@
-import { type Database, openChannelAccounts, openWidget, type Sealer } from "@request-agent/core";
+import {
+  type ChannelProblem,
+  type Database,
+  mailPorts,
+  openChannelAccounts,
+  openWidget,
+  type Sealer,
+} from "@request-agent/core";
 
 import {
   type EmailEnv,
@@ -17,8 +24,10 @@ export interface ChannelPlan<Settings> {
   source: "SITE" | "INSTALLATION" | null;
   // Of the settings saved in the web interface.
   settingsAt: Date | null;
-  // Why the settings cannot be used.
-  failure?: Error;
+  // What was written before is left to the team.
+  answersSince: Date | null;
+  // Why the settings, or some of them, cannot be used.
+  failure?: { problem: ChannelProblem; error: Error };
 }
 
 export interface ChannelPlans {
@@ -27,22 +36,21 @@ export interface ChannelPlans {
   WIDGET: ChannelPlan<WidgetEnv>;
 }
 
-// The TLS ports of every mail server (RFC 8314).
-const imapsPort = 993;
-const submissionsPort = 465;
 // The name Gmail writes in the result of its checks of the sender (decision 006).
 const gmailAuthservId = "mx.google.com";
 
-const unreadableKeys = () =>
-  new Error(
+const unreadableKeys = () => ({
+  problem: "UNREADABLE" as const,
+  error: new Error(
     "The keys saved in the web interface cannot be read: SETTINGS_SECRET is missing or changed",
-  );
+  ),
+});
 
 // What was saved in the web interface wins, an unplugged channel included. Otherwise, the settings of
 // the installation apply, as before there was a page for them.
 function planOf<Account, Settings>(
   saved:
-    | { kind: "ACCOUNT"; updatedAt: Date; account: Account }
+    | { kind: "ACCOUNT"; updatedAt: Date; answersSince: Date | null; account: Account }
     | { kind: "UNPLUGGED" | "UNREADABLE"; updatedAt: Date }
     | undefined,
   toSettings: (account: Account) => Settings,
@@ -50,11 +58,17 @@ function planOf<Account, Settings>(
 ): ChannelPlan<Settings> {
   if (saved === undefined) {
     const source = installed === undefined ? null : "INSTALLATION";
-    return { settings: installed, source, settingsAt: null };
+    return { settings: installed, source, settingsAt: null, answersSince: null };
   }
-  const plan = { source: "SITE", settingsAt: saved.updatedAt, settings: undefined } as const;
+  const plan = {
+    source: "SITE",
+    settingsAt: saved.updatedAt,
+    answersSince: null,
+    settings: undefined,
+  } as const;
   if (saved.kind === "ACCOUNT") {
-    return { ...plan, settings: toSettings(saved.account) };
+    const { account, answersSince } = saved;
+    return { ...plan, answersSince, settings: toSettings(account) };
   }
   return saved.kind === "UNPLUGGED" ? plan : { ...plan, failure: unreadableKeys() };
 }
@@ -66,8 +80,10 @@ async function widgetPlan(
 ): Promise<ChannelPlan<WidgetEnv>> {
   const saved = await openWidget(db, sealer);
   const plan = {
-    source: saved.origins.length > 0 ? ("SITE" as const) : ("INSTALLATION" as const),
+    // The sites of the installation stay next to those of the web interface, which does not list them.
+    source: source.WIDGET_ALLOWED_ORIGINS ? ("INSTALLATION" as const) : ("SITE" as const),
     settingsAt: null,
+    answersSince: null,
   };
   try {
     const settings = widgetEnvWith(saved, source);
@@ -78,7 +94,11 @@ async function widgetPlan(
     return { ...plan, settings, ...(saved.unreadable.length > 0 && { failure: unreadableKeys() }) };
   } catch (error) {
     const failure = error instanceof Error ? error : new Error(String(error));
-    return { ...plan, settings: undefined, failure };
+    return {
+      ...plan,
+      settings: undefined,
+      failure: { problem: "INVALID_SETTINGS", error: failure },
+    };
   }
 }
 
@@ -100,9 +120,9 @@ export async function loadChannelPlans(
         EMAIL_PASSWORD: keys.password,
         EMAIL_ADDRESS: options.address,
         EMAIL_IMAP_HOST: options.imapHost,
-        EMAIL_IMAP_PORT: imapsPort,
+        EMAIL_IMAP_PORT: mailPorts.imap,
         EMAIL_SMTP_HOST: options.smtpHost,
-        EMAIL_SMTP_PORT: submissionsPort,
+        EMAIL_SMTP_PORT: mailPorts.smtp,
         EMAIL_SECURE: true,
         // Nobody can tell this name for another provider: its senders stay unverified.
         EMAIL_TRUSTED_AUTHSERV_ID: options.provider === "GMAIL" ? gmailAuthservId : undefined,

@@ -222,11 +222,19 @@ export function loadWidgetEnv(source: NodeJS.ProcessEnv = process.env): WidgetEn
   return parseEnv(widgetEnvSchema, source);
 }
 
+// The widget settings but for its sites, which can also come from the web interface.
+const widgetRunSchema = widgetEnvSchema.omit({ WIDGET_ALLOWED_ORIGINS: true });
+const optionalWidgetRunSchema = widgetRunSchema.partial({ ATTACHMENTS_DIR: true });
+
+// A mistake is told when the server starts, not on the day an administrator adds the first site.
+const checkWidgetRun = (source: NodeJS.ProcessEnv) => parseEnv(optionalWidgetRunSchema, source);
+
 // The widget settings with the sites and the keys that an administrator gave in the web interface, added
-// to those of the installation: adding the first site there must not take away the ones already set.
-// Undefined without any site.
+// to those of the installation: adding the first site there must not take away the ones already set. A key
+// replaced there never counts again, even once the new one is cancelled or cannot be read. Undefined
+// without any site.
 export function widgetEnvWith(
-  saved: { origins: string[]; keys: ReadonlyMap<string, string> },
+  saved: { origins: string[]; keys: ReadonlyMap<string, string>; replaced: string[] },
   source: NodeJS.ProcessEnv = process.env,
 ): WidgetEnv | undefined {
   const installed = loadWidgetEnv(source);
@@ -234,13 +242,14 @@ export function widgetEnvWith(
   if (origins.length === 0) {
     return undefined;
   }
-  const env =
-    installed ??
-    parseEnv(widgetEnvSchema, { ...source, WIDGET_ALLOWED_ORIGINS: origins.join(",") });
+  const env = installed ?? parseEnv(widgetRunSchema, source);
+  const installedKeys = [...env.WIDGET_IDENTITY_SECRETS].filter(
+    ([project]) => !saved.replaced.includes(project),
+  );
   return {
     ...env,
     WIDGET_ALLOWED_ORIGINS: origins,
-    WIDGET_IDENTITY_SECRETS: new Map([...env.WIDGET_IDENTITY_SECRETS, ...saved.keys]),
+    WIDGET_IDENTITY_SECRETS: new Map([...installedKeys, ...saved.keys]),
   };
 }
 
@@ -254,6 +263,7 @@ const everySetting = [
   loadSlackTokens,
   loadEmailEnv,
   loadWidgetEnv,
+  checkWidgetRun,
   loadSealer,
 ];
 

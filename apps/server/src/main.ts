@@ -16,6 +16,7 @@ import { createChannelStates } from "./channel-states.ts";
 import { runChannels } from "./channels.ts";
 import { loadAgentEnv, loadEnv, settingsProblems } from "./config.ts";
 import { startEmail } from "./email/start.ts";
+import { leaveToTeam } from "./leave-to-team.ts";
 import { createLogger } from "./logger.ts";
 import { startModelWatch } from "./model-ends.ts";
 import { createHealthApp, createReadiness, ollamaHasModel, openAIHasModel } from "./readiness.ts";
@@ -141,6 +142,18 @@ void runChannels({
   load: () => loadChannelPlans(handler().db, sealer),
   starts: { SLACK: startSlack, EMAIL: startEmail, WIDGET: startWidget },
   context: { handler, logger, onStop: shutdown.onStop },
+  leaveToTeam: (channel) =>
+    leaveToTeam(() => handler().db, channel, {
+      logger: {
+        info: (message) => {
+          logger.info(message);
+        },
+        error: (message, error) => {
+          logger.error(message, { error: describeError(error) });
+        },
+      },
+      isStopping: () => isStopping,
+    }),
   states,
   setReadiness: (name, state) => {
     readiness.setChannel(name, state);

@@ -6,7 +6,8 @@ import { type ChannelsOptions, runChannels } from "./channels.ts";
 import type { WidgetEnv } from "./config.ts";
 import type { WidgetAccess } from "./widget/start.ts";
 
-const off = { settings: undefined, source: null, settingsAt: null };
+const off = { settings: undefined, source: null, settingsAt: null, answersSince: null };
+const unreadable = { problem: "UNREADABLE", error: new Error("The keys cannot be read") } as const;
 const tokens = { botToken: "xoxb-1", appToken: "xapp-1" };
 const widgetEnv = (origins: string[]): WidgetEnv => ({
   WIDGET_ALLOWED_ORIGINS: origins,
@@ -30,6 +31,7 @@ const site = (origins: string[]) => plansWith({ WIDGET: { ...off, settings: widg
 function run(answers: (ChannelPlans | Error)[], given: Partial<ChannelsOptions["starts"]> = {}) {
   const readiness = new Map<string, string>();
   const told: string[] = [];
+  const left: string[] = [];
   const restart = vi.fn<() => void>(() => {
     isStopping = true;
   });
@@ -59,10 +61,14 @@ function run(answers: (ChannelPlans | Error)[], given: Partial<ChannelsOptions["
     },
     states: {
       begin: (channel, { state }) => told.push(`${channel} ${state}`),
-      label: () => {},
+      label: (channel, label) => told.push(`${channel} is ${label}`),
       connection: (channel, isConnected) => told.push(`${channel} ${isConnected}`),
       problem: (channel, problem) => told.push(`${channel} ${problem}`),
       stop: () => {},
+    },
+    leaveToTeam: (channel) => {
+      left.push(channel);
+      return Promise.resolve();
     },
     setReadiness: (name, state) => readiness.set(name, state),
     restart,
@@ -70,13 +76,13 @@ function run(answers: (ChannelPlans | Error)[], given: Partial<ChannelsOptions["
     watchPeriodMs: 1,
     loadRetryDelaysMs: [1],
   });
-  return { running, readiness, told, restart, starts, loadsOf: () => loads };
+  return { running, readiness, told, left, restart, starts, loadsOf: () => loads };
 }
 
 describe("runChannels", () => {
   it("starts the channels that are set, and tells the state of each one", async () => {
-    const { running, readiness, told, starts } = run([
-      plansWith({ SLACK: { settings: tokens, source: "SITE", settingsAt: new Date() } }),
+    const { running, readiness, told, left, starts } = run([
+      plansWith({ SLACK: { ...off, settings: tokens, source: "SITE", settingsAt: new Date() } }),
     ]);
     await running;
 
@@ -85,13 +91,15 @@ describe("runChannels", () => {
     expect(starts.EMAIL).not.toHaveBeenCalled();
     expect(readiness.get("Email")).toBe("off");
     expect(told).toEqual(["SLACK CONNECTING", "EMAIL OFF", "WIDGET OFF", "SLACK true"]);
+    // What the channels that are off had received goes to the team.
+    expect(left).toEqual(["EMAIL", "WIDGET"]);
   });
 
   it("waits for the database, and keeps the others when a channel cannot be used", async () => {
-    const { running, readiness, told, starts } = run([
+    const { running, readiness, told, left, starts } = run([
       new Error("The database is down"),
       plansWith({
-        SLACK: { ...off, source: "SITE", failure: new Error("The keys cannot be read") },
+        SLACK: { ...off, source: "SITE", failure: unreadable },
         EMAIL: { ...off },
         WIDGET: { ...off, settings: widgetEnv(["https://un.exemple.fr"]) },
       }),
@@ -102,6 +110,8 @@ describe("runChannels", () => {
     expect(starts.SLACK).not.toHaveBeenCalled();
     expect(readiness.get("Slack")).toBe("error");
     expect(told).toContain("SLACK UNREADABLE");
+    // Its messages wait for the right secret.
+    expect(left).toEqual(["EMAIL"]);
   });
 
   it("tells a channel that fails to start, or that loses its connection", async () => {
@@ -130,8 +140,42 @@ describe("runChannels", () => {
     expect(told.slice(-2)).toEqual(["SLACK false", "SLACK KEY_REFUSED"]);
   });
 
+  it("tells a key refused when answering until an answer goes out", async () => {
+    let context: ChannelContext | undefined;
+    const { running, told } = run([plansWith({ SLACK: { ...off, settings: tokens } })], {
+      SLACK: (given) => {
+        context = given;
+        return Promise.resolve();
+      },
+    });
+    await running;
+    context?.onConnection(true);
+    told.length = 0;
+
+    context?.onAnswer("KEY_REFUSED");
+    context?.onAnswer("KEY_REFUSED");
+    expect(told).toEqual(["SLACK KEY_REFUSED"]);
+    // The connection comes back: the key is still refused.
+    context?.onConnection(true);
+    expect(told.at(-1)).toBe("SLACK KEY_REFUSED");
+    context?.onAnswer(undefined);
+    expect(told.at(-1)).toBe("SLACK true");
+  });
+
+  it("tells what becomes wrong in the widget while it runs, and that it is repaired", async () => {
+    const good = site(["https://un.exemple.fr"]);
+    const plans = [good, plansWith({ WIDGET: { ...good.WIDGET, failure: unreadable } }), good];
+    const { running, told, restart } = run(plans);
+    await running;
+
+    await expect
+      .poll(() => told.filter((line) => line.startsWith("WIDGET")))
+      .toEqual(["WIDGET CONNECTING", "WIDGET true", "WIDGET UNREADABLE", "WIDGET true"]);
+    expect(restart).not.toHaveBeenCalled();
+  });
+
   it("starts the server again once for new accounts, and not when nothing changed", async () => {
-    const saved = { settings: tokens, source: "SITE", settingsAt: new Date(1) } as const;
+    const saved = { ...off, settings: tokens, source: "SITE", settingsAt: new Date(1) } as const;
     const same = run([plansWith({ SLACK: saved })]);
     await same.running;
     await expect.poll(same.loadsOf).toBeGreaterThan(5);

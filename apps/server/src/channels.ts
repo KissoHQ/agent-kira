@@ -1,4 +1,4 @@
-import { describeError } from "@request-agent/core";
+import { type ChannelProblem, describeError } from "@request-agent/core";
 
 import type { ChannelContext, StartChannel } from "./channel.ts";
 import { type ChannelPlan, type ChannelPlans, needsRestart } from "./channel-plans.ts";
@@ -10,6 +10,7 @@ import type { WidgetAccess } from "./widget/start.ts";
 
 export const channelNames = { SLACK: "Slack", EMAIL: "Email", WIDGET: "Widget" } as const;
 type Channel = keyof typeof channelNames;
+type PlanFailure = NonNullable<ChannelPlan<unknown>["failure"]>;
 const channels = ["SLACK", "EMAIL", "WIDGET"] as const;
 
 // An administrator waits in front of the page: the new settings are looked for this often.
@@ -26,6 +27,8 @@ export interface ChannelsOptions {
   };
   context: Pick<ChannelContext, "handler" | "logger" | "onStop">;
   states: ChannelStates;
+  // Files for the team the messages that a channel which is off left without an answer.
+  leaveToTeam: (channel: Channel) => Promise<void>;
   // The state of each channel for /ready.
   setReadiness: (name: string, state: ChannelState) => void;
   // Stops the server once its work in progress is over, so it starts again with the new settings. The
@@ -58,49 +61,82 @@ export async function runChannels(options: ChannelsOptions): Promise<void> {
   }
   let plans = loaded;
   let widget = plans.WIDGET.settings;
+  // The channels that started, with what is wrong in each one while its connection is open.
+  const running = new Map<
+    Channel,
+    { isConnected: boolean; problem?: ChannelProblem | undefined }
+  >();
+
+  function show(channel: Channel): void {
+    const state = running.get(channel);
+    if (state === undefined) {
+      return;
+    }
+    const { isConnected, problem } = state;
+    setReadiness(channelNames[channel], isConnected ? "on" : "error");
+    if (isConnected && problem !== undefined) {
+      states.problem(channel, problem);
+    } else {
+      states.connection(channel, isConnected);
+    }
+  }
+  const change = (
+    channel: Channel,
+    given: { isConnected?: boolean; problem?: ChannelProblem | undefined },
+  ) => {
+    running.set(channel, { isConnected: false, ...running.get(channel), ...given });
+    show(channel);
+  };
+
+  function tellFailure(channel: Channel, failure: PlanFailure): void {
+    logger.error(`${channelNames[channel]} has settings that cannot be used`, {
+      error: describeError(failure.error),
+    });
+  }
+  // The state of a channel that does not run with these settings.
+  function rest(channel: Channel, { source, settingsAt, failure }: ChannelPlan<unknown>): void {
+    states.begin(channel, { state: "OFF", source, settingsAt });
+    if (failure !== undefined) {
+      tellFailure(channel, failure);
+      states.problem(channel, failure.problem);
+    }
+    setReadiness(channelNames[channel], failure === undefined ? "off" : "error");
+  }
 
   async function start<Settings>(
     channel: Channel,
-    { settings, source, settingsAt, failure }: ChannelPlan<Settings>,
+    plan: ChannelPlan<Settings>,
     connect: (channelContext: ChannelContext, given: Settings) => Promise<void>,
   ): Promise<void> {
     const name = channelNames[channel];
-    states.begin(channel, {
-      state: settings === undefined ? "OFF" : "CONNECTING",
-      source,
-      settingsAt,
-    });
-    if (failure !== undefined) {
-      logger.error(`${name} has settings that cannot be used`, { error: describeError(failure) });
-    }
+    const { settings, source, settingsAt, answersSince, failure } = plan;
     if (settings === undefined) {
+      rest(channel, plan);
       if (failure === undefined) {
         logger.info(`${name} is off: it is set in the web interface, or by the installation`);
-        setReadiness(name, "off");
-      } else {
-        states.problem(channel, "UNREADABLE");
-        setReadiness(name, "error");
+        await options.leaveToTeam(channel);
       }
       return;
     }
-    let hasStarted = false;
-    let isConnected = true;
-    const show = () => {
-      if (hasStarted) {
-        setReadiness(name, isConnected ? "on" : "error");
-        states.connection(channel, isConnected);
-      }
-    };
+    states.begin(channel, { state: "CONNECTING", source, settingsAt });
+    if (failure !== undefined) {
+      tellFailure(channel, failure);
+    }
     try {
       await connect(
         {
           ...context,
-          onConnection: (state) => {
-            isConnected = state;
-            show();
+          answersSince,
+          onConnection: (isConnected) => {
+            change(channel, { isConnected });
           },
           onProblem: (problem) => {
             states.problem(channel, problem);
+          },
+          onAnswer: (problem) => {
+            if (running.get(channel)?.problem !== problem) {
+              change(channel, { problem });
+            }
           },
           onLabel: (label) => {
             states.label(channel, label);
@@ -108,11 +144,12 @@ export async function runChannels(options: ChannelsOptions): Promise<void> {
         },
         settings,
       );
-      hasStarted = true;
-      show();
-      if (failure !== undefined) {
-        states.problem(channel, "UNREADABLE");
-      }
+      // A channel without a connection of its own is on once it started.
+      change(channel, {
+        isConnected: true,
+        ...running.get(channel),
+        ...(failure && { problem: failure.problem }),
+      });
     } catch (error) {
       setReadiness(name, "error");
       states.problem(channel, "UNREACHABLE");
@@ -130,6 +167,25 @@ export async function runChannels(options: ChannelsOptions): Promise<void> {
     states.label("EMAIL", plans.EMAIL.settings.EMAIL_ADDRESS);
   }
 
+  // The widget takes its new settings while it runs: what is wrong in them comes and goes with them.
+  function followWidget(next: ChannelPlan<WidgetEnv>): void {
+    const { failure } = plans.WIDGET;
+    widget = next.settings;
+    if (next.failure?.problem === failure?.problem) {
+      return;
+    }
+    if (next.settings === undefined) {
+      rest("WIDGET", next);
+      return;
+    }
+    if (next.failure !== undefined) {
+      tellFailure("WIDGET", next.failure);
+    }
+    if (running.has("WIDGET")) {
+      change("WIDGET", { problem: next.failure?.problem });
+    }
+  }
+
   async function follow(): Promise<void> {
     if (isStopping()) {
       return;
@@ -141,7 +197,7 @@ export async function runChannels(options: ChannelsOptions): Promise<void> {
         options.restart();
         return;
       }
-      widget = next.WIDGET.settings;
+      followWidget(next.WIDGET);
       plans = next;
     } catch (error) {
       logger.error("The settings of the channels could not be read", {

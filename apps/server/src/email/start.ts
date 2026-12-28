@@ -2,6 +2,7 @@ import {
   describeError,
   getMailboxCursor,
   isRefusedMailbox,
+  isSignInRefused,
   type MailboxCursor,
   saveMailboxCursor,
 } from "@request-agent/core";
@@ -13,7 +14,7 @@ import { imapMailbox, smtpSender } from "./connect.ts";
 
 // Connects the agent to its mailbox.
 export async function startEmail(
-  { handler, logger, onStop, onConnection, onProblem }: ChannelContext,
+  { handler, logger, onStop, answersSince, onConnection, onProblem, onAnswer }: ChannelContext,
   env: EmailEnv,
 ): Promise<void> {
   if (env.EMAIL_TRUST_LOCAL_SENDERS) {
@@ -38,7 +39,7 @@ export async function startEmail(
   // Another account or server starts with its own cursor.
   const mailboxName = `imap://${env.EMAIL_USER}@${env.EMAIL_IMAP_HOST}/INBOX`;
   const cursorStore = {
-    load: () => getMailboxCursor(db, mailboxName),
+    load: () => getMailboxCursor(db, mailboxName, answersSince),
     save: (cursor: MailboxCursor) => saveMailboxCursor(db, mailboxName, cursor),
   };
   const mailbox = imapMailbox(settings, errorLogger, cursorStore, {
@@ -48,9 +49,24 @@ export async function startEmail(
     },
   });
   onStop(() => mailbox.close());
+  const sender = smtpSender(settings);
   await startEmailAdapter({
     mailbox,
-    sender: smtpSender(settings),
+    sender: {
+      // Another server than the one that is read: it can refuse the password on its own.
+      send: async (email) => {
+        try {
+          const sent = await sender.send(email);
+          onAnswer(undefined);
+          return sent;
+        } catch (error) {
+          if (isSignInRefused(error)) {
+            onAnswer("KEY_REFUSED");
+          }
+          throw error;
+        }
+      },
+    },
     db,
     handle,
     address: env.EMAIL_ADDRESS,

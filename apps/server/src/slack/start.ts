@@ -5,11 +5,20 @@ import type { SlackTokens } from "../config.ts";
 import { retryUntilDone } from "../retry.ts";
 import { type SlackAdapter, startSlackAdapter } from "./adapter.ts";
 import { connectSlack } from "./connect.ts";
-import { refusalOf } from "./errors.ts";
+import { isPermanentSlackError, refusalOf } from "./errors.ts";
 
 // Connects the agent to Slack.
 export async function startSlack(
-  { handler, logger, onStop, onConnection, onProblem, onLabel }: ChannelContext,
+  {
+    handler,
+    logger,
+    onStop,
+    answersSince,
+    onConnection,
+    onProblem,
+    onAnswer,
+    onLabel,
+  }: ChannelContext,
   tokens: SlackTokens,
 ): Promise<void> {
   const { db, handle } = handler();
@@ -42,7 +51,23 @@ export async function startSlack(
   onStop(() => slack.close());
   adapter = await startSlackAdapter({
     events: slack.events,
-    web: slack.web,
+    web: {
+      ...slack.web,
+      // The connection only shows that the second key works: the first one is used to answer.
+      postInThread: async (answer) => {
+        try {
+          const posted = await slack.web.postInThread(answer);
+          onAnswer(undefined);
+          return posted;
+        } catch (error) {
+          if (isRefusedSlackKey(refusalOf(error)) && !isPermanentSlackError(error)) {
+            onAnswer("KEY_REFUSED");
+          }
+          throw error;
+        }
+      },
+    },
+    answersSince,
     history: slack.history,
     db,
     botUserId: slack.botUserId,

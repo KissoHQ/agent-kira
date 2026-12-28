@@ -380,6 +380,12 @@ describe("settingsProblems", () => {
     expect(settingsProblems(complete)).toEqual([]);
   });
 
+  it("checks how the widget runs even without a site, which the web interface can add later", () => {
+    const problems = settingsProblems({ ...complete, WIDGET_ATTACHMENTS_QUOTA_MB: "beaucoup" });
+
+    expect(problems.join("\n")).toContain("WIDGET_ATTACHMENTS_QUOTA_MB");
+  });
+
   it("tells every mistake at once, those of the channels included, each one once", () => {
     const problems = settingsProblems({
       ...complete,
@@ -403,12 +409,15 @@ describe("widgetEnvWith", () => {
     ATTACHMENTS_DIR: "/data/attachments",
   };
   const site = "https://shop.example.com";
-  const none = { origins: [], keys: new Map<string, string>() };
+  const none = { origins: [], keys: new Map<string, string>(), replaced: [] };
 
   it("adds the sites of the web interface to those of the installation", () => {
     const keys = new Map([["SHOP", "k".repeat(64)]]);
 
-    const env = widgetEnvWith({ origins: [site, "https://portal.example.com"], keys }, installed);
+    const env = widgetEnvWith(
+      { ...none, origins: [site, "https://portal.example.com"], keys },
+      installed,
+    );
 
     expect(env?.WIDGET_ALLOWED_ORIGINS).toEqual(["https://portal.example.com", site]);
     expect(env?.WIDGET_IDENTITY_SECRETS).toEqual(new Map([["PORTAL", "p".repeat(32)], ...keys]));
@@ -424,5 +433,11 @@ describe("widgetEnvWith", () => {
     });
     expect(widgetEnvWith(none, { ATTACHMENTS_DIR })).toBeUndefined();
     expect(() => widgetEnvWith({ ...none, origins: [site] }, {})).toThrow(/ATTACHMENTS_DIR/);
+  });
+
+  it("never counts a key of the installation again once it was replaced", () => {
+    const env = widgetEnvWith({ ...none, replaced: ["PORTAL"] }, installed);
+
+    expect(env?.WIDGET_IDENTITY_SECRETS).toEqual(new Map());
   });
 });

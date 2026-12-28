@@ -3,6 +3,8 @@ import {
   createSealer,
   emailAccountInput,
   listProjectRows,
+  listWidgetSites,
+  removeWidgetSite,
   renewWidgetKey,
   saveChannelAccount,
   unplugChannel,
@@ -59,8 +61,14 @@ describe("loadChannelPlans", () => {
       settings: { botToken: "xoxb-installed", appToken: "xapp-installed" },
       source: "INSTALLATION",
       settingsAt: null,
+      answersSince: null,
     });
-    expect(plans.EMAIL).toEqual({ settings: undefined, source: null, settingsAt: null });
+    expect(plans.EMAIL).toEqual({
+      settings: undefined,
+      source: null,
+      settingsAt: null,
+      answersSince: null,
+    });
     expect(plans.WIDGET).toMatchObject({
       source: "INSTALLATION",
       settings: { WIDGET_ALLOWED_ORIGINS: ["https://portal.example.com"] },
@@ -73,6 +81,7 @@ describe("loadChannelPlans", () => {
       settings: slack.keys,
       source: "SITE",
       settingsAt: expect.any(Date),
+      answersSince: null,
     });
 
     await unplugChannel(getAppDatabase(), "SLACK");
@@ -80,6 +89,7 @@ describe("loadChannelPlans", () => {
       settings: undefined,
       source: "SITE",
       settingsAt: expect.any(Date),
+      answersSince: null,
     });
   });
 
@@ -110,7 +120,7 @@ describe("loadChannelPlans", () => {
 
     const plans = await load(installed, createSealer("t".repeat(32)));
 
-    expect(plans.SLACK).toMatchObject({ settings: undefined, failure: expect.any(Error) });
+    expect(plans.SLACK).toMatchObject({ settings: undefined, failure: { problem: "UNREADABLE" } });
     expect(plans.WIDGET.settings).toBeDefined();
     expect(plans.WIDGET.failure).toBeUndefined();
   });
@@ -121,7 +131,7 @@ describe("loadChannelPlans", () => {
     const { WIDGET } = await load(installed);
 
     expect(WIDGET.settings).toBeDefined();
-    expect(WIDGET.failure?.message).toContain("SETTINGS_SECRET");
+    expect(WIDGET.failure?.error.message).toContain("SETTINGS_SECRET");
   });
 
   it("tells a widget that has a site and no folder for its files, without failing", async () => {
@@ -131,7 +141,51 @@ describe("loadChannelPlans", () => {
     const { WIDGET } = await load();
 
     expect(WIDGET.settings).toBeUndefined();
-    expect(WIDGET.failure?.message).toContain("ATTACHMENTS_DIR");
+    expect(WIDGET.failure?.problem).toBe("INVALID_SETTINGS");
+    expect(WIDGET.failure?.error.message).toContain("ATTACHMENTS_DIR");
+  });
+
+  it("uses the mailbox of the installation until the web interface has one, unplugged included", async () => {
+    const mailbox = {
+      EMAIL_USER: "agent@exemple.fr",
+      EMAIL_PASSWORD: "installed",
+      EMAIL_ADDRESS: "agent@exemple.fr",
+      EMAIL_IMAP_HOST: "imap.exemple.fr",
+      EMAIL_IMAP_PORT: "993",
+      EMAIL_SMTP_HOST: "smtp.exemple.fr",
+      EMAIL_SMTP_PORT: "465",
+    };
+    expect((await load(mailbox)).EMAIL).toMatchObject({
+      source: "INSTALLATION",
+      settings: { EMAIL_ADDRESS: "agent@exemple.fr" },
+    });
+
+    await saveMailbox({ provider: "GMAIL" });
+    expect((await load(mailbox)).EMAIL).toMatchObject({
+      source: "SITE",
+      settings: { EMAIL_ADDRESS: "demandes@exemple.fr" },
+    });
+
+    await unplugChannel(getAppDatabase(), "EMAIL");
+    expect((await load(mailbox)).EMAIL).toMatchObject({ source: "SITE", settings: undefined });
+  });
+
+  it("starts afresh for a channel plugged in again, not for new keys", async () => {
+    await saveChannelAccount(getAppDatabase(), sealer, "SLACK", slack);
+    await saveChannelAccount(getAppDatabase(), sealer, "SLACK", slack);
+    expect((await load()).SLACK.answersSince).toBeNull();
+
+    await unplugChannel(getAppDatabase(), "SLACK");
+    await saveChannelAccount(getAppDatabase(), sealer, "SLACK", slack);
+    expect((await load()).SLACK.answersSince).toEqual(expect.any(Date));
+  });
+
+  it("tells that the widget comes from the web interface when the installation has no site", async () => {
+    const origin = "https://portail.exemple.fr";
+    await addWidgetSite(getAppDatabase(), { projectId: await portalId(), origin });
+
+    expect((await load({ ATTACHMENTS_DIR: "/data" })).WIDGET.source).toBe("SITE");
+    expect((await load(installed)).WIDGET.source).toBe("INSTALLATION");
   });
 });
 
@@ -154,5 +208,12 @@ describe("needsRestart", () => {
     const third = await load({ ATTACHMENTS_DIR: "/data" });
     expect(needsRestart(second, third)).toBe(true);
     expect(needsRestart(third, await load({ ATTACHMENTS_DIR: "/data" }))).toBe(false);
+
+    const siteIds = (await listWidgetSites(getAppDatabase())).map(({ id }) => id);
+    await removeWidgetSite(getAppDatabase(), siteIds[0] ?? "");
+    const fourth = await load({ ATTACHMENTS_DIR: "/data" });
+    expect(needsRestart(third, fourth)).toBe(false);
+    await removeWidgetSite(getAppDatabase(), siteIds[1] ?? "");
+    expect(needsRestart(fourth, await load({ ATTACHMENTS_DIR: "/data" }))).toBe(true);
   });
 });

@@ -1,4 +1,9 @@
-import { type ChannelProblem, getSlackCursor } from "@request-agent/core";
+import {
+  type ChannelProblem,
+  getSlackCursor,
+  markHandled,
+  storeInboundMessage,
+} from "@request-agent/core";
 import { useServerTestDatabase, useTestDatabase } from "@request-agent/core/testing";
 import { expect, it, vi } from "vitest";
 
@@ -23,7 +28,9 @@ const context = (): ChannelContext => ({
   logger: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
   onStop: () => {},
   onConnection: () => {},
+  answersSince: null,
   onProblem: () => {},
+  onAnswer: () => {},
   onLabel: () => {},
 });
 
@@ -64,6 +71,56 @@ it("reads what was written since the last time as soon as the connection opens",
 
 const refusal = (error: string) =>
   Object.assign(new Error(error), { code: "slack_webapi_platform_error", data: { error } });
+
+it("tells that Slack refuses the first key as an answer is sent, though the connection is open", async () => {
+  const db = getServerDatabase();
+  const { messageId } = await storeInboundMessage(db, {
+    channel: "SLACK",
+    conversationExternalId: "C1:1",
+    externalId: "C1:1",
+    sender: "U1",
+    bodyText: "Bonjour",
+    raw: {
+      type: "app_mention",
+      channel: "C1",
+      ts: "1",
+      user: "U1",
+      team: teamId,
+      text: `<@${botUserId}> Bonjour`,
+    },
+    sentAt: new Date(),
+  });
+  await markHandled(db, messageId, "Bien reçu.");
+  const stops: (() => unknown)[] = [];
+  vi.mocked(connectSlack).mockImplementation((_tokens, { onConnection }) =>
+    Promise.resolve({
+      events: { on: () => {} },
+      web: {
+        postInThread: () => Promise.reject(refusal("token_revoked")),
+        findInThread: () => Promise.resolve(undefined),
+        addReaction: () => Promise.resolve(),
+      },
+      history: nothingWritten,
+      botUserId,
+      teamId,
+      teamName: undefined,
+      start: () => {
+        onConnection(true);
+        return Promise.resolve();
+      },
+      close: () => Promise.resolve(),
+    }),
+  );
+  const answers: (ChannelProblem | undefined)[] = [];
+
+  await startSlack(
+    { ...context(), onStop: (stop) => stops.push(stop), onAnswer: (p) => answers.push(p) },
+    tokens,
+  );
+
+  await expect.poll(() => answers[0]).toBe("KEY_REFUSED");
+  await Promise.all(stops.map((stop) => stop()));
+});
 
 it("tells which key Slack refuses, and that an outage is not one", () => {
   // Never connected: only the reasons matter here.

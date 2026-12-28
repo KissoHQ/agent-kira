@@ -533,7 +533,7 @@ describe("the widget", () => {
       "&lt;script src=&quot;https://widget.example/widget/widget.js&quot; data-project=&quot;PORTAL&quot; defer&gt;",
     );
     // The page tells where the recognized people are.
-    expect(text).toContain('dans <a href="/admin/contacts">Contacts</a> à leur premier');
+    expect(text).toContain('dans <a href="/admin/contacts">Contacts</a> à leur première');
     // The server starts the widget with its first site.
     expect(text).toContain("Changement en cours");
   });

@@ -393,9 +393,10 @@ export function contactsPage(
         </table>
       </div>
       <p class="muted">
-        KIRA ajoute les personnes à leur premier message, quand le canal prouve qui elles sont.
+        KIRA ajoute les personnes à leur première demande, quand le canal prouve qui elles sont.
         Elles ne voient que leurs propres demandes. Pour leur ouvrir un projet ou les rattacher à un
-        client, ouvrez leur fiche et enregistrez-la.
+        client, ouvrez leur fiche et enregistrez-la. Si elles écrivent depuis un site, cochez aussi
+        le projet de ce site : sinon, il ne les reconnaît plus.
       </p>
       <p class="muted">
         Un contact désactivé, par exemple une personne qui a quitté le client, est traité comme un

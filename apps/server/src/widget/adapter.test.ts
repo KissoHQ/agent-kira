@@ -624,6 +624,25 @@ describe("the widget channel", () => {
     );
   });
 
+  it("never makes a client of the team wait for the other accounts of the site", async () => {
+    const widget = await widgetFor(() => new Promise(() => undefined));
+    const send = (email: string) =>
+      widget.app.request(
+        "/widget/messages",
+        placed(
+          announced(newMessage({ kind: "QUESTION", text: "Bonjour", ...signed(email) })),
+          signed(email),
+        ),
+        fromAddress("203.0.113.7"),
+      );
+    await Promise.all(
+      Array.from({ length: maxWaitingMessages }, async (_, index) => send(`${index}@open.example`)),
+    );
+
+    expect((await send("one.more@open.example")).status).toBe(503);
+    expect((await send(bruno)).status).toBe(202);
+  });
+
   it("lets the colleagues of one company write together from one network address", async () => {
     const widget = await widgetFor(() => new Promise(() => undefined));
     const colleagues = [bruno, "a@acme.example", "b@acme.example", "c@acme.example"];

@@ -226,6 +226,7 @@ export async function createWidgetApp(options: WidgetOptions) {
   const trustProxy = options.trustProxy ?? false;
   const readLimiter = createRateLimiter(readRate);
   const known = createPlaces();
+  const vouchedFor = createPlaces();
   const strangers = createPlaces();
   const isOver = (lastMessageAt: Date) =>
     now().getTime() - lastMessageAt.getTime() >= conversationLifetimeMs;
@@ -456,13 +457,16 @@ export async function createWidgetApp(options: WidgetOptions) {
   }
 
   // Where a message waits: a person an application vouches for is counted by their email, since a
-  // whole company can share one address, and anyone else by their address.
+  // whole company can share one address, and anyone else by their address. Those the team does not know
+  // are counted apart: accounts made on an open site cannot take the places of its real clients.
   async function placeFor(c: Context<Env>): Promise<Place & { sender: string }> {
     const fields = Object.fromEntries(new URLSearchParams(c.req.header(identityHeader) ?? ""));
     const { success, data } = identityFields.safeParse(fields);
-    return success && (await isVerified(data))
-      ? { among: known, sender: data.email }
-      : { among: strangers, sender: clientAddress(c, trustProxy) };
+    if (!success || !(await isVerified(data))) {
+      return { among: strangers, sender: clientAddress(c, trustProxy) };
+    }
+    const isKnown = await worksOnProjectByEmail(db, data.email, data.project);
+    return { among: isKnown ? known : vouchedFor, sender: data.email };
   }
 
   // Lets a new message in when it is not too large, its sender has not written too much, a place is

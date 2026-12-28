@@ -169,7 +169,10 @@ describe("the key of the application of a project", () => {
     expect((await openWidget(getServerDatabase(), sealer)).keys.size).toBe(1);
   });
 
-  it("never outlives the last site, when two people take the last two away at once", async () => {
+  it.each([
+    ["a project", false],
+    ["a project that ended", true],
+  ])("never outlives the last two sites of %s, taken away at once", async (_name, isArchived) => {
     const id = await projectId();
     const ids: string[] = [];
     for (const address of [origin, "https://autre.exemple.fr"]) {
@@ -178,10 +181,13 @@ describe("the key of the application of a project", () => {
       ids.push(added.ok ? added.value : "");
     }
     await renewWidgetKey(getAppDatabase(), sealer, id);
+    // A project that ended can come back, with its key.
+    await setProjectArchived(getAppDatabase(), id, isArchived);
 
     const removed = await Promise.all(ids.map((site) => removeWidgetSite(getAppDatabase(), site)));
 
     expect(removed.filter((site) => site.ok && site.value.isKeyCancelled)).toHaveLength(1);
+    await setProjectArchived(getAppDatabase(), id, false);
     const refused = { ok: false, error: "NOT_FOUND" };
     expect(await renewWidgetKey(getAppDatabase(), sealer, id)).toEqual(refused);
     expect((await openWidget(getServerDatabase(), sealer)).keys.size).toBe(0);

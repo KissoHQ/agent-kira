@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 
-import { and, asc, eq, isNull, notExists } from "drizzle-orm";
+import { and, asc, eq, notExists } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database, Transaction } from "../db/client.ts";
@@ -56,9 +56,9 @@ export async function listWidgetSites(db: Database): Promise<WidgetSiteRow[]> {
 // One change at a time to the sites and the key of a project: its key never outlives its last site.
 async function lockProject(tx: Transaction, projectId: string) {
   const [project] = await tx
-    .select({ key: projects.key })
+    .select({ key: projects.key, archivedAt: projects.archivedAt })
     .from(projects)
-    .where(and(eq(projects.id, projectId), isNull(projects.archivedAt)))
+    .where(eq(projects.id, projectId))
     .for("update");
   return project;
 }
@@ -70,7 +70,7 @@ export async function addWidgetSite(
 ): Promise<Result<string, "ALREADY_LINKED" | "UNKNOWN_PROJECT">> {
   return db.transaction(async (tx) => {
     const project = await lockProject(tx, projectId);
-    if (project === undefined) {
+    if (project === undefined || project.archivedAt !== null) {
       return fail("UNKNOWN_PROJECT");
     }
     const [site] = await tx
@@ -142,7 +142,7 @@ export async function renewWidgetKey(
 ): Promise<Result<{ projectKey: string; key: string }, "UNKNOWN_PROJECT" | "NOT_FOUND">> {
   return db.transaction(async (tx) => {
     const project = await lockProject(tx, projectId);
-    if (project === undefined) {
+    if (project === undefined || project.archivedAt !== null) {
       return fail("UNKNOWN_PROJECT");
     }
     const [site] = await tx

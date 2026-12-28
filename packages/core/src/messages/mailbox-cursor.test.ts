@@ -46,6 +46,15 @@ describe("mailbox cursor", () => {
     });
   });
 
+  it("forgets where a mailbox stood before it was plugged in again", async () => {
+    await saveMailboxCursor(getAppDatabase(), mailbox, { uidValidity: 1, lastUid: 12 });
+    const hour = 3_600_000;
+    const get = (since: Date) => getMailboxCursor(getAppDatabase(), mailbox, since);
+
+    await expect(get(new Date(Date.now() - hour))).resolves.toMatchObject({ lastUid: 12 });
+    await expect(get(new Date(Date.now() + hour))).resolves.toBe(undefined);
+  });
+
   it("keeps one cursor per mailbox", async () => {
     await saveMailboxCursor(getAppDatabase(), mailbox, { uidValidity: 1, lastUid: 12 });
 

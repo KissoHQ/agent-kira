@@ -19,8 +19,8 @@ export type AccountMailbox = Pick<EmailOptions, "address" | "smtpHost"> & EmailK
 
 // What an administrator gives. This mailbox only sends: nobody has to know its reading server.
 export const accountMailboxInput = z
-  .looseObject({})
-  .transform((form) => ({ ...form, imapHost: form.smtpHost }))
+  .record(z.string(), z.unknown())
+  .transform((form): unknown => ({ ...form, imapHost: form.smtpHost }))
   .pipe(emailAccountInput)
   .transform(({ options, keys }): AccountMailbox => ({
     address: options.address,

@@ -51,18 +51,15 @@ export function createAgentQuota({ onLimit, now = Date.now }: AgentQuotaOptions 
 
   return {
     // Counts one more message of this sender. Undefined when it can go to the model, or else the limit
-    // it is beyond. The network address is given when the sender only typed their email, which proves
+    // it is beyond. The network address counts when the sender only typed their email, which proves
     // nothing.
-    take(
-      sender: string,
-      { trust, isKnown }: Identity,
-      networkAddress?: string,
-    ): MessageLimit | undefined {
+    take(sender: string, { trust, isKnown }: Identity, address?: string): MessageLimit | undefined {
       const mailbox = mailboxOf(sender);
       if (isKnown) {
         return known(mailbox) ? undefined : "SENDER";
       }
       const counts = strangers[trust];
+      const networkAddress = trust === "VERIFIED" ? undefined : address;
       const domain = domainOf(mailbox);
       // The people of a public mail service, proved to be themselves, do not share a limit.
       const isAlone =

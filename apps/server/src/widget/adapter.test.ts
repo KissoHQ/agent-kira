@@ -26,6 +26,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { streamedRequest, streamOf } from "../../test/streamed-request.ts";
 import { failingWhen } from "../../test/failing-database.ts";
+import { agentRates } from "../agent-quota.ts";
 import type { HandledMessage } from "../agent/handle-message.ts";
 import {
   conversationHeader,
@@ -396,6 +397,26 @@ describe("the widget channel", () => {
       "UNVERIFIED",
       "UNVERIFIED",
     ]);
+  });
+
+  it("recognizes a signed person the team did not add, within the limits of the strangers", async () => {
+    const widget = await widgetFor();
+    const { max } = agentRates.stranger;
+    for (let index = 0; index <= max; index += 1) {
+      // oxlint-disable-next-line no-await-in-loop
+      await widget.app.request(
+        "/widget/messages",
+        newMessage({ kind: "QUESTION", text: "Bonjour", ...signed("paul@globex.example") }),
+        // Each message from another network address, which has a limit of its own.
+        fromAddress(`203.0.113.${index}`),
+      );
+      // oxlint-disable-next-line no-await-in-loop
+      await widget.idle();
+    }
+
+    expect(widget.inputs.map((input) => input.trust)).toEqual(
+      Array.from({ length: max }, () => "VERIFIED"),
+    );
   });
 
   it("keeps the person and the trust of the conversation for a reply", async () => {

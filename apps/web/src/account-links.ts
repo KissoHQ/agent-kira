@@ -16,7 +16,7 @@ import { firstAdminEmail, newPasswordEmail, passwordChangedEmail } from "./accou
 import type { WebEnv as Env } from "./app.ts";
 import type { Email, Mailer } from "./mailer.ts";
 import type { CheckQueue } from "./password-checks.ts";
-import { addressLimits, createAttemptLimiter } from "./sign-in-limiter.ts";
+import { createAttemptLimiter, linkRequestLimits } from "./sign-in-limiter.ts";
 import {
   choosePasswordPage,
   endedLinkPage,
@@ -71,7 +71,7 @@ const texts = {
   NO_NAME: "Indiquez votre nom.",
   BUSY: "Trop de vérifications en cours. Réessayez dans quelques secondes.",
   UNAVAILABLE: "KIRA ne répond pas en ce moment. Réessayez dans quelques minutes.",
-  TOO_MANY: "Trop de demandes. Réessayez dans quelques minutes.",
+  TOO_MANY: "Trop de demandes. Réessayez dans une heure.",
   NO_MAIL:
     "KIRA ne peut pas encore envoyer d'e-mails. Demandez un nouveau mot de passe à votre administrateur.",
   HAS_ADMIN:
@@ -102,7 +102,7 @@ export async function sendOrWithdraw(
 export function registerAccountLinks(app: Hono<Env>, deps: AccountLinksDependencies): void {
   const { db, mail, adminEmail, render } = deps;
   // Apart from the attempts to sign in: asking for a link never stops a person from signing in.
-  const addressLimiter = createAttemptLimiter(addressLimits);
+  const addressLimiter = createAttemptLimiter(linkRequestLimits);
 
   // Creates the link, then sends it. Done after the answer, so its time does not tell whether the
   // email has an account.

@@ -29,6 +29,14 @@ export const addressLimits: LimiterSettings = {
   maxTrackedKeys: 10_000,
 };
 
+// Requests for a link of an account from one network address: too few for one machine to use up the
+// links of the day (maxDailyPasswordLinks), and enough for an office.
+export const linkRequestLimits: LimiterSettings = {
+  maxAttempts: 10,
+  lockDurationMs: 60 * 60 * 1000,
+  maxTrackedKeys: 10_000,
+};
+
 // All the sign-ins of one account from the browsers it knows, successes included: enough for a person,
 // and too few for a program that signs in again and again to keep the team out.
 export const knownBrowsersLimits = addressLimits;

@@ -248,6 +248,7 @@ export {
   invitationInput,
   inviteStaff,
   listInvitations,
+  maxDailyPasswordLinks,
   maxRecentLinks,
   replaceInvitations,
   type OpenStaffLink,

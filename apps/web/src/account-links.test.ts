@@ -1,10 +1,16 @@
-import { connectDatabase, listStaff, maxRecentLinks, saveStaffAccount } from "@request-agent/core";
+import {
+  connectDatabase,
+  listStaff,
+  maxDailyPasswordLinks,
+  maxRecentLinks,
+  saveStaffAccount,
+} from "@request-agent/core";
 import { useAppTestDatabase, useTestDatabase } from "@request-agent/core/testing";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { createWebApp, type WebAppOptions } from "./app.ts";
 import type { Email } from "./mailer.ts";
-import { accountLimits, addressLimits } from "./sign-in-limiter.ts";
+import { accountLimits, linkRequestLimits } from "./sign-in-limiter.ts";
 
 const getDatabase = useTestDatabase();
 const getAppDatabase = useAppTestDatabase();
@@ -249,7 +255,7 @@ describe("a forgotten password", () => {
 
   it("limits the emails to one person, and the requests of one address", async () => {
     const ask = () => post("/forgot-password", { email: dana });
-    const answers = await repeat(addressLimits.maxAttempts, ask);
+    const answers = await repeat(linkRequestLimits.maxAttempts, ask);
     expect(answers.every(({ status }) => status === 200)).toBe(true);
 
     expect((await ask()).status).toBe(429);
@@ -257,6 +263,13 @@ describe("a forgotten password", () => {
     expect(sent).toHaveLength(maxRecentLinks);
     // Asking for links never stops someone from signing in.
     expect((await signIn(dana, password)).status).toBe(303);
+  });
+
+  it("cannot use up the links of the day from one network address", () => {
+    const { maxAttempts, lockDurationMs } = linkRequestLimits;
+    const day = 24 * 60 * 60 * 1000;
+
+    expect((day / lockDurationMs) * maxAttempts).toBeLessThan(maxDailyPasswordLinks);
   });
 
   it("logs an email that could not leave, never the link, and lets the person ask again", async () => {

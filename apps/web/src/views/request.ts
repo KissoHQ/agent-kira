@@ -20,11 +20,12 @@ import { type Fragment, options, page, type ViewContext } from "./layout.ts";
 
 // Results of the actions, shown after the redirection that follows them.
 export const notices = {
-  reviewed: "Demande validée.",
+  reviewed: "Enregistré : la demande est à jour.",
+  unread:
+    "Enregistré. La demande a reçu du nouveau pendant que vous la consultiez (message ou action de l'agent) : lisez-la avant de continuer.",
   duplicate: "Demande marquée comme doublon : elle suit la demande d'origine.",
   notDuplicate: "Doublon écarté : la demande a de nouveau son propre statut.",
   moved: "Message déplacé dans cette demande.",
-  status: "Statut mis à jour.",
 } as const;
 
 export type Notice = keyof typeof notices;
@@ -170,25 +171,61 @@ function details(view: ViewContext, record: RequestRecord): Fragment {
   </dl>`;
 }
 
-function reviewForm(record: RequestRecord, projects: { key: string; name: string }[]): Fragment {
+// What the person chose in the form, kept when the action is refused so that they do not choose again.
+export interface Choices {
+  type?: string | undefined;
+  priority?: string | undefined;
+  projectKey?: string | undefined;
+  status?: string | undefined;
+  duplicateOf?: string | undefined;
+}
+
+// What the person sees of the request, sent back with each action.
+const seenVersion = (record: RequestRecord) =>
+  html`<input type="hidden" name="version" value="${record.version}" />`;
+
+// A field is saved only when the person changed it: the value it had when they opened the page goes
+// with it, so that what they left alone does not undo what changed meanwhile.
+const shownValue = (field: string, value: string | null) =>
+  html`<input type="hidden" name="shown.${field}" value="${value ?? ""}" />`;
+
+function reviewForm(
+  record: RequestRecord,
+  projects: { key: string; name: string }[],
+  choices: Choices,
+): Fragment {
   const projectLabels = Object.fromEntries(
     projects.map((project) => [project.key, `${project.key} · ${project.name}`]),
   );
   return html`<form method="post" action="/requests/${record.reference}/review">
-    <input type="hidden" name="version" value="${record.updatedAt}" />
+    ${seenVersion(record)}
+    ${
+      record.duplicateConfirmed
+        ? ""
+        : html`${shownValue("status", record.status)}
+            <label>
+              Statut
+              <select name="status">
+                ${options(requestStatus.enumValues, statusLabels, choices.status ?? record.status)}
+              </select>
+            </label>`
+    }
+    ${shownValue("type", record.type)}
     <label>
       Type
       <select name="type">
-        ${options(requestType.enumValues, typeLabels, record.type)}
+        ${options(requestType.enumValues, typeLabels, choices.type ?? record.type)}
       </select>
     </label>
+    ${shownValue("priority", record.priority)}
     <label>
       Priorité
       <select name="priority">
         <option value="">${record.priority === null ? "Non définie" : "Inchangée"}</option>
-        ${options(requestPriority.enumValues, priorityLabels, record.priority)}
+        ${options(requestPriority.enumValues, priorityLabels, choices.priority ?? record.priority)}
       </select>
     </label>
+    ${shownValue("projectKey", record.projectKey)}
     <label>
       Projet
       <select name="projectKey">
@@ -196,44 +233,17 @@ function reviewForm(record: RequestRecord, projects: { key: string; name: string
         ${options(
           projects.map((project) => project.key),
           projectLabels,
-          record.projectKey,
+          choices.projectKey ?? record.projectKey,
         )}
       </select>
     </label>
     ${
-      record.duplicateConfirmed
-        ? ""
-        : html`<label>
-            Statut
-            <select name="status">
-              ${options(requestStatus.enumValues, statusLabels, record.status)}
-            </select>
-          </label>`
+      record.needsReview
+        ? html`<p class="muted">Enregistrer retire aussi la demande de la liste « À revoir ».</p>`
+        : ""
     }
-    <button class="primary" type="submit">
-      ${record.needsReview ? "Valider la demande" : "Enregistrer les corrections"}
-    </button>
+    <button class="primary" type="submit">Enregistrer</button>
   </form>`;
-}
-
-// The time of the last change the person sees, sent back with each action.
-const seenVersion = (record: RequestRecord) =>
-  html`<input type="hidden" name="version" value="${record.updatedAt}" />`;
-
-function statusCard(record: RequestRecord): Fragment {
-  return html`<section class="card">
-    <h2>Changer le statut</h2>
-    <form method="post" action="/requests/${record.reference}/status">
-      ${seenVersion(record)}
-      <label>
-        Statut
-        <select name="status">
-          ${options(requestStatus.enumValues, statusLabels, record.status)}
-        </select>
-      </label>
-      <button type="submit">Changer le statut</button>
-    </form>
-  </section>`;
 }
 
 const notDuplicateForm = (record: RequestRecord) =>
@@ -242,7 +252,7 @@ const notDuplicateForm = (record: RequestRecord) =>
     <button type="submit">Ce n'est pas un doublon</button>
   </form>`;
 
-function duplicateCard(record: RequestRecord): Fragment {
+function duplicateCard(record: RequestRecord, choices: Choices): Fragment {
   const { reference, duplicateOf, duplicateConfirmed } = record;
   if (duplicateOf !== null && duplicateConfirmed) {
     return html`<section class="card">
@@ -278,7 +288,13 @@ function duplicateCard(record: RequestRecord): Fragment {
       ${seenVersion(record)}
       <label>
         Demande d'origine
-        <input name="duplicateOf" placeholder="REQ-0042" pattern="${referencePattern}" required />
+        <input
+          name="duplicateOf"
+          value="${choices.duplicateOf ?? ""}"
+          placeholder="REQ-0042"
+          pattern="${referencePattern}"
+          required
+        />
       </label>
       <button type="submit">Marquer comme doublon</button>
     </form>
@@ -286,12 +302,16 @@ function duplicateCard(record: RequestRecord): Fragment {
 }
 
 // Each action is a card of its own, in the side column of the page.
-function actions(record: RequestRecord, projects: { key: string; name: string }[]): Fragment {
+function actions(
+  record: RequestRecord,
+  projects: { key: string; name: string }[],
+  choices: Choices,
+): Fragment {
   // The question to answer comes first.
   const isAsked = record.duplicateOf !== null && !record.duplicateConfirmed;
-  return html`${isAsked ? duplicateCard(record) : ""}
+  return html`${isAsked ? duplicateCard(record, choices) : ""}
     <section class="card">
-      <h2>${record.needsReview ? "Valider ou corriger" : "Corriger"}</h2>
+      <h2>Traiter la demande</h2>
       ${
         record.needsReview
           ? html`<p class="review">
@@ -300,9 +320,9 @@ function actions(record: RequestRecord, projects: { key: string; name: string }[
             </p>`
           : ""
       }
-      ${reviewForm(record, projects)}
+      ${reviewForm(record, projects, choices)}
     </section>
-    ${record.duplicateConfirmed ? "" : statusCard(record)} ${isAsked ? "" : duplicateCard(record)}`;
+    ${isAsked ? "" : duplicateCard(record, choices)}`;
 }
 
 // For a message filed in the wrong request. A request always keeps one message at least.
@@ -416,7 +436,7 @@ export function requestPage(
   view: ViewContext,
   record: RequestRecord,
   projects: { key: string; name: string }[],
-  feedback: { notice?: Notice; error?: string },
+  feedback: { notice?: Notice; error?: string; choices?: Choices },
 ): Fragment {
   return page(
     record.reference,
@@ -444,7 +464,7 @@ export function requestPage(
         </div>
         <aside class="detail-side">
           <section class="card">${details(view, record)}</section>
-          ${actions(record, projects)}
+          ${actions(record, projects, feedback.choices ?? {})}
         </aside>
       </div>`,
     view,

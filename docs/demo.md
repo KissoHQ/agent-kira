@@ -148,10 +148,10 @@ The agent adds 👀 to the message, then answers in its thread with the referenc
 ## 6. Validate a decision in the web interface
 
 1. Open **À revoir**: Alice's email and the unknown sender's are listed, with their reasons.
-2. Open Alice's request, choose the project SHOP under **Valider ou corriger**, and select **Valider la demande**.
+2. Open Alice's request, choose the project SHOP under **Traiter la demande**, and select **Enregistrer**.
 3. The request leaves the queue. Its history ends with `Revue faite · Dana Support`, with the change of project.
 
-**Changer le statut** follows a request over time, for instance to `En cours` then `Résolue`, and **Marquer comme doublon** links a request to the one it repeats, whose status it then follows. Both are recorded with the person who made them.
+The **Statut** of the same form follows a request over time, for instance to `En cours` then `Résolue`, and **Marquer comme doublon** links a request to the one it repeats, whose status it then follows. Both are recorded with the person who made them.
 
 ## Automated version
 

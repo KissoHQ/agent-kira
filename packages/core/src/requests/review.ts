@@ -14,6 +14,7 @@ import {
   reviewReasonsFor,
   waitsForMoreThanDuplicate,
 } from "./review-reasons.ts";
+import { type SinceSeen, sinceSeen } from "./seen.ts";
 import {
   type Author,
   changeStatus,
@@ -41,6 +42,9 @@ type MessageRow = typeof messages.$inferSelect;
 
 const reference = z.string().regex(/^REQ-\d{1,9}$/i);
 
+// The version of the request record. One that cannot be read counts as an old one.
+const version = z.string().max(60).optional();
+
 export const reviewRequestInput = z.object({
   reference,
   changes: z
@@ -55,21 +59,21 @@ export const reviewRequestInput = z.object({
       status: z.enum(requests.status.enumValues).optional(),
     })
     .default({}),
-  // The time of the last change the person saw. When the request changed since, such as a message
-  // the agent added, the review is refused, so the person never overwrites what they did not see.
-  version: z.iso.datetime().optional(),
+  // What the page showed. The review is refused when someone else acted on the request since, and when
+  // it closes a request that got a message the person did not see.
+  version,
 });
 
 export const markDuplicateInput = z.object({
   reference,
   duplicateOf: reference,
-  // As for a review: a request that changed since the page was opened is left as it is.
-  version: z.iso.datetime().optional(),
+  // A request that changed since the page was opened is left as it is.
+  version,
 });
 
 export const rejectDuplicateInput = z.object({
   reference,
-  version: z.iso.datetime().optional(),
+  version,
 });
 
 export const moveMessageInput = z.object({
@@ -77,13 +81,18 @@ export const moveMessageInput = z.object({
   messageId: z.uuid(),
   // Null to make a new request of the message.
   to: reference.nullable(),
-  version: z.iso.datetime().optional(),
+  version,
 });
 
 export type RejectDuplicateInput = z.infer<typeof rejectDuplicateInput>;
 export type MoveMessageInput = z.infer<typeof moveMessageInput>;
 export type ReviewRequestInput = z.infer<typeof reviewRequestInput>;
 export type MarkDuplicateInput = z.infer<typeof markDuplicateInput>;
+
+export interface ReviewedRequest extends RequestView {
+  // The request changed since the person opened it: they have something to read.
+  hasNews: boolean;
+}
 
 export interface ReviewItem {
   request: RequestView;
@@ -138,21 +147,23 @@ export async function listReviewQueue(db: Database, page = 1): Promise<ReviewQue
 }
 
 // A person checked the request: it leaves the queue, with the corrections they made, recorded in
-// its history.
+// its history. When it changed since they opened it, by a message or the agent, the corrections are kept
+// and the request stays in the queue: nobody checked it as it is now.
 export function reviewRequest(
   db: Database,
   reviewer: Reviewer,
   input: ReviewRequestInput,
 ): Promise<
-  Result<RequestView, "NOT_FOUND" | "PROJECT_NOT_FOUND" | "CHANGED" | "FOLLOWS_ORIGINAL">
+  Result<ReviewedRequest, "NOT_FOUND" | "PROJECT_NOT_FOUND" | "CHANGED" | "FOLLOWS_ORIGINAL">
 > {
   return db.transaction(async (tx) => {
     const locked = await lockForPerson(tx, input.reference, input.version);
     if (!locked.ok) {
       return locked;
     }
-    const request = locked.value;
-    const values: Partial<RequestRow> = { needsReview: false };
+    const { request, since } = locked.value;
+    const isRead = since === "SAME";
+    const values: Partial<RequestRow> = isRead ? { needsReview: false } : {};
     const changes: Record<string, { from: unknown; to: unknown }> = {};
     const { type, priority, projectKey, status } = input.changes;
     if (type !== undefined && type !== request.type) {
@@ -183,33 +194,46 @@ export function reviewRequest(
     if (isMoved && request.duplicateConfirmed) {
       return fail("FOLLOWS_ORIGINAL");
     }
-    await tx.update(requests).set(values).where(eq(requests.id, request.id));
+    const hasCorrections = Object.keys(changes).length > 0;
+    // Nothing is lost when all is already as they want it, such as after a double click.
+    const isContradicted = since === "CHANGED" && (isMoved || hasCorrections);
+    if (isContradicted || (isMoved && !isOpen(status) && !isRead)) {
+      return fail("CHANGED");
+    }
+    if (Object.keys(values).length > 0) {
+      await tx.update(requests).set(values).where(eq(requests.id, request.id));
+    }
     const author = byPerson(reviewer);
     if (isMoved) {
       await changeStatus(tx, request, status, author);
     }
-    await tx
-      .insert(events)
-      .values({ ...author, requestId: request.id, type: "REVIEWED", data: { changes } });
-    return succeed(await view(tx, request.id));
+    const isReviewed = isRead && request.needsReview;
+    if (isReviewed || hasCorrections) {
+      await tx.insert(events).values({
+        ...author,
+        requestId: request.id,
+        type: isReviewed ? "REVIEWED" : "UPDATED",
+        data: { changes },
+      });
+    }
+    const hasNews = since === "UNREAD" || (since === "CHANGED" && request.needsReview);
+    return succeed({ ...(await view(tx, request.id)), hasNews });
   });
 }
 
-// The request a person acts on, locked with its duplicates, unless it changed since they opened it.
+// The request a person acts on, locked with its duplicates, and what happened since they opened it.
 async function lockForPerson(
   tx: Transaction,
   value: string,
-  version: string | undefined,
-): Promise<Result<RequestRow, "NOT_FOUND" | "CHANGED">> {
+  seen: string | undefined,
+): Promise<Result<{ request: RequestRow; since: SinceSeen }, "NOT_FOUND">> {
   const number = parseReference(value);
   const locked = number === undefined ? [] : await lockRequests(tx, [number]);
   const request = locked.find((row) => row.number === number);
   if (request === undefined) {
     return fail("NOT_FOUND");
   }
-  return version !== undefined && request.updatedAt.getTime() !== Date.parse(version)
-    ? fail("CHANGED")
-    : succeed(request);
+  return succeed({ request, since: await sinceSeen(tx, request, seen) });
 }
 
 const byPerson = (reviewer: Reviewer): Author => ({
@@ -244,7 +268,8 @@ export function markDuplicate(
     if (request.id === original.id) {
       return fail("SAME_REQUEST");
     }
-    if (input.version !== undefined && request.updatedAt.getTime() !== Date.parse(input.version)) {
+    // It leaves the queue and may be closed with its original: not with a message nobody saw.
+    if ((await sinceSeen(tx, request, input.version)) !== "SAME") {
       return fail("CHANGED");
     }
     if (original.duplicateConfirmed) {
@@ -258,6 +283,12 @@ export function markDuplicate(
         .update(requests)
         .set({ duplicateOfRequestId: null, needsReview })
         .where(eq(requests.id, original.id));
+      await tx.insert(events).values({
+        ...author,
+        requestId: original.id,
+        type: "UPDATED",
+        data: { changes: { duplicateOf: { from: formatReference(request.number), to: null } } },
+      });
     }
     const followers = locked.filter(
       (row) => row.duplicateOfRequestId === request.id && row.id !== original.id,
@@ -310,7 +341,11 @@ export function rejectDuplicate(
     if (!locked.ok) {
       return locked;
     }
-    const request = locked.value;
+    const { request, since } = locked.value;
+    // It may leave the queue: not with a message nobody saw.
+    if (since !== "SAME") {
+      return fail("CHANGED");
+    }
     if (request.duplicateOfRequestId === null) {
       return fail("NOT_A_DUPLICATE");
     }
@@ -426,7 +461,7 @@ export function moveMessage(
     if (source === undefined) {
       return fail("NOT_FOUND");
     }
-    if (input.version !== undefined && source.updatedAt.getTime() !== Date.parse(input.version)) {
+    if ((await sinceSeen(tx, source, input.version)) === "CHANGED") {
       return fail("CHANGED");
     }
     if (message === undefined || message.requestId !== source.id) {

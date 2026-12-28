@@ -155,7 +155,7 @@ describe("sign-in", () => {
   it("sends a visitor without a session to the sign-in page, and back to the page after", async () => {
     const home = await app.request("/");
     const asked = await app.request("/review?page=2");
-    const form = await post("/requests/REQ-0001/status", { status: "CLOSED" });
+    const form = await post("/requests/REQ-0001/review", { status: "CLOSED" });
 
     expect(home.status).toBe(303);
     expect(home.headers.get("location")).toBe("/login");
@@ -492,7 +492,7 @@ describe("sign-in", () => {
     const reference = await portalRequest("Le portail plante.");
 
     const response = await post(
-      `/requests/${reference}/status`,
+      `/requests/${reference}/review`,
       { status: "CLOSED" },
       { origin: "https://evil.example", cookie },
     );
@@ -743,6 +743,20 @@ describe("pages", () => {
 const open = async (path: string, cookie: string) =>
   (await app.request(path, { headers: { cookie } })).text();
 
+// What a browser sends of the form that treats a request, when nothing is changed in it.
+function treatmentForm(page: string): Record<string, string> {
+  const form = /<form method="post" action="[^"]+\/review">.*?<\/form>/s.exec(page)?.[0] ?? "";
+  const hidden = form.matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)"/g);
+  const lists = form.matchAll(/<select name="([^"]+)">(.*?)<\/select>/gs);
+  return Object.fromEntries([
+    ...[...hidden].map(([, name = "", value = ""]) => [name, value]),
+    ...[...lists].map(([, name = "", list = ""]) => [
+      name,
+      /<option value="([^"]*)" selected/.exec(list)?.[1] ?? "",
+    ]),
+  ]);
+}
+
 // Another message of Bruno in the request.
 async function addMessage(reference: string, bodyText: string): Promise<string> {
   const messageId = await storeMessage(getDatabase(), { sender: bruno, bodyText });
@@ -807,7 +821,7 @@ describe("actions", () => {
     const page = await (
       await app.request(response.headers.get("location") ?? "", { headers: { cookie } })
     ).text();
-    expect(page).toContain("Demande validée.");
+    expect(page).toContain("Enregistré : la demande est à jour.");
   });
 
   it("refuses a review of a request that changed since the page was opened, and shows it again", async () => {
@@ -892,7 +906,7 @@ describe("actions", () => {
 
     // The question comes before the form that validates the request.
     expect(asked.indexOf("C'est un doublon")).toBeGreaterThan(0);
-    expect(asked.indexOf("C'est un doublon")).toBeLessThan(asked.indexOf("Valider la demande"));
+    expect(asked.indexOf("C'est un doublon")).toBeLessThan(asked.indexOf("Traiter la demande"));
     expect(asked).toContain("Ce n'est pas un doublon");
     expect(ofOriginal).toContain("(à confirmer)");
     expect(response.status).toBe(303);
@@ -923,14 +937,10 @@ describe("actions", () => {
     const repeated = await possibleDuplicate(original);
     await post(`/requests/${repeated}/duplicate`, { duplicateOf: original }, { cookie });
 
-    const refused = await Promise.all(
-      ["status", "review"].map((action) =>
-        post(`/requests/${repeated}/${action}`, { status: "RESOLVED" }, { cookie }),
-      ),
-    );
+    const refused = await post(`/requests/${repeated}/review`, { status: "RESOLVED" }, { cookie });
 
-    expect(refused.map((response) => response.status)).toEqual([400, 400]);
-    expect(await refused[0]?.text()).toContain("elle suit le statut de la demande");
+    expect(refused.status).toBe(400);
+    expect(await refused.text()).toContain("elle suit le statut de la demande");
     expect((await record(repeated)).status).toBe("NEW");
   });
 
@@ -1012,7 +1022,9 @@ describe("actions", () => {
     );
 
     expect(response.status).toBe(409);
-    expect(await response.text()).toContain("La demande a changé pendant que vous la consultiez");
+    const shownAgain = await response.text();
+    expect(shownAgain).toContain("La demande a changé pendant que vous la consultiez");
+    expect(shownAgain).toContain(`value="${original}"`);
     expect((await record(repeated)).duplicateOf).toBeNull();
   });
 
@@ -1062,7 +1074,7 @@ describe("actions", () => {
     const reference = await portalRequest("Le portail plante.");
 
     const response = await post(
-      `/requests/${reference}/status`,
+      `/requests/${reference}/review`,
       { status: "IN_PROGRESS" },
       { cookie },
     );
@@ -1083,11 +1095,132 @@ describe("actions", () => {
     expect(page).toContain("priorité : Haute");
   });
 
+  it("has one list of statuses and one button to save", async () => {
+    const cookie = await signIn();
+    const page = await open(`/requests/${await requestToReview()}`, cookie);
+
+    expect(page.match(/name="status"/g)).toHaveLength(1);
+    expect(page.match(/>Enregistrer</g)).toHaveLength(1);
+    expect(page).not.toContain("Changer le statut");
+  });
+
+  it("saves the status chosen on a page left open while a message arrived", async () => {
+    const cookie = await signIn();
+    const reference = await portalRequest("Le portail plante.");
+    const page = await open(`/requests/${reference}`, cookie);
+    await addMessage(reference, "Où en est ma demande ?");
+
+    const fields = { ...treatmentForm(page), status: "IN_PROGRESS" };
+    const response = await post(`/requests/${reference}/review`, fields, { cookie });
+
+    expect(response.headers.get("location")).toBe(`/requests/${reference}?done=unread`);
+    expect((await record(reference)).status).toBe("IN_PROGRESS");
+  });
+
+  it("tells that a request still waits when a message arrived meanwhile", async () => {
+    const cookie = await signIn();
+    const reference = await requestToReview();
+    const page = await open(`/requests/${reference}`, cookie);
+    await getDatabase().update(requests).set({ summary: "Un nouveau message est arrivé" });
+
+    const fields = { ...treatmentForm(page), status: "IN_PROGRESS" };
+    const response = await post(`/requests/${reference}/review`, fields, { cookie });
+
+    expect(response.headers.get("location")).toBe(`/requests/${reference}?done=unread`);
+    expect(await open(`/requests/${reference}?done=unread`, cookie)).toContain(
+      "La demande a reçu du nouveau pendant que vous la consultiez",
+    );
+    expect(await record(reference)).toMatchObject({ status: "IN_PROGRESS", needsReview: true });
+  });
+
+  it("does not undo what changed meanwhile in the fields left alone", async () => {
+    const cookie = await signIn();
+    const reference = await portalRequest("Le portail plante.");
+    await post(`/requests/${reference}/review`, { status: "WAITING_FOR_INFO" }, { cookie });
+    const page = await open(`/requests/${reference}`, cookie);
+    // The answer of the sender puts the request back among the new ones.
+    await addMessage(reference, "Voici la réponse.");
+    const { status } = await record(reference);
+
+    const fields = { ...treatmentForm(page), type: "EVOLUTION" };
+    await post(`/requests/${reference}/review`, fields, { cookie });
+
+    expect(status).toBe("NEW");
+    expect(await record(reference)).toMatchObject({ status: "NEW", type: "EVOLUTION" });
+  });
+
+  it("keeps the choices on the page when a colleague acted meanwhile", async () => {
+    const cookie = await signIn();
+    const reference = await portalRequest("Le portail plante.");
+    const page = await open(`/requests/${reference}`, cookie);
+    await post(`/requests/${reference}/review`, { type: "EVOLUTION" }, { cookie });
+
+    const fields = { ...treatmentForm(page), status: "IN_PROGRESS" };
+    const refused = await post(`/requests/${reference}/review`, fields, { cookie });
+    const shownAgain = await refused.text();
+
+    expect(refused.status).toBe(409);
+    expect(shownAgain).toContain("Vos choix sont gardés mais pas encore enregistrés");
+    expect((await record(reference)).status).toBe("NEW");
+    // The page shows the choice of the person and the change of the colleague: one click saves.
+    const again = treatmentForm(shownAgain);
+    expect(again).toMatchObject({ status: "IN_PROGRESS", type: "EVOLUTION" });
+    const saved = await post(`/requests/${reference}/review`, again, { cookie });
+    expect(saved.status).toBe(303);
+    expect(await record(reference)).toMatchObject({ status: "IN_PROGRESS", type: "EVOLUTION" });
+  });
+
+  it("keeps the choice to close when a message arrived meanwhile, and closes at the second click", async () => {
+    const cookie = await signIn();
+    const reference = await portalRequest("Le portail plante.");
+    const page = await open(`/requests/${reference}`, cookie);
+    await addMessage(reference, "Encore une chose.");
+
+    const fields = { ...treatmentForm(page), status: "CLOSED" };
+    const refused = await post(`/requests/${reference}/review`, fields, { cookie });
+    const again = treatmentForm(await refused.text());
+    const statusBefore = (await record(reference)).status;
+    const closed = await post(`/requests/${reference}/review`, again, { cookie });
+
+    expect(refused.status).toBe(409);
+    expect(statusBefore).toBe("NEW");
+    expect(again).toMatchObject({ status: "CLOSED" });
+    expect(closed.status).toBe(303);
+    expect((await record(reference)).status).toBe("CLOSED");
+  });
+
+  it("explains why the status chosen is refused once a colleague confirmed a duplicate", async () => {
+    const cookie = await signIn();
+    const original = await requestToReview();
+    const repeated = await possibleDuplicate(original);
+    const page = await open(`/requests/${repeated}`, cookie);
+    await post(`/requests/${repeated}/duplicate`, { duplicateOf: original }, { cookie });
+
+    const fields = { ...treatmentForm(page), status: "RESOLVED" };
+    const refused = await post(`/requests/${repeated}/review`, fields, { cookie });
+
+    expect(refused.status).toBe(400);
+    expect(await refused.text()).toContain("elle suit le statut de la demande");
+  });
+
+  it("does not present the values of a page of the previous version as choices", async () => {
+    const cookie = await signIn();
+    const reference = await portalRequest("Le portail plante.");
+    const { updatedAt } = await record(reference);
+    await addMessage(reference, "Encore une chose.");
+
+    const fields = { version: updatedAt, status: "WAITING_FOR_INFO", type: "EVOLUTION" };
+    const refused = await post(`/requests/${reference}/review`, fields, { cookie });
+
+    expect(refused.status).toBe(409);
+    expect(treatmentForm(await refused.text())).toMatchObject({ status: "NEW", type: "BUG" });
+  });
+
   it("refuses an unknown status", async () => {
     const cookie = await signIn();
     const reference = await portalRequest("Le portail plante.");
 
-    const response = await post(`/requests/${reference}/status`, { status: "DONE" }, { cookie });
+    const response = await post(`/requests/${reference}/review`, { status: "DONE" }, { cookie });
 
     expect(response.status).toBe(400);
   });

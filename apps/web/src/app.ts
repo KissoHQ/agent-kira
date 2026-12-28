@@ -9,8 +9,6 @@ import {
   closeGathered,
   countGathered,
   defaultAttachmentRetentionDays,
-  changeRequestStatus,
-  changeStatusInput,
   closeSession,
   deviceLifetimeMs,
   deviceOf,
@@ -68,7 +66,7 @@ import { dateFormatter } from "./views/labels.ts";
 import { icon } from "./views/icon.ts";
 import { type Fragment, problemPage, type ViewContext } from "./views/layout.ts";
 import { channelNotices } from "./views/channels.ts";
-import { type Notice, notices, requestPage } from "./views/request.ts";
+import { type Choices, type Notice, notices, requestPage } from "./views/request.ts";
 import { requestListPage, reviewQueuePage } from "./views/requests.ts";
 import { script } from "./views/script.ts";
 import { signInNotices, signInPage, type SignInView } from "./views/sign-in.ts";
@@ -166,6 +164,8 @@ const isNotice = (value: string): value is Notice => Object.hasOwn(notices, valu
 // again as it is now, so they decide on what they see.
 const changedMeanwhile =
   "La demande a changé pendant que vous la consultiez : vérifiez-la ci-dessous, puis recommencez.";
+const choicesKept =
+  "La demande a changé pendant que vous la consultiez. Vos choix sont gardés mais pas encore enregistrés : vérifiez la demande, puis enregistrez.";
 
 const followsOriginal =
   "Cette demande est un doublon : elle suit le statut de la demande d'origine. Changez celui-ci, ou indiquez que ce n'est pas un doublon.";
@@ -598,7 +598,7 @@ export function createWebApp(options: WebAppOptions) {
 
   const showRequest = async (
     c: Context<Env>,
-    feedback: { notice?: Notice; error?: string },
+    feedback: { notice?: Notice; error?: string; choices?: Choices },
     status: 200 | 400 | 409 = 200,
   ) => {
     const reference = c.req.param("reference") ?? "";
@@ -644,14 +644,19 @@ export function createWebApp(options: WebAppOptions) {
 
   app.post("/requests/:reference/review", async (c) => {
     const form = await c.req.parseBody();
+    const changed = (field: string) => {
+      const value = formValue(form, field);
+      return value === formValue(form, `shown.${field}`) ? undefined : value;
+    };
+    const choices = {
+      type: changed("type"),
+      priority: changed("priority"),
+      projectKey: changed("projectKey"),
+      status: changed("status"),
+    };
     const input = reviewRequestInput.safeParse({
       reference: c.req.param("reference"),
-      changes: {
-        type: formValue(form, "type"),
-        priority: formValue(form, "priority"),
-        projectKey: formValue(form, "projectKey"),
-        status: formValue(form, "status"),
-      },
+      changes: choices,
       version: formValue(form, "version"),
     });
     if (!input.success) {
@@ -663,12 +668,18 @@ export function createWebApp(options: WebAppOptions) {
         return showProblem(c, "NO_REQUEST");
       }
       if (result.error === "CHANGED") {
-        return showRequest(c, { error: changedMeanwhile }, 409);
+        // A page opened before this form existed does not tell what was changed in it.
+        const isKnown = form["shown.type"] !== undefined;
+        return showRequest(
+          c,
+          isKnown ? { error: choicesKept, choices } : { error: changedMeanwhile },
+          409,
+        );
       }
       const error = result.error === "FOLLOWS_ORIGINAL" ? followsOriginal : "Projet inconnu.";
-      return showRequest(c, { error }, 400);
+      return showRequest(c, { error, choices }, 400);
     }
-    return done(c, result.value.reference, "reviewed");
+    return done(c, result.value.reference, result.value.hasNews ? "unread" : "reviewed");
   });
 
   app.post("/requests/:reference/duplicate", async (c) => {
@@ -683,9 +694,10 @@ export function createWebApp(options: WebAppOptions) {
     }
     const result = await markDuplicate(db, { contactId: c.get("staff").contactId }, input.data);
     if (!result.ok) {
+      const choices = { duplicateOf: input.data.duplicateOf };
       return result.error === "CHANGED"
-        ? showRequest(c, { error: changedMeanwhile }, 409)
-        : showRequest(c, { error: duplicateErrors[result.error] }, 400);
+        ? showRequest(c, { error: changedMeanwhile, choices }, 409)
+        : showRequest(c, { error: duplicateErrors[result.error], choices }, 400);
     }
     return done(c, result.value.reference, "duplicate");
   });
@@ -732,32 +744,6 @@ export function createWebApp(options: WebAppOptions) {
     }
     // The person continues where the message now is.
     return done(c, result.value.reference, "moved");
-  });
-
-  app.post("/requests/:reference/status", async (c) => {
-    const form = await c.req.parseBody();
-    const input = changeStatusInput.safeParse({
-      reference: c.req.param("reference"),
-      status: formValue(form, "status"),
-      version: formValue(form, "version"),
-    });
-    if (!input.success) {
-      return showRequest(c, { error: "Statut invalide." }, 400);
-    }
-    const result = await changeRequestStatus(
-      db,
-      { contactId: c.get("staff").contactId },
-      input.data,
-    );
-    if (!result.ok) {
-      if (result.error === "NOT_FOUND") {
-        return showProblem(c, "NO_REQUEST");
-      }
-      return result.error === "CHANGED"
-        ? showRequest(c, { error: changedMeanwhile }, 409)
-        : showRequest(c, { error: followsOriginal }, 400);
-    }
-    return done(c, input.data.reference.toUpperCase(), "status");
   });
 
   registerAdministration(app, {

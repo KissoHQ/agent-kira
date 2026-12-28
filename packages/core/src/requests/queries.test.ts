@@ -99,6 +99,7 @@ describe("findRequest", () => {
   it("returns a request with its history, without the text of its messages", async () => {
     const reference = await file(alice, { type: "BUG", title: "Panier vidé", projectKey: "SHOP" });
     await addMessageToRequest(getAppDatabase(), await turnFor(alice), { reference });
+    await getDatabase().update(requests).set({ needsReview: true });
     await reviewRequest(getAppDatabase(), { contactId: null }, { reference, changes: {} });
 
     const result = await findRequest(getAppDatabase(), await turnFor(alice), { reference });

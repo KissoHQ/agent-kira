@@ -9,7 +9,6 @@ import { storeOutboundMessage } from "../messages/inbox.ts";
 import { unclassifiedTurn } from "./classified-turn.ts";
 import { addMessageToRequest, createRequest, fileUnhandledMessage } from "./commands.ts";
 import {
-  changeRequestStatus,
   consolePageSize,
   getRequestRecord,
   getStoredAttachment,
@@ -474,61 +473,5 @@ describe("listProjects", () => {
       { key: "PORTAL", name: "Globex customer portal" },
       { key: "SHOP", name: "Acme online shop" },
     ]);
-  });
-});
-
-describe("changeRequestStatus", () => {
-  it("changes the status and records who did it", async () => {
-    const reference = await portalRequest("Erreur 500 sur le portail");
-
-    const result = await changeRequestStatus(getAppDatabase(), reviewer, {
-      reference,
-      status: "IN_PROGRESS",
-    });
-
-    expect(result).toEqual({ ok: true, value: "IN_PROGRESS" });
-    const history = await getDatabase()
-      .select({ type: events.type, actor: events.actorContactId, data: events.data })
-      .from(events)
-      .where(eq(events.type, "STATUS_CHANGED"));
-    expect(history).toEqual([
-      {
-        type: "STATUS_CHANGED",
-        actor: reviewer.contactId,
-        data: { from: "NEW", to: "IN_PROGRESS" },
-      },
-    ]);
-  });
-
-  it("refuses a change made on a request that changed since the person opened it", async () => {
-    const reference = await portalRequest("Erreur 500 sur le portail");
-    const [seen] = await getDatabase().select({ updatedAt: requests.updatedAt }).from(requests);
-    await getDatabase().update(requests).set({ status: "IN_PROGRESS" });
-
-    expect(
-      await changeRequestStatus(getAppDatabase(), reviewer, {
-        reference,
-        status: "CLOSED",
-        version: seen?.updatedAt.toISOString(),
-      }),
-    ).toEqual({ ok: false, error: "CHANGED" });
-  });
-
-  it("records nothing when the status does not change", async () => {
-    const reference = await portalRequest("Erreur 500 sur le portail");
-
-    await changeRequestStatus(getAppDatabase(), reviewer, { reference, status: "NEW" });
-
-    const changes = await getDatabase()
-      .select()
-      .from(events)
-      .where(eq(events.type, "STATUS_CHANGED"));
-    expect(changes).toEqual([]);
-  });
-
-  it("answers not found for an unknown request", async () => {
-    await expect(
-      changeRequestStatus(getAppDatabase(), reviewer, { reference: "REQ-9999", status: "CLOSED" }),
-    ).resolves.toEqual({ ok: false, error: "NOT_FOUND" });
   });
 });

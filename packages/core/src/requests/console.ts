@@ -17,9 +17,7 @@ import {
 } from "../db/schema.ts";
 import { formatReference, parseReference } from "./reference.ts";
 import { reviewReasonsOf } from "./review-reasons.ts";
-import type { Reviewer } from "./review.ts";
-import { changeStatus, lockRequests } from "./status.ts";
-import { fail, type Result, succeed } from "./views.ts";
+import { actionsOfPeople, versionOf } from "./seen.ts";
 
 // Read operations of the web interface. They are for the team, who see every request: unlike the
 // agent tools, they apply no access rule, and the caller must have checked who the person is.
@@ -41,15 +39,6 @@ export const listRequestsInput = z.object({
 });
 
 export type ListRequestsInput = z.input<typeof listRequestsInput>;
-
-export const changeStatusInput = z.object({
-  reference: z.string().regex(/^REQ-\d{1,9}$/i),
-  status: z.enum(requestStatus.enumValues),
-  // The time of the last change the person saw: a request changed since is not overwritten.
-  version: z.iso.datetime().optional(),
-});
-
-export type ChangeStatusInput = z.infer<typeof changeStatusInput>;
 
 type RequestRow = typeof requests.$inferSelect;
 
@@ -74,6 +63,8 @@ export interface ConsoleRequest {
 }
 
 export interface RequestRecord extends ConsoleRequest {
+  // Sent back with each action, to know what happened since the person opened the request.
+  version: string;
   summary: string | null;
   description: string | null;
   projectName: string | null;
@@ -429,6 +420,7 @@ export async function getRequestRecord(
       organization: organizations.name,
       duplicateOfNumber: original.number,
       duplicateConfirmed: requests.duplicateConfirmed,
+      actions: actionsOfPeople,
     })
     .from(requests)
     .leftJoin(projects, eq(projects.id, requests.projectId))
@@ -457,6 +449,7 @@ export async function getRequestRecord(
   ]);
   return {
     ...toConsoleRequest(row),
+    version: versionOf(row.updatedAt, row.actions),
     summary: row.summary,
     description: row.description,
     projectName: row.projectName,
@@ -482,36 +475,6 @@ export async function getRequestRecord(
 // Every project, for the filters and the review form.
 export function listProjects(db: Database): Promise<{ key: string; name: string }[]> {
   return db.select({ key: projects.key, name: projects.name }).from(projects).orderBy(projects.key);
-}
-
-// A person moves the request forward, for instance from NEW to IN_PROGRESS, recorded in its
-// history.
-export function changeRequestStatus(
-  db: Database,
-  reviewer: Reviewer,
-  input: ChangeStatusInput,
-): Promise<Result<RequestRow["status"], "NOT_FOUND" | "CHANGED" | "FOLLOWS_ORIGINAL">> {
-  return db.transaction(async (tx) => {
-    const requestNumber = parseReference(input.reference);
-    const locked = requestNumber === undefined ? [] : await lockRequests(tx, [requestNumber]);
-    const request = locked.find((row) => row.number === requestNumber);
-    if (request === undefined) {
-      return fail("NOT_FOUND");
-    }
-    if (input.version !== undefined && request.updatedAt.getTime() !== Date.parse(input.version)) {
-      return fail("CHANGED");
-    }
-    if (request.status !== input.status) {
-      if (request.duplicateConfirmed) {
-        return fail("FOLLOWS_ORIGINAL");
-      }
-      await changeStatus(tx, request, input.status, {
-        actorType: "HUMAN",
-        actorContactId: reviewer.contactId,
-      });
-    }
-    return succeed(input.status);
-  });
 }
 
 // A stored file attached to a message, for the team to download. Undefined when the file was not

@@ -98,6 +98,8 @@ export function imapMailbox(
   options: {
     // Told when the mailbox opens, and when its connection is lost.
     onConnection?: (isConnected: boolean) => void;
+    // Told each time the mailbox could not be opened.
+    onFailure?: (error: unknown) => void;
     // Waits between attempts to open the mailbox; by default from 10 seconds to 5 minutes.
     retryDelaysMs?: number[];
     maxBytes?: number;
@@ -192,6 +194,7 @@ export function imapMailbox(
             stopped: () => closed,
             onFailure: (error, attempt) => {
               logger.error(`The mailbox could not be opened, attempt ${attempt}`, error);
+              options.onFailure?.(error);
             },
           });
         } finally {

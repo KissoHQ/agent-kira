@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { createServer, Socket } from "node:net";
 import { fileURLToPath } from "node:url";
 
-import type { MailboxCursor } from "@request-agent/core";
+import { isRefusedMailbox, type MailboxCursor } from "@request-agent/core";
 
 import { ImapFlow } from "imapflow";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -394,6 +394,20 @@ describe("imapMailbox, closed while it reads", { timeout: 20_000 }, () => {
   });
 });
 
+// Whether the mailbox could not be opened with these settings because they are refused.
+async function refusedBy(given: Partial<MailServerSettings>) {
+  const failures: unknown[] = [];
+  const mailbox = imapMailbox({ ...settings, ...given }, { error: () => {} }, memoryCursorStore(), {
+    retryDelaysMs: [20],
+    onFailure: (error) => failures.push(error),
+  });
+  const watching = mailbox.watch(() => Promise.resolve());
+  await until(() => (failures.length > 0 ? true : undefined));
+  await mailbox.close();
+  await watching;
+  return isRefusedMailbox(failures[0]);
+}
+
 describe("imapMailbox, while the mail server is unreachable", { timeout: 20_000 }, () => {
   it("keeps trying to open the mailbox, then stops when it is closed", async () => {
     const errors: string[] = [];
@@ -415,6 +429,11 @@ describe("imapMailbox, while the mail server is unreachable", { timeout: 20_000 
       "The mailbox could not be opened, attempt 2",
       "The mailbox could not be opened, attempt 3",
     ]);
+  });
+
+  it("gives the reason, which tells a refused password from an outage", async () => {
+    expect(await refusedBy({ password: "not-this-one" })).toBe(true);
+    expect(await refusedBy({ imapPort: 1 })).toBe(false);
   });
 
   it("closes each connection whose opening failed, so none stays open on the mail server", async () => {

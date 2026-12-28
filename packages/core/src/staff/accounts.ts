@@ -1,6 +1,7 @@
 import { and, asc, eq, isNull, not, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { absorbUnmanaged, isUnmanaged } from "../contacts/unmanaged.ts";
 import type { Database, Transaction } from "../db/client.ts";
 import { isUniqueViolation } from "../db/errors.ts";
 import { contacts, staffAccounts, staffRole } from "../db/schema.ts";
@@ -101,9 +102,6 @@ export async function storeAccount(tx: Transaction, account: StoredAccount): Pro
 
 type NewAccountRefusal = "IDENTITY_TAKEN" | "CLIENT_CONTACT";
 
-// A person the agent added, and that nobody of the team saved nor disabled, may become a member.
-export const isUnmanaged = sql`(${contacts.selfRegistered} and ${contacts.disabledAt} is null)`;
-
 // Why an email cannot be the one of a new account: it is already a member, or a contact of a client.
 export async function newAccountRefusal(
   db: Database | Transaction,
@@ -185,6 +183,7 @@ export async function setStaffIdentity(
       }
       if (current.email !== input.email) {
         await endPasswordLinks(tx, contactId);
+        await absorbUnmanaged(tx, contactId, { email: input.email });
       }
       await tx
         .update(contacts)

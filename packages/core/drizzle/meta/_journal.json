@@ -190,6 +190,13 @@
       "when": 1798483724691,
       "tag": "0026_self_registered_contacts",
       "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1798488652592,
+      "tag": "0027_remove_absorbed_contacts",
+      "breakpoints": true
     }
   ]
 }

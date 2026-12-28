@@ -78,6 +78,23 @@ describe("application role", () => {
     await expect(getAppDatabase().delete(projectChannels)).resolves.toBeDefined();
   });
 
+  it("cannot remove a contact who has a request", async () => {
+    const [contact] = await getAppDatabase()
+      .insert(contacts)
+      .values({ email: "paul@acme.example" })
+      .returning({ id: contacts.id });
+    await getAppDatabase().insert(requests).values({
+      type: "BUG",
+      title: "Panne",
+      sourceChannel: "EMAIL",
+      requesterContactId: contact?.id,
+    });
+
+    await expect(getAppDatabase().delete(contacts)).rejects.toMatchObject({
+      cause: { code: "23503" },
+    });
+  });
+
   it("cannot rewrite the history", async () => {
     await insertRequestWithEvent();
 

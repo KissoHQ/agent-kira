@@ -1,12 +1,12 @@
 import { and, asc, count, eq, gt, inArray, isNull, lt, not, notExists, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { isUnmanaged } from "../contacts/unmanaged.ts";
 import type { Database, Transaction } from "../db/client.ts";
 import { contacts, staffAccounts, staffLinkPurpose, staffLinks, staffRole } from "../db/schema.ts";
 import { fail, type Result, succeed } from "../requests/views.ts";
 import {
   addAccount,
-  isUnmanaged,
   newAccountRefusal,
   type StaffRole,
   storeAccount,

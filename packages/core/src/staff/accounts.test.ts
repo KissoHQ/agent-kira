@@ -346,6 +346,19 @@ describe("setStaffIdentity", () => {
     await expect(findSession(getAppDatabase(), token)).resolves.toBeDefined();
   });
 
+  it("takes the new email from a contact the agent added", async () => {
+    const email = "dana.new@team.example";
+    await getDatabase().insert(contacts).values({ email, selfRegistered: true });
+
+    expect(await setStaffIdentity(getAppDatabase(), contactId, { email, name: "Dana" })).toEqual({
+      ok: true,
+      value: null,
+    });
+    expect(
+      await getDatabase().select().from(contacts).where(eq(contacts.email, email)),
+    ).toMatchObject([{ id: contactId, selfRegistered: false }]);
+  });
+
   it("refuses an email already used and an account that does not exist", async () => {
     await seedDatabase(getDatabase());
 

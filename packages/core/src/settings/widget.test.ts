@@ -131,10 +131,12 @@ describe("the key of the application of a project", () => {
   });
 
   it("is told apart when it was sealed with another secret", async () => {
-    await renewWidgetKey(getAppDatabase(), createSealer("t".repeat(32)), await projectId());
+    const id = await projectId();
+    await addWidgetSite(getAppDatabase(), { projectId: id, origin });
+    await renewWidgetKey(getAppDatabase(), createSealer("t".repeat(32)), id);
 
     expect(await openWidget(getServerDatabase(), sealer)).toEqual({
-      origins: [],
+      origins: [origin],
       keys: new Map(),
       unreadable: ["PORTAL"],
       replaced: ["PORTAL"],
@@ -167,8 +169,27 @@ describe("the key of the application of a project", () => {
     expect((await openWidget(getServerDatabase(), sealer)).keys.size).toBe(1);
   });
 
+  it("never outlives the last site, when two people take the last two away at once", async () => {
+    const id = await projectId();
+    const ids: string[] = [];
+    for (const address of [origin, "https://autre.exemple.fr"]) {
+      // oxlint-disable-next-line no-await-in-loop
+      const added = await addWidgetSite(getAppDatabase(), { projectId: id, origin: address });
+      ids.push(added.ok ? added.value : "");
+    }
+    await renewWidgetKey(getAppDatabase(), sealer, id);
+
+    const removed = await Promise.all(ids.map((site) => removeWidgetSite(getAppDatabase(), site)));
+
+    expect(removed.filter((site) => site.ok && site.value.isKeyCancelled)).toHaveLength(1);
+    const refused = { ok: false, error: "NOT_FOUND" };
+    expect(await renewWidgetKey(getAppDatabase(), sealer, id)).toEqual(refused);
+    expect((await openWidget(getServerDatabase(), sealer)).keys.size).toBe(0);
+  });
+
   it("has no use once its project ended, readable or not", async () => {
     const id = await projectId();
+    await addWidgetSite(getAppDatabase(), { projectId: id, origin });
     await renewWidgetKey(getAppDatabase(), sealer, id);
     await setProjectArchived(getAppDatabase(), id, true);
 

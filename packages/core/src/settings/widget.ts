@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { and, asc, eq, isNull, notExists } from "drizzle-orm";
 import { z } from "zod";
 
-import type { Database } from "../db/client.ts";
+import type { Database, Transaction } from "../db/client.ts";
 import { projectChannels, projects, widgetKeys, widgetSites } from "../db/schema.ts";
 import { fail, type Result, succeed } from "../requests/views.ts";
 import type { Sealer } from "./seal.ts";
@@ -53,16 +53,23 @@ export async function listWidgetSites(db: Database): Promise<WidgetSiteRow[]> {
   return rows.map((row) => Object.assign(row, { hasKey: row.hasKey === true }));
 }
 
+// One change at a time to the sites and the key of a project: its key never outlives its last site.
+async function lockProject(tx: Transaction, projectId: string) {
+  const [project] = await tx
+    .select({ key: projects.key })
+    .from(projects)
+    .where(and(eq(projects.id, projectId), isNull(projects.archivedAt)))
+    .for("update");
+  return project;
+}
+
 // Lets a site show the widget, and makes its messages lead to the project.
 export async function addWidgetSite(
   db: Database,
   { projectId, origin }: WidgetSiteInput,
 ): Promise<Result<string, "ALREADY_LINKED" | "UNKNOWN_PROJECT">> {
   return db.transaction(async (tx) => {
-    const [project] = await tx
-      .select({ key: projects.key })
-      .from(projects)
-      .where(and(eq(projects.id, projectId), isNull(projects.archivedAt)));
+    const project = await lockProject(tx, projectId);
     if (project === undefined) {
       return fail("UNKNOWN_PROJECT");
     }
@@ -89,6 +96,14 @@ export async function removeWidgetSite(
   id: string,
 ): Promise<Result<{ origin: string; isKeyCancelled: boolean }, "NOT_FOUND">> {
   return db.transaction(async (tx) => {
+    const [site] = await tx
+      .select({ projectId: widgetSites.projectId })
+      .from(widgetSites)
+      .where(eq(widgetSites.id, id));
+    if (site === undefined) {
+      return fail("NOT_FOUND");
+    }
+    await lockProject(tx, site.projectId);
     const [removed] = await tx
       .delete(widgetSites)
       .where(eq(widgetSites.id, id))
@@ -124,21 +139,29 @@ export async function renewWidgetKey(
   db: Database,
   sealer: Sealer,
   projectId: string,
-): Promise<Result<{ projectKey: string; key: string }, "UNKNOWN_PROJECT">> {
-  const [project] = await db
-    .select({ key: projects.key })
-    .from(projects)
-    .where(and(eq(projects.id, projectId), isNull(projects.archivedAt)));
-  if (project === undefined) {
-    return fail("UNKNOWN_PROJECT");
-  }
-  const key = randomBytes(32).toString("hex");
-  const values = { sealedKey: sealer.seal(key, keyContext(projectId)), updatedAt: new Date() };
-  await db
-    .insert(widgetKeys)
-    .values({ projectId, ...values })
-    .onConflictDoUpdate({ target: widgetKeys.projectId, set: values });
-  return succeed({ projectKey: project.key, key });
+): Promise<Result<{ projectKey: string; key: string }, "UNKNOWN_PROJECT" | "NOT_FOUND">> {
+  return db.transaction(async (tx) => {
+    const project = await lockProject(tx, projectId);
+    if (project === undefined) {
+      return fail("UNKNOWN_PROJECT");
+    }
+    const [site] = await tx
+      .select({ id: widgetSites.id })
+      .from(widgetSites)
+      .where(eq(widgetSites.projectId, projectId))
+      .limit(1);
+    // Taken away meanwhile, with its key.
+    if (site === undefined) {
+      return fail("NOT_FOUND");
+    }
+    const key = randomBytes(32).toString("hex");
+    const values = { sealedKey: sealer.seal(key, keyContext(projectId)), updatedAt: new Date() };
+    await tx
+      .insert(widgetKeys)
+      .values({ projectId, ...values })
+      .onConflictDoUpdate({ target: widgetKeys.projectId, set: values });
+    return succeed({ projectKey: project.key, key });
+  });
 }
 
 export interface OpenedWidget {

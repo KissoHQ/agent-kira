@@ -126,7 +126,9 @@ describe("loadChannelPlans", () => {
   });
 
   it("runs the widget with a key it cannot read, and tells it", async () => {
-    await renewWidgetKey(getAppDatabase(), createSealer("t".repeat(32)), await portalId());
+    const projectId = await portalId();
+    await addWidgetSite(getAppDatabase(), { projectId, origin: "https://un.exemple.fr" });
+    await renewWidgetKey(getAppDatabase(), createSealer("t".repeat(32)), projectId);
 
     const { WIDGET } = await load(installed);
 

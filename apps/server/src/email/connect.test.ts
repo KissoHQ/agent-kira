@@ -107,7 +107,10 @@ function memoryCursorStore(): CursorStore & { cursor: MailboxCursor | undefined 
     cursor: undefined as MailboxCursor | undefined,
     load: () => Promise.resolve(store.cursor),
     save: (cursor: MailboxCursor) => {
-      store.cursor = cursor;
+      // As the database keeps it: never back for the same mailbox.
+      const before = store.cursor;
+      const isSame = before?.uidValidity === cursor.uidValidity;
+      store.cursor = isSame && before.lastUid > cursor.lastUid ? before : cursor;
       return Promise.resolve();
     },
   };
@@ -217,6 +220,23 @@ describe("imapMailbox, after a restart", { timeout: 30_000 }, () => {
     await deliver("Encore non lu");
 
     expect(await subjectsOf(await watchOnce(memoryCursorStore()))).toEqual(["Encore non lu"]);
+  });
+
+  it("never takes an email read before the first start, even from an old unread one on", async () => {
+    await emptyTestMailbox();
+    await deliver("Ancien");
+    await openAllEmails();
+    const client = await openTestMailbox();
+    await client.append("INBOX", "From: a@acme.example\r\nSubject: Non lu\r\n\r\nBonjour\r\n", []);
+    await client.append("INBOX", "From: a@acme.example\r\nSubject: Lu\r\n\r\nBonjour\r\n", [
+      "\\Seen",
+    ]);
+    await client.logout();
+    const store = memoryCursorStore();
+
+    expect(await subjectsOf(await watchOnce(store))).toEqual(["Non lu"]);
+    // Still unread, it is handed over again: the adapter recognizes it.
+    expect(await subjectsOf(await watchOnce(store))).toEqual(["Non lu"]);
   });
 
   it("reads only the beginning of an email larger than the limit, and says so", async () => {

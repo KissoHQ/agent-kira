@@ -34,15 +34,19 @@ export interface CursorStore {
 // stored before. Without a valid cursor, as on the first start, only the unread ones.
 async function emailsToRead(
   client: ImapFlow,
-  cursor: MailboxCursor | undefined,
-  uidValidity: number,
+  { uidValidity, uidNext }: { uidValidity: number; uidNext: number },
+  cursorStore: CursorStore,
 ): Promise<number[]> {
+  const cursor = await cursorStore.load();
   const found = async (query: SearchObject) => {
     const uids = await client.search(query, { uid: true });
     return Array.isArray(uids) ? uids : [];
   };
   const unseen = await found({ seen: false });
   if (cursor === undefined || cursor.uidValidity !== uidValidity) {
+    // Kept before the first of them is read: from an old unread email on, the next reading would take
+    // every email that people had already read.
+    await cursorStore.save({ uidValidity, lastUid: uidNext - 1 });
     return unseen;
   }
   // "n:*" also matches the last email when its UID is below n (RFC 9051), hence the filter.
@@ -121,7 +125,8 @@ export function imapMailbox(
             return;
           }
           const uidValidity = Number(current.mailbox.uidValidity);
-          const uids = await emailsToRead(current, await cursorStore.load(), uidValidity);
+          const { uidNext } = current.mailbox;
+          const uids = await emailsToRead(current, { uidValidity, uidNext }, cursorStore);
           for (const uid of uids) {
             // The next start reads the others.
             if (closed) {

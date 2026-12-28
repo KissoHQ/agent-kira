@@ -59,6 +59,7 @@ async function start(given: Partial<ChannelContext>, send = () => Promise.reject
       logger: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
       onStop: (stop) => stops.push(stop),
       answersSince: null,
+      leaveToTeam: done,
       onConnection: () => {},
       onProblem: (problem) => problems.push(problem),
       onAnswer: (problem) => answers.push(problem),

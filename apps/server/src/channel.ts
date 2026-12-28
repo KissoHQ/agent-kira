@@ -13,6 +13,9 @@ export interface ChannelContext {
   // What was written before is left to the team, such as while the channel was unplugged. Null to go on
   // from where the agent was.
   answersSince: Date | null;
+  // Files for the team the messages still without an answer, when the channel turns out to be connected to
+  // another account than before.
+  leaveToTeam: () => Promise<void>;
   // Told each time the connection of the channel opens or is lost, for /ready.
   onConnection: (isConnected: boolean) => void;
   // Told each time the channel could not connect, with the reason a person can act on.

@@ -2,6 +2,7 @@ import {
   type ChannelProblem,
   getSlackCursor,
   markHandled,
+  saveSlackCursor,
   storeInboundMessage,
 } from "@request-agent/core";
 import { useServerTestDatabase, useTestDatabase } from "@request-agent/core/testing";
@@ -29,6 +30,7 @@ const context = (): ChannelContext => ({
   onStop: () => {},
   onConnection: () => {},
   answersSince: null,
+  leaveToTeam: () => Promise.resolve(),
   onProblem: () => {},
   onAnswer: () => {},
   onLabel: () => {},
@@ -57,13 +59,20 @@ it("reads what was written since the last time as soon as the connection opens",
   const states: boolean[] = [];
 
   const labels: string[] = [];
+  const leaveToTeam = vi.fn<() => Promise<void>>(() => Promise.resolve());
 
   await startSlack(
-    { ...context(), onConnection: (state) => states.push(state), onLabel: (l) => labels.push(l) },
+    {
+      ...context(),
+      leaveToTeam,
+      onConnection: (state) => states.push(state),
+      onLabel: (l) => labels.push(l),
+    },
     tokens,
   );
 
   expect(labels).toEqual(["Exemple"]);
+  expect(leaveToTeam).not.toHaveBeenCalled();
   expect(states).toEqual([true]);
   // The first reading keeps the time of the connection.
   await expect.poll(() => getSlackCursor(getServerDatabase(), teamId)).toEqual(expect.any(Date));
@@ -120,6 +129,36 @@ it("tells that Slack refuses the first key as an answer is sent, though the conn
 
   await expect.poll(() => answers[0]).toBe("KEY_REFUSED");
   await Promise.all(stops.map((stop) => stop()));
+});
+
+it("starts afresh in another workspace, even one it was connected to before", async () => {
+  const db = getServerDatabase();
+  const longAgo = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000);
+  await saveSlackCursor(db, teamId, longAgo);
+  await saveSlackCursor(db, "T2", new Date(Date.now() - 60_000));
+  vi.mocked(connectSlack).mockResolvedValue({
+    events: { on: () => {} },
+    web: {
+      postInThread: () => Promise.reject(new Error("Nothing to post")),
+      findInThread: () => Promise.resolve(undefined),
+      addReaction: () => Promise.resolve(),
+    },
+    history: nothingWritten,
+    botUserId,
+    teamId,
+    teamName: undefined,
+    start: () => Promise.resolve(),
+    close: () => Promise.resolve(),
+  });
+  const leaveToTeam = vi.fn<() => Promise<void>>(() => Promise.resolve());
+
+  await startSlack({ ...context(), leaveToTeam }, tokens);
+  const cursor = await getSlackCursor(db, teamId);
+  expect(Date.now() - Number(cursor)).toBeLessThan(60_000);
+  // The next start is in the same workspace.
+  await startSlack({ ...context(), leaveToTeam }, tokens);
+
+  expect(leaveToTeam).toHaveBeenCalledTimes(1);
 });
 
 it("tells which key Slack refuses, and that an outage is not one", () => {

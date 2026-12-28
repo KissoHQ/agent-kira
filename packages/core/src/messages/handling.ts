@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, gt, isNotNull, isNull, lt, sql } from "drizzle-orm";
 
 import type { Database } from "../db/client.ts";
 import { conversations, messages, requests } from "../db/schema.ts";
@@ -113,20 +113,6 @@ export async function markReplySent(db: Database, messageId: string): Promise<vo
   await db.update(messages).set({ pendingReply: null }).where(eq(messages.id, messageId));
 }
 
-// Gives up the answers that a channel did not send. A message whose request is filed stays there for the
-// team; any other one is no longer handled, so that a person sees it. Gives how many there were.
-export async function giveUpReplies(db: Database, channel: Channel): Promise<number> {
-  const givenUp = await db
-    .update(messages)
-    .set({
-      pendingReply: null,
-      handledAt: sql`case when ${messages.requestId} is null then null else ${messages.handledAt} end`,
-    })
-    .where(and(eq(messages.channel, channel), isNotNull(messages.pendingReply)))
-    .returning({ id: messages.id });
-  return givenUp.length;
-}
-
 export interface PendingReply {
   messageId: string;
   externalId: string;
@@ -136,8 +122,12 @@ export interface PendingReply {
 }
 
 // Answers of handled messages that the channel has not sent yet, oldest first: after a restart,
-// the adapter of each channel sends them.
-export async function listPendingReplies(db: Database, channel: Channel): Promise<PendingReply[]> {
+// the adapter of each channel sends them. With a date, only those of the messages received before.
+export async function listPendingReplies(
+  db: Database,
+  channel: Channel,
+  before?: Date,
+): Promise<PendingReply[]> {
   const rows = await db
     .select({
       messageId: messages.id,
@@ -148,7 +138,13 @@ export async function listPendingReplies(db: Database, channel: Channel): Promis
     })
     .from(messages)
     .innerJoin(conversations, eq(conversations.id, messages.conversationId))
-    .where(and(eq(messages.channel, channel), isNotNull(messages.pendingReply)))
+    .where(
+      and(
+        eq(messages.channel, channel),
+        isNotNull(messages.pendingReply),
+        before && lt(messages.receivedAt, before),
+      ),
+    )
     .orderBy(asc(messages.receivedAt));
   return rows.flatMap((row) => (row.reply === null ? [] : [{ ...row, reply: row.reply }]));
 }
@@ -183,6 +179,7 @@ export async function forgetAttempt(db: Database, messageId: string): Promise<vo
 export async function listUnhandledMessages(
   db: Database,
   channel: Channel,
+  before?: Date,
 ): Promise<UnhandledMessage[]> {
   const rows = await db
     .select({
@@ -199,6 +196,7 @@ export async function listUnhandledMessages(
         eq(messages.channel, channel),
         eq(messages.direction, "INBOUND"),
         isNull(messages.handledAt),
+        before && lt(messages.receivedAt, before),
       ),
     )
     .orderBy(asc(messages.receivedAt));

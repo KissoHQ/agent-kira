@@ -142,7 +142,7 @@ void runChannels({
   load: () => loadChannelPlans(handler().db, sealer),
   starts: { SLACK: startSlack, EMAIL: startEmail, WIDGET: startWidget },
   context: { handler, logger, onStop: shutdown.onStop },
-  leaveToTeam: (channel) =>
+  leaveToTeam: (channel, before) =>
     leaveToTeam(() => handler().db, channel, {
       logger: {
         info: (message) => {
@@ -153,6 +153,7 @@ void runChannels({
         },
       },
       isStopping: () => isStopping,
+      before,
     }),
   states,
   setReadiness: (name, state) => {

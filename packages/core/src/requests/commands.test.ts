@@ -2,6 +2,7 @@ import { asc, count, eq, inArray, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { alice, bruno, chloeSlackId, classified, storeMessage } from "../../test/fixtures.ts";
+import { markHandled } from "../messages/handling.ts";
 import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
 import { events, messages, requests } from "../db/schema.ts";
 import { seedDatabase } from "../db/seed.ts";
@@ -10,6 +11,7 @@ import {
   addMessageToRequest,
   createRequest,
   fileFailedMessage,
+  giveUpReply,
   fileMessageBeyondLimit,
   fileUnhandledMessage,
   forwardToTeam,
@@ -981,6 +983,51 @@ describe("fileUnhandledMessage", () => {
     expect(await fileUnhandledMessage(getAppDatabase(), filed)).toBeUndefined();
     expect(await fileUnhandledMessage(getAppDatabase(), thanks)).toBeUndefined();
     expect(await getDatabase().select().from(requests)).toHaveLength(1);
+  });
+});
+
+const stateOf = async (messageId: string) => {
+  const [message] = await getDatabase()
+    .select({ handledAt: messages.handledAt, pendingReply: messages.pendingReply })
+    .from(messages)
+    .where(eq(messages.id, messageId));
+  return message;
+};
+
+describe("giveUpReply", () => {
+  it("gives to a person the request whose sender got no answer, and stops waiting for theirs", async () => {
+    const turn = await turnFor(bruno);
+    await requestClarification(getAppDatabase(), turn);
+    await markHandled(getAppDatabase(), turn.messageId, "Sur quelle page ?");
+
+    await giveUpReply(getAppDatabase(), turn.messageId);
+    await giveUpReply(getAppDatabase(), turn.messageId);
+
+    expect(await getDatabase().select().from(requests)).toMatchObject([
+      { needsReview: true, status: "NEW" },
+    ]);
+    const asked = await getDatabase()
+      .select()
+      .from(events)
+      .where(eq(events.type, "REVIEW_REQUESTED"));
+    expect(asked).toMatchObject([{ messageId: turn.messageId, data: { reason: "UNPLUGGED" } }]);
+    expect(await stateOf(turn.messageId)).toEqual({
+      handledAt: expect.any(Date),
+      pendingReply: null,
+    });
+  });
+
+  it("opens again a message without a request, and leaves alone one that was answered", async () => {
+    const unsent = await turnFor(bruno);
+    await markHandled(getAppDatabase(), unsent.messageId, "Oui, c'est possible.");
+    const answered = await turnFor(alice);
+    await markHandled(getAppDatabase(), answered.messageId);
+
+    await giveUpReply(getAppDatabase(), unsent.messageId);
+    await giveUpReply(getAppDatabase(), answered.messageId);
+
+    expect(await stateOf(unsent.messageId)).toEqual({ handledAt: null, pendingReply: null });
+    expect((await stateOf(answered.messageId))?.handledAt).toBeInstanceOf(Date);
   });
 });
 

@@ -1,4 +1,9 @@
-import { type Database, giveUpReplies, listUnhandledMessages } from "@request-agent/core";
+import {
+  type Database,
+  giveUpReply,
+  listPendingReplies,
+  listUnhandledMessages,
+} from "@request-agent/core";
 
 import { createHandling } from "./reliable-handling.ts";
 import { retryUntilDone } from "./retry.ts";
@@ -11,6 +16,8 @@ export interface LeaveToTeamOptions {
     error: (message: string, error: unknown) => void;
   };
   isStopping: () => boolean;
+  // Only the messages received before then. All of them when it is not given.
+  before?: Date | undefined;
   retryDelaysMs?: number[];
 }
 
@@ -20,11 +27,15 @@ export interface LeaveToTeamOptions {
 export async function leaveToTeam(
   db: () => Database,
   channel: Channel,
-  { logger, isStopping, retryDelaysMs }: LeaveToTeamOptions,
+  { logger, isStopping, before, retryDelaysMs }: LeaveToTeamOptions,
 ): Promise<void> {
   async function leave(): Promise<void> {
-    const unsent = await giveUpReplies(db(), channel);
-    const waiting = await listUnhandledMessages(db(), channel);
+    const unsent = await listPendingReplies(db(), channel, before);
+    for (const { messageId } of unsent) {
+      // oxlint-disable-next-line no-await-in-loop
+      await giveUpReply(db(), messageId);
+    }
+    const waiting = await listUnhandledMessages(db(), channel, before);
     for (const { messageId } of waiting) {
       const file = createHandling(
         db(),
@@ -38,9 +49,9 @@ export async function leaveToTeam(
       // oxlint-disable-next-line no-await-in-loop
       await file();
     }
-    if (waiting.length + unsent > 0) {
+    if (waiting.length + unsent.length > 0) {
       logger.info(
-        `${channel} is unplugged: ${waiting.length} messages without an answer went to the team, and ${unsent} answers were not sent`,
+        `${channel} was unplugged, or has another account: ${waiting.length} messages without an answer went to the team, and ${unsent.length} answers were not sent`,
       );
     }
   }

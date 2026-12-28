@@ -66,8 +66,8 @@ function run(answers: (ChannelPlans | Error)[], given: Partial<ChannelsOptions["
       problem: (channel, problem) => told.push(`${channel} ${problem}`),
       stop: () => {},
     },
-    leaveToTeam: (channel) => {
-      left.push(channel);
+    leaveToTeam: (channel, before) => {
+      left.push(before === undefined ? channel : `${channel} before ${before.getTime()}`);
       return Promise.resolve();
     },
     setReadiness: (name, state) => readiness.set(name, state),
@@ -93,6 +93,23 @@ describe("runChannels", () => {
     expect(told).toEqual(["SLACK CONNECTING", "EMAIL OFF", "WIDGET OFF", "SLACK true"]);
     // What the channels that are off had received goes to the team.
     expect(left).toEqual(["EMAIL", "WIDGET"]);
+  });
+
+  it("leaves to the team what a channel plugged in again had received before", async () => {
+    const plan = { ...off, settings: tokens, answersSince: new Date(5) };
+    let context: ChannelContext | undefined;
+    const { running, readiness, left } = run([plansWith({ SLACK: plan })], {
+      SLACK: (given) => {
+        context = given;
+        return Promise.resolve();
+      },
+    });
+    await running;
+
+    await expect.poll(() => readiness.get("Slack")).toBe("on");
+    expect(left).toContain("SLACK before 5");
+    await context?.leaveToTeam();
+    expect(left.at(-1)).toBe("SLACK");
   });
 
   it("waits for the database, and keeps the others when a channel cannot be used", async () => {

@@ -86,6 +86,7 @@ export {
   addMessageToRequest,
   createRequest,
   fileFailedMessage,
+  giveUpReply,
   fileMessageBeyondLimit,
   fileUnhandledMessage,
   forwardToTeam,
@@ -145,7 +146,6 @@ export {
   countAttempt,
   forgetAttempt,
   emailSourceOf,
-  giveUpReplies,
   handledAtOf,
   listPendingReplies,
   listUnhandledMessages,
@@ -165,6 +165,7 @@ export {
 } from "./messages/mailbox-cursor.ts";
 export {
   getSlackCursor,
+  lastSlackWorkspace,
   isKnownSlackMember,
   listSlackThreads,
   saveSlackCursor,

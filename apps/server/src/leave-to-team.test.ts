@@ -52,6 +52,18 @@ it("gives the team what an unplugged channel left without an answer, and leaves 
   expect(logger.info).toHaveBeenCalledTimes(1);
 });
 
+it("leaves alone the messages received since the channel was plugged in again", async () => {
+  const db = getServerDatabase();
+  await received("SLACK", "waiting");
+  await markHandled(db, await received("SLACK", "unsent"), "Bientôt envoyée");
+  const options = { logger: { info: () => {}, error: () => {} }, isStopping: () => false };
+
+  await leaveToTeam(() => db, "SLACK", { ...options, before: new Date(Date.now() - 60_000) });
+
+  expect(await listUnhandledMessages(db, "SLACK")).toHaveLength(1);
+  expect(await listPendingReplies(db, "SLACK")).toHaveLength(1);
+});
+
 it("tries again when the database does not answer", async () => {
   await received("SLACK", "waiting");
   let calls = 0;

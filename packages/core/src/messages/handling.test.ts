@@ -1,16 +1,13 @@
 import { randomUUID } from "node:crypto";
 
-import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 
 import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
-import { messages, requests } from "../db/schema.ts";
 import { type ChannelMessage, storeInboundMessage, storeOutboundMessage } from "./inbox.ts";
 import {
   countAttempt,
   forgetAttempt,
   emailSourceOf,
-  giveUpReplies,
   handledAtOf,
   listPendingReplies,
   listUnhandledMessages,
@@ -20,7 +17,7 @@ import {
   requestReferenceOf,
 } from "./handling.ts";
 
-const getDatabase = useTestDatabase();
+useTestDatabase();
 const getAppDatabase = useAppTestDatabase();
 
 const message = (externalId: string): ChannelMessage => ({
@@ -118,32 +115,6 @@ describe("message handling", () => {
     await markReplySent(getAppDatabase(), answered.messageId);
 
     expect(await listPendingReplies(getAppDatabase(), "EMAIL")).toEqual([]);
-  });
-
-  it("gives up the answers a channel did not send, and leaves to a person those without a request", async () => {
-    const [request] = await getDatabase()
-      .insert(requests)
-      .values({ title: "Panier", type: "BUG", sourceChannel: "EMAIL" })
-      .returning();
-    const [filed, unfiled, answered] = [
-      await storeInboundMessage(getAppDatabase(), message("<1@acme.example>")),
-      await storeInboundMessage(getAppDatabase(), message("<2@acme.example>")),
-      await storeInboundMessage(getAppDatabase(), message("<3@acme.example>")),
-    ];
-    await getDatabase()
-      .update(messages)
-      .set({ requestId: request?.id ?? null })
-      .where(eq(messages.id, filed.messageId));
-    await markHandled(getAppDatabase(), filed.messageId, "Votre demande est REQ-0001.");
-    await markHandled(getAppDatabase(), unfiled.messageId, "Oui, c'est possible.");
-    await markHandled(getAppDatabase(), answered.messageId);
-
-    expect(await giveUpReplies(getAppDatabase(), "SLACK")).toBe(0);
-    expect(await giveUpReplies(getAppDatabase(), "EMAIL")).toBe(2);
-
-    expect(await listPendingReplies(getAppDatabase(), "EMAIL")).toEqual([]);
-    const left = await listUnhandledMessages(getAppDatabase(), "EMAIL");
-    expect(left.map(({ messageId }) => messageId)).toEqual([unfiled.messageId]);
   });
 
   it("never replaces the answer of a message already handled", async () => {

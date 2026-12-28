@@ -1,4 +1,10 @@
-import { type ChannelProblem, describeError, isRefusedSlackKey } from "@request-agent/core";
+import {
+  type ChannelProblem,
+  describeError,
+  isRefusedSlackKey,
+  lastSlackWorkspace,
+  saveSlackCursor,
+} from "@request-agent/core";
 
 import type { ChannelContext } from "../channel.ts";
 import type { SlackTokens } from "../config.ts";
@@ -14,6 +20,7 @@ export async function startSlack(
     logger,
     onStop,
     answersSince,
+    leaveToTeam,
     onConnection,
     onProblem,
     onAnswer,
@@ -49,6 +56,13 @@ export async function startSlack(
     onLabel(slack.teamName);
   }
   onStop(() => slack.close());
+  // Another workspace than last time: its people are not the ones who wait for an answer, and what was
+  // written in this one meanwhile was not for the agent.
+  const lastWorkspace = await lastSlackWorkspace(db);
+  if (lastWorkspace !== undefined && lastWorkspace !== slack.teamId) {
+    await leaveToTeam();
+    await saveSlackCursor(db, slack.teamId, new Date());
+  }
   adapter = await startSlackAdapter({
     events: slack.events,
     web: {

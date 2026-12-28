@@ -1,28 +1,21 @@
 import {
   describeError,
   getMailboxCursor,
+  isRefusedMailbox,
   type MailboxCursor,
   saveMailboxCursor,
 } from "@request-agent/core";
 
 import type { ChannelContext } from "../channel.ts";
-import { loadEmailEnv } from "../config.ts";
+import type { EmailEnv } from "../config.ts";
 import { startEmailAdapter } from "./adapter.ts";
 import { imapMailbox, smtpSender } from "./connect.ts";
 
-// Connects the agent to its mailbox when one is configured. Returns false otherwise, so the server
-// keeps running without email.
-export async function startEmailIfConfigured({
-  handler,
-  logger,
-  onStop,
-  onConnection,
-}: ChannelContext): Promise<boolean> {
-  const env = loadEmailEnv();
-  if (env === undefined) {
-    logger.info("Email is not configured: set EMAIL_IMAP_HOST and the other EMAIL_ variables");
-    return false;
-  }
+// Connects the agent to its mailbox.
+export async function startEmail(
+  { handler, logger, onStop, onConnection, onProblem }: ChannelContext,
+  env: EmailEnv,
+): Promise<void> {
   if (env.EMAIL_TRUST_LOCAL_SENDERS) {
     logger.warn("Every email sender is trusted: only for tests with the local mail server");
   }
@@ -48,7 +41,12 @@ export async function startEmailIfConfigured({
     load: () => getMailboxCursor(db, mailboxName),
     save: (cursor: MailboxCursor) => saveMailboxCursor(db, mailboxName, cursor),
   };
-  const mailbox = imapMailbox(settings, errorLogger, cursorStore, { onConnection });
+  const mailbox = imapMailbox(settings, errorLogger, cursorStore, {
+    onConnection,
+    onFailure: (error) => {
+      onProblem(isRefusedMailbox(error) ? "KEY_REFUSED" : "UNREACHABLE");
+    },
+  });
   onStop(() => mailbox.close());
   await startEmailAdapter({
     mailbox,
@@ -68,5 +66,4 @@ export async function startEmailIfConfigured({
     },
     onStop,
   });
-  return true;
 }

@@ -1,3 +1,5 @@
+import type { ChannelProblem } from "@request-agent/core";
+
 import type { ChannelHandler } from "./channel-handler.ts";
 import type { Logger } from "./logger.ts";
 import type { Stop } from "./shutdown.ts";
@@ -10,7 +12,11 @@ export interface ChannelContext {
   onStop: (stop: Stop) => void;
   // Told each time the connection of the channel opens or is lost, for /ready.
   onConnection: (isConnected: boolean) => void;
+  // Told each time the channel could not connect, with the reason a person can act on.
+  onProblem: (problem: ChannelProblem) => void;
+  // Told what the channel is connected to, such as the name of the Slack workspace.
+  onLabel: (label: string) => void;
 }
 
-// Starts a channel when it is configured. Returns false otherwise, so the server runs without it.
-export type StartChannel = (context: ChannelContext) => Promise<boolean>;
+// Starts a channel with its settings. Resolves once it is connected, whatever the number of attempts.
+export type StartChannel<Settings> = (context: ChannelContext, settings: Settings) => Promise<void>;

@@ -13,6 +13,7 @@ export interface SlackConnection {
   history: SlackHistory;
   botUserId: string;
   teamId: string;
+  teamName: string | undefined;
   // Resolves once connected, whatever the number of attempts. The connection is then opened again each
   // time it is lost, until it is closed.
   start: () => Promise<void>;
@@ -292,6 +293,7 @@ export async function connectSlack(
     history: slackHistory(reader),
     botUserId: identity.user_id,
     teamId: identity.team_id,
+    teamName: identity.team,
     events: {
       on: (type, listener) => {
         socket.on(type, listener);

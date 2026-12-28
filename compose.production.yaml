@@ -209,6 +209,8 @@ services:
     volumes:
       # The interface downloads the files the widget stored, and an administrator deletes them.
       - attachments:/data/attachments
+    # The time for an email about the accounts to leave when it stops, such as for an update.
+    stop_grace_period: 30s
     expose:
       - "4112"
     depends_on:

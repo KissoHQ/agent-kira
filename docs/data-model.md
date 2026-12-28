@@ -50,10 +50,10 @@ A person who writes to the agent.
 | `name`, `role`    | Name and role, when known                                                                                                          |
 | `email`           | Email address. Unique, always lowercase                                                                                            |
 | `slack_user_id`   | Slack user ID. Unique                                                                                                              |
-| `self_registered` | Added by the agent at the first message of a person whose channel proved who they are, and not yet saved by the team               |
+| `self_registered` | Added by the agent at the first request or question of a person whose channel proved who they are, and not yet saved by the team   |
 | `disabled_at`     | When the contact was disabled, such as a person who left the client. Their messages are then treated as those of an unknown sender |
 
-A contact has at least an email address or a Slack user ID. The agent adds the people whose identity is proved, with this identity alone: they reach the requests they made. An administrator manages the contacts, their projects and their Slack ID in the web interface, under Administration.
+A contact has at least an email address or a Slack user ID. The agent adds the people whose identity is proved, with this identity alone: they reach the requests they made. When the team gives the email or the Slack ID of such a contact to another one, its requests and messages move there and it is removed. An administrator manages the contacts, their projects and their Slack ID in the web interface, under Administration.
 
 A person is linked to their organization and projects in the web interface, or by:
 

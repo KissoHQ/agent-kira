@@ -104,7 +104,7 @@ The sender is verified by Gmail (DMARC) and by the signature of their domain (DK
 
 ## 4. Slack → Agent → Request
 
-The agent recognizes a member of the workspace at their first message, for the requests they made. To reach those of a project for the demonstration, link your Slack member ID to the fictitious contact Alice Martin, and your test channel to the SHOP project:
+The agent recognizes a member of the workspace at their first request, for the requests they made. To reach those of a project for the demonstration, and before writing to the agent for the first time, link your Slack member ID to the fictitious contact Alice Martin, and your test channel to the SHOP project:
 
 1. Find your member ID: in Slack, click your name, then **Profile**, the **⋮** button, and **Copy member ID**. It starts with `U`.
 2. Find the channel ID: open the channel, click its name at the top, and read **Channel ID** at the bottom of the window. It starts with `C`.

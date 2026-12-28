@@ -1,4 +1,4 @@
-import { and, asc, count, eq, gt, inArray, isNull, ne, notExists, sql } from "drizzle-orm";
+import { and, asc, count, eq, gt, inArray, isNull, lt, notExists, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database, Transaction } from "../db/client.ts";
@@ -143,7 +143,8 @@ export async function inviteStaff(
   });
 }
 
-// Ends the earlier invitations of the same email: the one of this token was sent.
+// Ends the earlier invitations of the same email: the one of this token was sent. A later one stays, so
+// two sent at the same time do not end each other.
 export async function replaceInvitations(
   db: Database,
   email: string,
@@ -156,7 +157,13 @@ export async function replaceInvitations(
       and(
         eq(staffLinks.purpose, "INVITATION"),
         eq(staffLinks.email, email),
-        ne(staffLinks.tokenHash, hashToken(token)),
+        lt(
+          staffLinks.createdAt,
+          db
+            .select({ createdAt: staffLinks.createdAt })
+            .from(staffLinks)
+            .where(eq(staffLinks.tokenHash, hashToken(token))),
+        ),
         isOpen(),
       ),
     );

@@ -274,6 +274,19 @@ describe("an invitation", () => {
     expect(await withdrawInvitation(db, open?.id ?? "")).toBeUndefined();
   });
 
+  it("leaves the last one when two are sent at the same time", async () => {
+    const db = getAppDatabase();
+    const by = await account(eve, "ADMIN");
+    const first = await invite(dana, by);
+    const second = await invite(dana, by);
+
+    await replaceInvitations(db, dana, second);
+    await replaceInvitations(db, dana, first);
+
+    expect(await findStaffLink(db, first)).toBeUndefined();
+    expect(await findStaffLink(db, second)).toBeDefined();
+  });
+
   it("ends with the administrator who sent it", async () => {
     const db = getAppDatabase();
     await account("other.admin@team.example", "ADMIN");

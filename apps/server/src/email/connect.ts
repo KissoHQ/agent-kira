@@ -45,7 +45,8 @@ async function emailsToRead(
   const unseen = await found({ seen: false });
   if (cursor === undefined || cursor.uidValidity !== uidValidity) {
     // Kept before the first of them is read: from an old unread email on, the next reading would take
-    // every email that people had already read.
+    // every email that people had already read. If this first reading is cut, an email that a person
+    // opens before the next one is left to them.
     await cursorStore.save({ uidValidity, lastUid: uidNext - 1 });
     return unseen;
   }
@@ -164,7 +165,7 @@ export function imapMailbox(
 
       // Reads the emails that just arrived. An email that cannot be stored, such as while the
       // database is down, stops the read before the cursor passes it: it is read again until it is
-      // stored, even if a person opened it meanwhile.
+      // stored, even if a person opened it meanwhile, but for the first reading of a mailbox.
       let isRetryPlanned = false;
       const readArrived = (current: ImapFlow) => {
         if (closed || client !== current || !current.usable) {

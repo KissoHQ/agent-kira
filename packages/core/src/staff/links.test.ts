@@ -153,6 +153,38 @@ describe("a forgotten password", () => {
     expect(used.filter((link) => link !== undefined)).toHaveLength(1);
   });
 
+  it("never replaces a password given by an administrator at the same moment", async () => {
+    const db = getAppDatabase();
+    const contactId = await account(dana);
+    const token = await tokenOf(createPasswordLink(db, dana));
+    const written = Promise.withResolvers<void>();
+    const commit = Promise.withResolvers<void>();
+    // A new password written, and not visible yet to the others.
+    const given = getDatabase().transaction(async (tx) => {
+      await tx.execute(
+        sql`update staff_accounts set password_changed_at = clock_timestamp() where contact_id = ${contactId}`,
+      );
+      written.resolve();
+      await commit.promise;
+    });
+    await written.promise;
+
+    const used = useStaffLink(db, token, chosen);
+    await expect
+      .poll(async () => {
+        const waiting = await getDatabase().execute(
+          sql`select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`,
+        );
+        return waiting.rowCount;
+      })
+      .toBe(1);
+    commit.resolve();
+    await given;
+
+    expect(await used).toBeUndefined();
+    expect(await authenticateStaff(db, dana, password)).toBeDefined();
+  });
+
   it("gets no link without an enabled account", async () => {
     const db = getAppDatabase();
     await account(eve, "ADMIN");

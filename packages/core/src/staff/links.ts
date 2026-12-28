@@ -83,7 +83,8 @@ export async function createFirstAdminLink(
   });
 }
 
-// The enabled account of this email.
+// The enabled account of this email, locked until the end of the transaction: it is neither disabled nor
+// given another password between the check of a link and its use.
 async function accountOf(tx: Transaction, email: string) {
   const [account] = await tx
     .select({
@@ -92,7 +93,8 @@ async function accountOf(tx: Transaction, email: string) {
     })
     .from(staffAccounts)
     .innerJoin(contacts, eq(contacts.id, staffAccounts.contactId))
-    .where(and(eq(contacts.email, email), isNull(staffAccounts.disabledAt)));
+    .where(and(eq(contacts.email, email), isNull(staffAccounts.disabledAt)))
+    .for("update", { of: staffAccounts });
   return account;
 }
 

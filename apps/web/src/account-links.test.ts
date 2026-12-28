@@ -323,6 +323,11 @@ describe("a forgotten password", () => {
 
     expect([known.status, unknown.status]).toEqual([503, 503]);
     const page = await known.text();
+    // Nothing could be sent: these requests do not count among those of the network address.
+    const others = await repeat(linkRequestLimits.maxAttempts, () =>
+      post("/forgot-password", { email: dana }),
+    );
+    expect(new Set(others.map(({ status }) => status))).toEqual(new Set([503]));
     expect(page).toContain("arrive pas à envoyer");
     expect(await unknown.text()).toBe(page);
     expect(attempted).toHaveLength(0);

@@ -144,21 +144,24 @@ export function registerAccountLinks(app: Hono<Env>, deps: AccountLinksDependenc
     sender: AccountMail,
     start: (email: string) => void,
   ): Promise<Response> {
-    if (!addressLimiter.begin(deps.clientAddress(c)).allowed) {
+    const address = deps.clientAddress(c);
+    if (!addressLimiter.begin(address).allowed) {
       return render(c, linkRequestPage(kind, texts.TOO_MANY), 429);
     }
     const email = emailInput.safeParse((await c.req.parseBody()).email);
     if (!email.success) {
       return render(c, linkRequestPage(kind, texts.INVALID_EMAIL), 400);
     }
-    // The same for every email: nothing could be sent to any of them.
+    // The same for every email: nothing could be sent to any of them, so the request does not count.
     if (!(await deps.databaseAnswers())) {
+      addressLimiter.giveBack(address);
       return render(c, linkRequestPage(kind, texts.UNAVAILABLE), 503);
     }
     if (!(await sender.answers())) {
+      addressLimiter.giveBack(address);
       return render(c, linkRequestPage(kind, texts.MAIL_DOWN), 503);
     }
-    deps.audit(`Link asked for ${JSON.stringify(email.data)} from ${deps.clientAddress(c)} (${kind})`);
+    deps.audit(`Link asked for ${JSON.stringify(email.data)} from ${address} (${kind})`);
     start(email.data);
     return render(c, linkSentPage(kind));
   }

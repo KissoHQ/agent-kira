@@ -117,8 +117,18 @@ describe("createMailer", () => {
 
     const mailer = createMailer({ ...settings, port, allowClear: true }, 100);
 
-    await expect(mailer.send(email)).rejects.toThrow(/did not take the email/);
-    await expect(mailer.check()).rejects.toThrow(/did not take the email/);
+    await expect(mailer.send(email)).rejects.toThrow(/abort|timed out|timeout|greeting/i);
+    await expect(mailer.check()).rejects.toThrow(/timed out|timeout|greeting/i);
+  });
+
+  it("sends nothing any more once it gave up", async () => {
+    const { port, received } = await clearMailServer({ busyTimes: 1 });
+
+    // Given up while waiting for the second try.
+    const sending = createMailer({ ...settings, port, allowClear: true }, 500).send(email);
+
+    await expect(sending).rejects.toThrow(/abort/i);
+    expect(received.join("").match(/MAIL FROM/g)).toHaveLength(1);
   });
 
   it("checks the mailbox without sending anything", async () => {

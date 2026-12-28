@@ -52,47 +52,36 @@ function isPassing(error: unknown): boolean {
 export const isAddressRefused = (error: unknown): boolean =>
   error instanceof Error && "command" in error && error.command === "RCPT TO";
 
-async function within<T>(work: Promise<T>, limitMs: number): Promise<T> {
-  const limit = new AbortController();
-  const tooLate = setTimeout(limitMs, undefined, { signal: limit.signal }).then(() => {
-    throw new Error(`The mail server did not take the email within ${limitMs / 1000} seconds`);
-  });
-  try {
-    return await Promise.race([work, tooLate]);
-  } finally {
-    limit.abort();
-    tooLate.catch(() => undefined);
-  }
-}
-
 export function createMailer(settings: MailerSettings, limitMs = longestSendMs): Mailer {
+  const longestStepMs = Math.min(stepTimeoutMs, limitMs);
   const transport = createTransport({
     host: settings.host,
     port: settings.port,
     secure: settings.port === implicitTlsPort,
     requireTLS: !settings.allowClear,
     auth: { user: settings.user, pass: settings.password },
-    connectionTimeout: stepTimeoutMs,
-    greetingTimeout: stepTimeoutMs,
-    socketTimeout: stepTimeoutMs,
+    connectionTimeout: longestStepMs,
+    greetingTimeout: longestStepMs,
+    socketTimeout: longestStepMs,
   });
-  const sendOnce = ({ to, subject, text }: Email) =>
-    transport.sendMail({ from: { name: "KIRA", address: settings.from }, to, subject, text });
-  const sendWithRetry = async (email: Email) => {
-    try {
-      await sendOnce(email);
-    } catch (error) {
-      if (!isPassing(error)) {
-        throw error;
-      }
-      await setTimeout(retryDelayMs);
-      await sendOnce(email);
-    }
-  };
   return {
-    send: (email) => within(sendWithRetry(email), limitMs),
+    // Cut at the limit, second try included: an email told as not sent does not leave later.
+    send: async ({ to, subject, text }) => {
+      const signal = AbortSignal.timeout(limitMs);
+      const from = { name: "KIRA", address: settings.from };
+      const sendOnce = () => transport.sendMail({ from, to, subject, text, signal });
+      try {
+        await sendOnce();
+      } catch (error) {
+        if (!isPassing(error)) {
+          throw error;
+        }
+        await setTimeout(retryDelayMs, undefined, { signal });
+        await sendOnce();
+      }
+    },
     check: async () => {
-      await within(transport.verify(), limitMs);
+      await transport.verify();
     },
   };
 }

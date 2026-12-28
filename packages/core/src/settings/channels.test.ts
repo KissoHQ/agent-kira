@@ -106,6 +106,9 @@ describe("what an administrator types", () => {
     expect(slackKeysInput.safeParse({ botToken: "xapp-1", appToken: "xoxb-1" }).success).toBe(
       false,
     );
+    expect(slackKeysInput.safeParse({ botToken: "xoxb-1 2", appToken: "xapp-1" }).success).toBe(
+      false,
+    );
   });
 
   it("takes the name of a mail server alone", () => {

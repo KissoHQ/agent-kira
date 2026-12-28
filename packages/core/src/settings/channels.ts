@@ -7,9 +7,18 @@ import type { Sealer } from "./seal.ts";
 
 // The channels with an account to sign in to, and what an administrator gives for each one.
 
+// Printable characters without a space, as a header of a request takes them.
 const slackKeys = z.object({
-  botToken: z.string().trim().startsWith("xoxb-").max(500),
-  appToken: z.string().trim().startsWith("xapp-").max(500),
+  botToken: z
+    .string()
+    .trim()
+    .max(500)
+    .regex(/^xoxb-[\x21-\x7e]+$/),
+  appToken: z
+    .string()
+    .trim()
+    .max(500)
+    .regex(/^xapp-[\x21-\x7e]+$/),
 });
 export type SlackKeys = z.infer<typeof slackKeys>;
 

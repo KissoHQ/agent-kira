@@ -37,7 +37,15 @@ const unreadableErrors = new Set([
 
 // Errors of users.info when Slack will not tell who this person is, whatever the wait
 // (https://docs.slack.dev/reference/methods/users.info).
-const unknownPersonErrors = new Set(["user_not_found", "user_not_visible", "missing_scope"]);
+const unknownPersonErrors = new Set([
+  "user_not_found",
+  "user_not_visible",
+  "missing_scope",
+  "access_denied",
+  "ekm_access_denied",
+  "no_permission",
+  "team_access_not_granted",
+]);
 
 // The code of @slack/web-api for an error that Slack itself returned.
 const platformError = "slack_webapi_platform_error";

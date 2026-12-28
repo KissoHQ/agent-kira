@@ -11,7 +11,7 @@ import { z } from "zod";
 
 import { retryUntilDone } from "../retry.ts";
 import type { Stop } from "../shutdown.ts";
-import { isUnreadableHere } from "./errors.ts";
+import { isMissingRight, isUnknownPerson, isUnreadableHere } from "./errors.ts";
 
 // Slack delivers a message only while the server is connected, and again a few times over some minutes.
 // One sent during a longer cut, such as an update or an outage, never comes: at each connection, the
@@ -46,6 +46,8 @@ export interface CatchUpOptions {
   teamId: string;
   // Whether this message can be one for the agent: the others are not kept in memory.
   canBeForAgent: (event: unknown) => boolean;
+  // Whether this message is one for the agent, once those before it are stored.
+  isForAgent: (event: unknown) => Promise<boolean>;
   // Stores the message of an event when it is one for the agent, as if Slack delivered it now. Tells
   // whether it is a new one.
   take: (event: unknown) => Promise<boolean>;
@@ -153,12 +155,25 @@ export function createCatchUp(options: CatchUpOptions): CatchUp {
   // Slack documents the team of the sender in an event, not in a message read again: the sender is of this
   // workspace when no one else can write there, when an event already said so, or when Slack answers so.
   async function isMember(channel: SlackChannel, user: string | undefined): Promise<boolean> {
-    return (
-      user !== undefined &&
-      ((channel.isInternal && !channel.isDirect) ||
-        (await isKnownSlackMember(db, user, teamId)) ||
-        (await history.teamOf(user)) === teamId)
-    );
+    if (user === undefined) {
+      return false;
+    }
+    if ((channel.isInternal && !channel.isDirect) || (await isKnownSlackMember(db, user, teamId))) {
+      return true;
+    }
+    try {
+      return (await history.teamOf(user)) === teamId;
+    } catch (error) {
+      if (!isUnknownPerson(error)) {
+        throw error;
+      }
+      if (isMissingRight(error)) {
+        tellOnce(
+          "The Slack app cannot read the workspace of a person: someone who writes for the first time while the server is off waits for the team. Install the app again with slack-app-manifest.yaml",
+        );
+      }
+      return false;
+    }
   }
 
   // The threads of the channel with a reply since that time.
@@ -218,24 +233,43 @@ export function createCatchUp(options: CatchUpOptions): CatchUp {
     // The threads where a message was taken. Slack may have delivered a reply just before: it was not
     // recognized then as one to the agent, so they are read again.
     const toReadAgain = new Map<string, Thread>();
+    const members = new Map<string, boolean>();
+    // The channels where Slack failed to tell who wrote: their next messages wait, to keep their order.
+    const held = new Set<string>();
+
+    async function isOfTeam(channel: SlackChannel, user: string | undefined): Promise<boolean> {
+      const key = `${channel.id}:${user}`;
+      const answer = members.get(key) ?? (await isMember(channel, user));
+      members.set(key, answer);
+      return answer;
+    }
 
     // Gives what was found to the agent, the oldest first whatever its channel: those who wrote first
     // are answered first, and a reply is only recognized once the message before it is stored.
     async function takeFound(): Promise<void> {
       const messages = found.toSorted((a, b) => timeOf(a.message.ts) - timeOf(b.message.ts));
       found = [];
-      const members = new Map<string, boolean>();
       for (const { channel, message } of messages) {
         if (stopping.signal.aborted) {
           return;
         }
-        const member = `${channel.id}:${message.user}`;
+        const event = eventOf(channel, message);
+        // Slack is only asked about the people who write to the agent.
         // oxlint-disable-next-line no-await-in-loop
-        const isOfTeam = members.get(member) ?? (await isMember(channel, message.user));
-        members.set(member, isOfTeam);
-        const event = { ...eventOf(channel, message), ...(isOfTeam && { user_team: teamId }) };
+        if (held.has(channel.id) || !(await options.isForAgent(event))) {
+          continue;
+        }
+        let isProved: boolean;
+        try {
+          // oxlint-disable-next-line no-await-in-loop
+          isProved = await isOfTeam(channel, message.user);
+        } catch (error) {
+          held.add(channel.id);
+          failures.set(channel.id, error);
+          continue;
+        }
         // oxlint-disable-next-line no-await-in-loop
-        if (await options.take(event)) {
+        if (await options.take({ ...event, ...(isProved && { user_team: teamId }) })) {
           const threadTs = message.thread_ts ?? message.ts;
           toReadAgain.set(`${channel.id}:${threadTs}`, { channel, threadTs });
         }
@@ -345,7 +379,9 @@ export function createCatchUp(options: CatchUpOptions): CatchUp {
       // oxlint-disable-next-line no-await-in-loop
       await retryUntilDone(() => readMissed(since, done), {
         delaysMs: options.retryDelaysMs,
-        stopped: () => stopping.signal.aborted,
+        // A new connection starts again from the same time, with every channel: other messages may have
+        // been missed.
+        stopped: () => stopping.signal.aborted || connectedAt !== undefined,
         onFailure: (error, attempt) => {
           if (!stopping.signal.aborted) {
             logger.error(

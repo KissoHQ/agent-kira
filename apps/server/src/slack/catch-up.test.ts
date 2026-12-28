@@ -323,6 +323,125 @@ describe("the messages sent on Slack while the server is off", () => {
     expect(slack.failures).toHaveLength(1);
   });
 
+  it("lets the other channels go on while Slack does not tell who wrote in one", async () => {
+    await saveSlackCursor(getServerDatabase(), teamId, cutAt);
+    const { history, reads } = writtenInSlack([
+      {
+        channel: direct,
+        messages: [
+          { ts: today("10:30"), user: "UANNA", text: "premier" },
+          { ts: today("10:31"), user: "UPAUL", text: "deuxième" },
+        ],
+      },
+      { channel: support, messages: [{ ts: today("10:32"), text: "<@UBOT> ailleurs" }] },
+    ]);
+    let isDown = true;
+    const slack = await slackAfterCut({
+      ...history,
+      teamOf: () => {
+        const answer = isDown
+          ? Promise.reject(new Error("HTTP 503"))
+          : Promise.resolve<string>(teamId);
+        isDown = false;
+        return answer;
+      },
+    });
+
+    await slack.connect();
+
+    expect(await inOrderHandled(slack.handled)).toEqual(["ailleurs", "premier", "deuxième"]);
+    expect(slack.failures).toEqual([new Error("Slack channels not read: D1: HTTP 503")]);
+    // Its channel, then its threads.
+    expect(reads.filter((read) => read === "C1")).toHaveLength(2);
+  });
+
+  it("leaves unverified the people Slack refuses to tell about, and says when a right is missing", async () => {
+    await saveSlackCursor(getServerDatabase(), teamId, cutAt);
+    const { history } = writtenInSlack([
+      {
+        channel: direct,
+        messages: ["access_denied", "missing_scope", "missing_scope"].map((user, index) => ({
+          ts: today(`10:3${index}`),
+          user: `${user}${index}`,
+          text: `message ${index}`,
+        })),
+      },
+    ]);
+    const slack = await slackAfterCut({
+      ...history,
+      teamOf: (user) => Promise.reject(refusal(user.slice(0, -1))),
+    });
+
+    await slack.connect();
+
+    expect(slack.handled.map(({ trust }) => trust)).toEqual([
+      "UNVERIFIED",
+      "UNVERIFIED",
+      "UNVERIFIED",
+    ]);
+    expect(slack.failures).toEqual([]);
+    expect(slack.logged.filter((line) => line.includes("workspace of a person"))).toHaveLength(1);
+  });
+
+  it("does not ask Slack about the people who do not write to the agent", async () => {
+    await saveSlackCursor(getServerDatabase(), teamId, cutAt);
+    const thread = today("10:30");
+    const { history } = writtenInSlack([
+      {
+        channel: { ...support, isInternal: false },
+        messages: [
+          { ts: thread, user: "UANNA", text: "sans KIRA" },
+          { ts: today("10:31"), thread_ts: thread, user: "UPAUL", text: "moi non plus" },
+          { ts: today("10:32"), thread_ts: thread, user: "UBOB", text: "<@UBOT> et toi ?" },
+          { ts: today("10:33"), thread_ts: thread, user: "UBOB", text: "alors ?" },
+        ],
+      },
+    ]);
+    const asked: string[] = [];
+    const slack = await slackAfterCut({
+      ...history,
+      teamOf: (user) => {
+        asked.push(user);
+        return Promise.resolve(teamId);
+      },
+    });
+
+    await slack.connect();
+
+    expect(asked).toEqual(["UBOB"]);
+    expect(await inOrderHandled(slack.handled)).toEqual(["et toi ?", "alors ?"]);
+  });
+
+  it("finds what a new cut made miss elsewhere while a channel still fails", async () => {
+    await saveSlackCursor(getServerDatabase(), teamId, cutAt);
+    const elsewhere: WrittenMessage[] = [{ ts: today("10:30"), text: "<@UBOT> avant" }];
+    const { history } = writtenInSlack([
+      { channel: support, messages: [] },
+      { channel: { ...support, id: "C2" }, messages: elsewhere },
+    ]);
+    let attempts = 0;
+    const slack = await slackAfterCut({
+      ...history,
+      messages: (channel, since) => {
+        if (channel !== "C1") {
+          return history.messages(channel, since);
+        }
+        attempts += 1;
+        if (attempts === 3) {
+          // The connection is lost, and opens again.
+          elsewhere.push({ ts: today("11:30"), text: "<@UBOT> pendant" });
+          void slack.connect();
+        }
+        return attempts < 6 ? failing(new Error("fetch failed")) : history.messages(channel, since);
+      },
+    });
+
+    await slack.connect();
+
+    expect(await handledTexts()).toEqual(["avant", "pendant"]);
+    expect(attempts).toBeGreaterThanOrEqual(6);
+  });
+
   it("keeps of a message read again only what the agent needs", async () => {
     await saveSlackCursor(getServerDatabase(), teamId, cutAt);
     const text = "<@UBOT> bonjour";

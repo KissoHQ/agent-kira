@@ -132,26 +132,20 @@ export async function startSlackAdapter(options: SlackAdapterOptions): Promise<S
     },
   });
 
+  // A plain channel message is only for the agent when it continues a thread the agent follows, from
+  // someone who already wrote to the agent there: the other messages of the channel, and a colleague of
+  // the team answering in the thread, are not stored.
+  const isForAgent = async (message: SlackMessage): Promise<boolean> =>
+    message.addressedToAgent ||
+    hasWrittenIn(db, "SLACK", conversationId(message), message.user, sentAt(message.ts));
+
   // Stores the message of an event and takes it, when it is one for the agent. Taken before Slack is
   // acknowledged, so a failed acknowledgement cannot leave it unhandled.
   async function keep(
     event: unknown,
   ): Promise<{ message: SlackMessage; isNew: boolean } | undefined> {
     const message = parseSlackEvent(event, context);
-    // A plain channel message is only kept when it continues a thread the agent follows, from
-    // someone who already wrote to the agent there: the other messages of the channel, and a
-    // colleague of the team answering in the thread, are not stored.
-    const relevant =
-      message !== undefined &&
-      (message.addressedToAgent ||
-        (await hasWrittenIn(
-          db,
-          "SLACK",
-          conversationId(message),
-          message.user,
-          sentAt(message.ts),
-        )));
-    if (!relevant) {
+    if (message === undefined || !(await isForAgent(message))) {
       return undefined;
     }
     const stored = await storeInboundMessage(db, {
@@ -262,6 +256,11 @@ export async function startSlackAdapter(options: SlackAdapterOptions): Promise<S
     canBeForAgent: (event) => {
       const message = parseSlackEvent(event, context);
       return message !== undefined && (message.addressedToAgent || message.threadTs !== message.ts);
+    },
+    isForAgent: async (event) => {
+      await lastReceived;
+      const message = parseSlackEvent(event, context);
+      return message !== undefined && isForAgent(message);
     },
     take: async (event) => {
       const message = parseSlackEvent(event, context);

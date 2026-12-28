@@ -538,7 +538,8 @@ export function registerAdministration(app: Hono<AdminEnv>, deps: AdminDependenc
     if (!(await sendOrWithdraw(db, accountMail, token.value, invitation, deps.onError))) {
       return showStaff(c, failure("NOT_SENT"), 503);
     }
-    await replaceInvitations(db, email, token.value);
+    // Sent and valid, whatever happens to the earlier ones.
+    await replaceInvitations(db, email, token.value).catch(deps.onError);
     return done(c, "/admin/staff", "invited", `invited ${JSON.stringify(email)} as ${role}`);
   });
   app.post("/admin/invitations/:id/withdraw", async (c) => {

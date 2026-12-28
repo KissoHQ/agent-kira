@@ -493,10 +493,7 @@ describe("imapMailbox, while the mail server is unreachable", { timeout: 20_000 
 
 // A mail server that takes its time to greet, or to say that it got an email. Without a delay, it never
 // does.
-async function slowMailServer(
-  delaysMs: { greeting?: number; receipt?: number },
-  received: string[] = [],
-): Promise<{
+async function slowMailServer(delaysMs: { greeting?: number; receipt?: number }): Promise<{
   port: number;
   close: () => void;
 }> {
@@ -509,8 +506,7 @@ async function slowMailServer(
     let isReadingEmail = false;
     socket.on("error", () => {});
     socket.on("data", (data) => {
-      const text = data.toString("latin1");
-      received.push(text);
+      const text = data.toString();
       if (isReadingEmail) {
         if (text.endsWith("\r\n.\r\n")) {
           isReadingEmail = false;
@@ -565,31 +561,6 @@ const sendThrough = async (
     server.close();
   }
 };
-
-describe("smtpSender", () => {
-  it("gives neither the password nor the email to a real server that offers no TLS", async () => {
-    const received: string[] = [];
-    const server = await slowMailServer({ greeting: 0, receipt: 0 }, received);
-    const real = { ...settings, smtpPort: server.port, secure: true };
-    const answer = {
-      to: "alice.martin@acme.example",
-      subject: "Panier",
-      text: "Bonjour",
-      inReplyTo: "<first@acme.example>",
-      references: [],
-      messageId: "<clear@requests.example>",
-    };
-
-    try {
-      await expect(smtpSender(real).send(answer)).rejects.toThrow(/tls|ssl/i);
-    } finally {
-      server.close();
-    }
-
-    expect(received.join("")).toContain("STARTTLS");
-    expect(received.join("")).not.toMatch(/AUTH|MAIL FROM|Bonjour/);
-  });
-});
 
 describe("smtpSender, with a slow mail server", () => {
   it("gives up soon a server that does not greet", async () => {

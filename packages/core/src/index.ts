@@ -342,6 +342,7 @@ export {
   type SavedChannel,
   type SlackKeys,
   slackKeysInput,
+  smtpTls,
   unplugChannel,
 } from "./settings/channels.ts";
 export {

@@ -302,6 +302,12 @@ describe("Slack", () => {
   });
 });
 
+// What the page tells when the mailbox of Gmail cannot be used.
+const told = async (error: "MAILBOX_UNREACHABLE" | "SENDING_UNREACHABLE") => {
+  checkMailbox.mockResolvedValue({ ok: false, error });
+  return (await post("/admin/channels/email", { ...gmail, ...right })).text();
+};
+
 describe("the mailbox of the clients", () => {
   it("is plugged in with the servers of Gmail and the password as Google shows it", async () => {
     const answer = await post("/admin/channels/email", { ...gmail, ...right });
@@ -325,6 +331,11 @@ describe("the mailbox of the clients", () => {
 
     await post("/admin/channels/email", { ...gmail, ...right, answerUnread: "true" });
     expect((await accounts()).EMAIL?.kind).toBe("ACCOUNT");
+  });
+
+  it("tells whether Gmail cannot be read or cannot send, with the port to open", async () => {
+    expect(await told("MAILBOX_UNREACHABLE")).toMatch(/pas à lire la boîte : .* port 993\./);
+    expect(await told("SENDING_UNREACHABLE")).toMatch(/pas à envoyer d&#39;e-mail : .* port 587\./);
   });
 
   it("shows again what was typed after a refusal, but for the password", async () => {

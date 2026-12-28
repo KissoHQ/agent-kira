@@ -101,7 +101,7 @@ describe("loadChannelPlans", () => {
       EMAIL_IMAP_HOST: "imap.gmail.com",
       EMAIL_IMAP_PORT: 993,
       EMAIL_SMTP_HOST: "smtp.gmail.com",
-      EMAIL_SMTP_PORT: 465,
+      EMAIL_SMTP_PORT: 587,
       EMAIL_SECURE: true,
       EMAIL_TRUSTED_AUTHSERV_ID: "mx.google.com",
       EMAIL_TRUST_LOCAL_SENDERS: false,

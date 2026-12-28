@@ -4,6 +4,7 @@ import {
   attachmentRetentionDays,
   loadAppDatabaseEnv,
   loadSealer,
+  mailPorts,
   originOnly,
   parseEnv,
   type Sealer,
@@ -52,7 +53,7 @@ const isLinkOrigin = (origin: string) =>
 // passwords. Optional. Apart from the EMAIL_ settings, which make the agent read and answer a mailbox.
 const mailerEnvSchema = z.object({
   WEB_SMTP_HOST: z.string().min(1),
-  WEB_SMTP_PORT: port.default(465),
+  WEB_SMTP_PORT: port.default(mailPorts.smtp),
   WEB_SMTP_USER: z.string().min(1),
   WEB_SMTP_PASSWORD: z.string().min(1),
   // Address the emails come from: the login of the mailbox when it is an address.

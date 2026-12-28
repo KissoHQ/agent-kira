@@ -9,7 +9,7 @@ import { useAppTestDatabase, useTestDatabase } from "@request-agent/core/testing
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { createWebApp, type WebAppOptions } from "./app.ts";
-import type { Email } from "./mailer.ts";
+import { type Email, UnconfirmedEmailError } from "./mailer.ts";
 import { maxRunningChecks, maxWaitingChecks } from "./password-checks.ts";
 import { accountLimits, linkRequestLimits } from "./sign-in-limiter.ts";
 
@@ -29,11 +29,8 @@ let failures: Error[];
 let background: Promise<void>[];
 let mailServerIsDown: boolean;
 
-// As nodemailer tells them.
-const unreachable = () =>
-  Object.assign(new Error("connect ECONNREFUSED"), { code: "ESOCKET", syscall: "connect" });
-const lostConnection = () =>
-  Object.assign(new Error("Connection closed unexpectedly"), { code: "ECONNECTION" });
+const unreachable = () => new Error("connect ECONNREFUSED");
+const lostConnection = () => new UnconfirmedEmailError(new Error("Connection closed"));
 // Every email given to the mail server, sent or not.
 let attempted: Email[];
 
@@ -564,6 +561,23 @@ describe("an invitation", () => {
 
     expect((await invite()).status).toBe(503);
     expect(await team()).not.toContain("n'arrive plus à envoyer");
+  });
+
+  it("is not even created when the mailbox does not work", async () => {
+    start({
+      accountMail: {
+        origin,
+        send: async (email) => void attempted.push(email),
+        check: () => Promise.reject(new Error("Invalid login")),
+      },
+    });
+
+    const answer = await invite();
+
+    expect(answer.status).toBe(503);
+    expect(await answer.text()).toContain("pas pu partir");
+    expect(await team()).not.toContain("Invitations en attente");
+    expect(attempted).toHaveLength(0);
   });
 
   it("shows a wrong mailbox as soon as the interface starts", async () => {

@@ -7,8 +7,8 @@ import {
   createMailer,
   isAddressRefused,
   isEmailRefused,
-  isNotSent,
   type MailerDelays,
+  UnconfirmedEmailError,
 } from "./mailer.ts";
 
 let server: Server | undefined;
@@ -21,8 +21,11 @@ interface Behaviour {
   // Asks to try again later this many times, when the email comes or before greeting.
   busyTimes?: number;
   busyGreetings?: number;
-  // Never says a word.
+  // Never says a word, or leaves before the first one.
   silent?: boolean;
+  leavesAtOnce?: boolean;
+  // Stops answering once this command came.
+  silentAfter?: "MAIL" | "DATA";
   // Takes the whole email, then says nothing or leaves.
   onceTaken?: "SILENT" | "LEAVES";
   // The answer to one command.
@@ -38,7 +41,10 @@ async function clearMailServer(
   let busyGreetings = options.busyGreetings ?? 0;
   const started = createServer((socket) => {
     let inBody = false;
-    if (options.silent === true) {
+    if (options.leavesAtOnce === true) {
+      socket.end();
+    }
+    if (options.silent === true || options.leavesAtOnce === true) {
       return;
     }
     if (busyGreetings > 0) {
@@ -57,6 +63,8 @@ async function clearMailServer(
         } else if (!inBody && options.onceTaken === undefined) {
           socket.write("250 ok\r\n");
         }
+      } else if (options.silentAfter !== undefined && text.startsWith(options.silentAfter)) {
+        return;
       } else if (options.refusal !== undefined && text.startsWith(options.refusal.command)) {
         socket.write(`${options.refusal.answer}\r\n`);
       } else if (text.startsWith("EHLO")) {
@@ -155,12 +163,46 @@ describe("createMailer", () => {
       .send(email)
       .catch((error: unknown) => error);
 
-    expect(isNotSent(failure)).toBe(true);
+    expect(failure).toBeInstanceOf(Error);
+    expect(failure).not.toBeInstanceOf(UnconfirmedEmailError);
+  });
+
+  it.each<[string, Behaviour]>([
+    ["leaves before a word", { leavesAtOnce: true }],
+    ["stops before the email", { silentAfter: "MAIL" }],
+    ["stops before the content", { silentAfter: "DATA" }],
+  ])("knows that nothing left when the server %s", async (_, behaviour) => {
+    const { port } = await clearMailServer(behaviour);
+
+    const failure = await createMailer(
+      { ...settings, port, allowClear: true },
+      { ...delays, sendMs: 1_000 },
+    )
+      .send(email)
+      .catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(Error);
+    expect(failure).not.toBeInstanceOf(UnconfirmedEmailError);
+  });
+
+  it("knows that nothing left when the server cannot prove who it is", async () => {
+    // Answers in clear on the port of TLS, as a wrong certificate would fail: before the email.
+    const { port, received } = await clearMailServer();
+    const failure = await createMailer({ ...settings, port, allowClear: false }, delays)
+      .send(email)
+      .catch((error: unknown) => error);
+
+    expect(received.join("")).not.toContain("DATA");
+    expect(failure).toBeInstanceOf(Error);
+    expect(failure).not.toBeInstanceOf(UnconfirmedEmailError);
   });
 
   it.each<[string, Behaviour["refusal"], boolean]>([
     ["the person", { command: "RCPT", answer: "550 5.1.1 no such user" }, true],
+    ["the person, without a reason", { command: "RCPT", answer: "550 no such user" }, true],
+    ["the person, at Exchange", { command: "RCPT", answer: "550 5.4.1 access denied" }, true],
     ["KIRA, told late", { command: "RCPT", answer: "553 5.7.1 sender not allowed" }, false],
+    ["KIRA, over its quota", { command: "RCPT", answer: "550 5.4.5 daily limit" }, false],
     ["KIRA", { command: "MAIL", answer: "550 5.7.1 sender not allowed" }, false],
   ])("tells a refused address of %s from the others", async (_, refusal, isPerson) => {
     const { port, received } = await clearMailServer({ refusal });
@@ -171,7 +213,7 @@ describe("createMailer", () => {
 
     expect(isAddressRefused(failure)).toBe(isPerson);
     expect(isEmailRefused(failure)).toBe(true);
-    expect(isNotSent(failure)).toBe(true);
+    expect(failure).not.toBeInstanceOf(UnconfirmedEmailError);
     // A refusal for good is not tried again.
     expect(received.join("").match(/MAIL FROM/g)).toHaveLength(1);
   });
@@ -185,7 +227,7 @@ describe("createMailer", () => {
       .catch((error: unknown) => error);
 
     expect(isEmailRefused(failure)).toBe(false);
-    expect(isNotSent(failure)).toBe(true);
+    expect(failure).not.toBeInstanceOf(UnconfirmedEmailError);
   });
 
   it.each(["SILENT", "LEAVES"] as const)(
@@ -201,7 +243,7 @@ describe("createMailer", () => {
         .catch((error: unknown) => error);
 
       expect(failure).toBeInstanceOf(Error);
-      expect(isNotSent(failure)).toBe(false);
+      expect(failure).toBeInstanceOf(UnconfirmedEmailError);
       expect(received.join("").match(/link\/abc/g)).toHaveLength(1);
     },
   );
@@ -229,7 +271,7 @@ describe("createMailer", () => {
       .send(email)
       .catch((error: unknown) => error);
 
-    expect(isNotSent(failure)).toBe(true);
+    expect(failure).not.toBeInstanceOf(UnconfirmedEmailError);
     expect(received.join("").match(/MAIL FROM/g)).toHaveLength(1);
   });
 

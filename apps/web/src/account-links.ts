@@ -15,7 +15,7 @@ import { z } from "zod";
 import { firstAdminEmail, newPasswordEmail, passwordChangedEmail } from "./account-emails.ts";
 import type { WebEnv as Env } from "./app.ts";
 import type { MailWatch } from "./mail-watch.ts";
-import { type Email, isNotSent, type Mailer } from "./mailer.ts";
+import { type Email, type Mailer, UnconfirmedEmailError } from "./mailer.ts";
 import type { CheckQueue } from "./password-checks.ts";
 import { createAttemptLimiter, linkRequestLimits } from "./sign-in-limiter.ts";
 import {
@@ -104,7 +104,7 @@ export async function sendOrWithdraw(
     return "SENT";
   } catch (error) {
     onError(error);
-    if (!isNotSent(error)) {
+    if (error instanceof UnconfirmedEmailError) {
       return "UNCONFIRMED";
     }
     await withdrawLink(db, token).catch(onError);
@@ -151,16 +151,14 @@ export function registerAccountLinks(app: Hono<Env>, deps: AccountLinksDependenc
     if (!email.success) {
       return render(c, linkRequestPage(kind, texts.INVALID_EMAIL), 400);
     }
-    // The same for every address: nothing could be sent to any of them.
+    // The same for every email: nothing could be sent to any of them.
     if (!(await deps.databaseAnswers())) {
       return render(c, linkRequestPage(kind, texts.UNAVAILABLE), 503);
     }
     if (!(await sender.answers())) {
       return render(c, linkRequestPage(kind, texts.MAIL_DOWN), 503);
     }
-    deps.audit(
-      `Link asked for ${JSON.stringify(email.data)} from ${deps.clientAddress(c)} (${kind})`,
-    );
+    deps.audit(`Link asked for ${JSON.stringify(email.data)} from ${deps.clientAddress(c)} (${kind})`);
     start(email.data);
     return render(c, linkSentPage(kind));
   }

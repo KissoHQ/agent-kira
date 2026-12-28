@@ -9,7 +9,11 @@ const email = { to: "dana@team.example", subject: "Lien", text: "Bonjour" };
 // The failures of nodemailer.
 const unreachable = Object.assign(new Error("connect ECONNREFUSED"), { syscall: "connect" });
 const refusalOf = (response: string) =>
-  Object.assign(new Error("Refused"), { command: "RCPT TO", responseCode: 550, response });
+  Object.assign(new Error("Refused"), {
+    command: "RCPT TO",
+    responseCode: Number(response.slice(0, 3)),
+    response,
+  });
 
 let now: number;
 let checks: number;
@@ -65,8 +69,11 @@ describe("watchMail", () => {
     expect(watch.failingSince()).toBeUndefined();
   });
 
-  it("keeps showing refused emails until one leaves, even if the server signs KIRA in", async () => {
-    sendFailure = refusalOf("553 5.7.1 sender not allowed");
+  it.each([
+    ["for good", "553 5.7.1 sender not allowed"],
+    ["for now", "452 4.5.3 too many emails"],
+  ])("keeps showing emails refused %s until one leaves, even if signed in", async (_, answer) => {
+    sendFailure = refusalOf(answer);
     await expect(watch.send(email)).rejects.toBe(sendFailure);
 
     expect(await watch.answers()).toBe(true);

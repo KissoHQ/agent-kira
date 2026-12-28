@@ -532,6 +532,10 @@ export function registerAdministration(app: Hono<AdminEnv>, deps: AdminDependenc
     if (refused !== undefined) {
       return showStaff(c, failure(refused), statusOf(refused));
     }
+    // Before anything exists: nothing could leave.
+    if (!(await accountMail.answers())) {
+      return showStaff(c, failure("NOT_SENT"), 503);
+    }
     const { email, role } = input.data;
     const token = await inviteStaff(db, input.data, c.get("staff").contactId);
     if (!token.ok) {

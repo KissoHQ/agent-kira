@@ -8,7 +8,6 @@ const comment = /^\s*#.*\n/gm;
 // an address has to stay short.
 export function slackAppLink(): string {
   const manifest = readFileSync(manifestFile, "utf8").replaceAll(comment, "");
-  const link = new URL("https://api.slack.com/apps?new_app=1");
-  link.searchParams.set("manifest_yaml", manifest);
-  return link.href;
+  // Not URLSearchParams, which writes the spaces as "+": the documentation of Slack shows them as "%20".
+  return `https://api.slack.com/apps?new_app=1&manifest_yaml=${encodeURIComponent(manifest)}`;
 }

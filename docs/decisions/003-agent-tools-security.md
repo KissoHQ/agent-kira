@@ -22,7 +22,16 @@ The fixed rules of the last option are kept before the model runs: the sender an
 
 The access rule is applied in a single place of the business core, to every read and write (OWASP API1:2023, Broken Object Level Authorization):
 
-- A contact reaches the requests of the projects they work on, and the requests they made. Being in the Slack workspace gives no right, since it can include external guests.
+- What a contact reaches depends on the channel they write from:
+
+  | Channel | Requests they reach                                                  | Why                                                                                                  |
+  | ------- | -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+  | Slack   | The requests they made, and those of the projects they work on       | The workspace of the team, where people follow the work of a project together                        |
+  | Email   | The requests they made                                               | A client writes for their own request: those of a colleague may hold what they did not mean to share |
+  | Widget  | The requests they made about the project of the site they write from | The person is there for this site: its page must not show what they do elsewhere                     |
+
+  So a colleague who answers in the email thread of a request gets a request of their own, which the team can link to the first one. The model that classifies their message reads only what they wrote in that thread, and what was answered to them. Being in the Slack workspace gives no right by itself, since it can include external guests.
+
 - A request the sender cannot reach answers "not found", like a request that does not exist. References such as `REQ-0042` are sequential and could otherwise be tried one by one.
 - Moving a request to another project requires working on that project.
 - The status of a request is only changed by a person.
@@ -34,9 +43,9 @@ PostgreSQL row-level security was considered. It would also protect a code path 
 The channel adapter decides whether the sender is verified, never the model:
 
 - **Slack:** the request signature (HMAC-SHA256 with the signing secret, at most five minutes old, compared in constant time), or the app token in Socket Mode.
-- **Email:** `dmarc=pass` in the `Authentication-Results` header added by the receiving mail provider, recognized by its own `authserv-id`. RFC 8601 warns that the same header can be forged when it comes from elsewhere. DMARC is required because it checks that the `From` domain matches the authenticated domain.
+- **Email:** `dmarc=pass` in the `Authentication-Results` header added by the receiving mail provider, recognized by its own `authserv-id`. RFC 8601 warns that the same header can be forged when it comes from elsewhere. DMARC is required because it checks that the `From` domain matches the authenticated domain. The agent also checks the signature of that domain itself (DKIM), so deceiving the reading of the header is not enough ([decision 006](006-email-connection.md)).
 
-A verified sender who is a known contact gets the thirteen tools, limited by the access rule: `search_knowledge_base` only reads the help articles of the projects they work on ([decision 010](010-knowledge-base.md)). Anyone else only gets `identify_contact`, `identify_project` and `create_request`: the message is filed and waits for a human review, and nothing existing is read or changed. The details of each check are implemented with each channel.
+A verified sender who is a known contact gets the thirteen tools on Slack, limited by the access rule, and all but `list_project_requests` by email and in the widget, where a list of the project would look complete when it is not: `search_knowledge_base` only reads the help articles of the projects they work on ([decision 010](010-knowledge-base.md)). Anyone else only gets `identify_contact`, `identify_project` and `create_request`: the message is filed and waits for a human review, and nothing existing is read or changed. The details of each check are implemented with each channel.
 
 ## Limits on the model
 
@@ -54,7 +63,7 @@ A verified sender who is a known contact gets the thirteen tools, limited by the
 
 ## Database rights
 
-The web interface connects with the `request_agent_app` role and the agent server with the `request_agent_server` role, both created by the migrations. `request_agent_app` can read, add and update rows, and delete only the links between projects, people and channels. `request_agent_server` gets only the tables and columns the agent needs, and nothing on the accounts of the team. Neither can empty a table, change the schema or change the history. The owner role is only used by the migrations, the maintenance commands and the demo data. Tested on PostgreSQL 18.6 with the project schema, and checked by the tests.
+The web interface connects with the `request_agent_app` role, the agent server with the `request_agent_server` role and the daily purge with the `request_agent_purge` role, all created by the migrations. `request_agent_app` can read, add and update rows, and delete only the links between projects, people and channels. `request_agent_server` gets only the tables and columns the agent needs, and nothing on the accounts of the team. `request_agent_purge` deletes the ended sessions and forgets the old files; it cannot read a message, and empties the old original payloads through a function of the database that shows none of them. None can empty a table, change the schema or change the history. The owner role is only used by the migrations, the maintenance commands and the demo data. Tested on PostgreSQL 18.6 with the project schema, and checked by the tests.
 
 ## Consequences
 

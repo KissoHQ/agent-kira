@@ -1,7 +1,7 @@
 import { ErrorCode } from "@slack/web-api";
 import { describe, expect, it } from "vitest";
 
-import { isPermanentSlackError } from "./errors.ts";
+import { isPermanentSlackError, isUnreadableHere } from "./errors.ts";
 
 // An error as @slack/web-api throws it when Slack answers with ok: false.
 const platformError = (error: string) =>
@@ -23,4 +23,21 @@ describe("isPermanentSlackError", () => {
     expect(isPermanentSlackError(new Error("fetch failed"))).toBe(false);
     expect(isPermanentSlackError(undefined)).toBe(false);
   });
+});
+
+describe("isUnreadableHere", () => {
+  it.each(["thread_not_found", "not_in_channel", "access_denied", "channel_is_limited_access"])(
+    "leaves a conversation that Slack refuses with %s",
+    (error) => {
+      expect(isUnreadableHere(platformError(error))).toBe(true);
+    },
+  );
+
+  // They concern every conversation: leaving them all would lose what was written there.
+  it.each(["invalid_auth", "ratelimited", "team_access_not_granted", "internal_error"])(
+    "tries again after %s",
+    (error) => {
+      expect(isUnreadableHere(platformError(error))).toBe(false);
+    },
+  );
 });

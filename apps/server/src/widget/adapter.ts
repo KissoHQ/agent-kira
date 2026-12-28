@@ -8,35 +8,20 @@ import {
   conversationOrigin,
   createRateLimiter,
   type Database,
-  listPendingReplies,
-  listUnhandledMessages,
   readConversation,
   storeInboundMessage,
   storeOutboundMessage,
-  type TurnInput,
   worksOnProjectByEmail,
 } from "@request-agent/core";
 import { type Context, Hono } from "hono";
-import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
+import { etag } from "hono/etag";
 import { z } from "zod";
 
-import type { HandledMessage } from "../agent/handle-message.ts";
 import { statusLabels } from "../agent/reply.ts";
-import {
-  createReplyDelivery,
-  createSerialQueue,
-  defaultRetryDelaysMs,
-  handleReliably,
-} from "../reliable-handling.ts";
-import {
-  createSlots,
-  createWaitingCounter,
-  maxConcurrentUploads,
-  maxWaitingUploads,
-  messageRate,
-  readRate,
-} from "./admission.ts";
+import { createInbox, type InboxOptions, type RetryDelays } from "../inbox.ts";
+import { createPlaces, maxSmallBytes, type Places, readRate } from "./admission.ts";
+import { announcedSize, receiveBody } from "./body.ts";
 import { type AcceptedFile, acceptFiles, maxFileBytes, maxFiles } from "./files.ts";
 import { type IdentitySecrets, verifyIdentity } from "./identity.ts";
 import { widgetScript } from "./script.ts";
@@ -46,10 +31,10 @@ export interface WidgetLogger {
   error(message: string, error: unknown): void;
 }
 
-export interface WidgetOptions {
+export interface WidgetOptions extends RetryDelays {
   db: Database;
   // Runs the agent on a stored message: handleMessage, bound to the agent and the classifier.
-  handle: (input: TurnInput) => Promise<HandledMessage>;
+  handle: InboxOptions<unknown>["handle"];
   // Origins of the applications allowed to embed the widget, such as https://portal.example.com.
   allowedOrigins: string[];
   // The secret of each project's application, which signs the identity of the person signed in.
@@ -63,17 +48,12 @@ export interface WidgetOptions {
   // Behind a reverse proxy, every request comes from the proxy: the address of the person is the
   // last one the proxy added to X-Forwarded-For. Only set it when such a proxy is in front.
   trustProxy?: boolean;
-  // Waits before handling a failed message again, after the first and second failures.
-  retryDelaysMs?: number[];
-  // Waits before writing an answer again when the database refused it.
-  sendRetryDelaysMs?: number[];
-  // Waits before handling again a message whose failure could not even be recorded.
-  unrecordedRetryDelayMs?: number;
   now?: () => Date;
+  onStop?: InboxOptions<unknown>["onStop"];
 }
 
 // The files, and the fields of a form, fit in this size.
-const maxBodyBytes = maxFiles * maxFileBytes + 64 * 1024;
+export const maxBodyBytes = maxFiles * maxFileBytes + 64 * 1024;
 
 // Sent as the subject of the message, which the classifier reads with the text.
 const subjects = {
@@ -82,15 +62,27 @@ const subjects = {
   EVOLUTION: "Demande d'évolution",
 } as const;
 
-const text = z.string().trim().min(1).max(5000);
+// Forms send each line break as two characters, and the widget counts one: the limit would refuse a
+// message the widget accepted.
+const text = z
+  .string()
+  .transform((value) => value.replaceAll("\r\n", "\n"))
+  .pipe(z.string().trim().min(1).max(5000));
 // The signature of the application, sent with every message of a person signed in.
 const signatureFields = {
   expires: z.coerce.number().int().optional(),
   signature: z.string().optional(),
 };
+// A secret the browser draws for each message, and sends again with it when the connection was lost
+// before the answer: the message is then recognized instead of being received twice.
+const messageKey = z
+  .string()
+  .regex(/^[0-9a-f]{64}$/)
+  .default(() => randomBytes(32).toString("hex"));
 const newMessageForm = z.object({
   kind: z.enum(["QUESTION", "BUG", "EVOLUTION"]),
   text,
+  id: messageKey,
   email: z.string().trim().toLowerCase().pipe(z.email().max(254)),
   ...signatureFields,
   // Set by the application that embeds the widget: a project with a widget channel.
@@ -101,16 +93,32 @@ const newMessageForm = z.object({
     .regex(/^[A-Z][A-Z0-9]{1,9}$/)
     .optional(),
 });
-const replyForm = z.object({ text, ...signatureFields });
+const replyForm = z.object({ text, id: messageKey, ...signatureFields });
 
-// A conversation is reached only with its token, which only the browser that opened it holds.
+const scriptPath = "/widget/widget.js";
+
+// The signed identity of the person, also sent apart from the message: it gives them a place among the
+// people the applications know before the message is read. It never makes a message verified.
+export const identityHeader = "X-Widget-Identity";
+const identityFields = z.object({
+  email: z.string().trim().toLowerCase(),
+  project: z.string().trim().toUpperCase(),
+  expires: z.coerce.number().int(),
+  signature: z.string(),
+});
+
+// A conversation is reached only with its token, which only the browser that opened it holds. It comes in
+// a header: an address is written in the logs of the proxies.
+export const conversationHeader = "X-Widget-Conversation";
 const conversationToken = z.string().regex(/^[\w-]{43}$/);
+// The script of the version before kept the token in the address. A page open during the update keeps
+// this script until it is loaded again: these routes answer it, and the next version removes them.
+const earlierConversation = "/widget/conversations/:token";
+const tokenFrom = (c: Context) =>
+  conversationToken.safeParse(c.req.header(conversationHeader) ?? c.req.param("token"));
 // A conversation without a message for this long is closed to its token, so a token left in a
 // browser or copied somewhere stops working. The requests themselves stay, for the team.
 export const conversationLifetimeMs = 90 * 24 * 60 * 60 * 1000;
-// A message whose handling could not even be recorded, such as while the database is down, is
-// tried again after this delay, until the database answers.
-export const unrecordedRetryDelayMs = 5 * 60 * 1000;
 // Once the files seem to fill the quota, the folder is measured again at most this often, so files
 // deleted meanwhile, such as by an erasure, give their room back without a restart.
 export const quotaRecountIntervalMs = 60 * 1000;
@@ -120,29 +128,61 @@ export const quotaRecountIntervalMs = 60 * 1000;
 const rawSchema = z.object({ verified: z.boolean(), project: z.string().nullable() });
 type WidgetRaw = z.infer<typeof rawSchema>;
 
+// What the agent needs of a stored message to handle it and to answer it.
+interface WidgetMessage extends WidgetRaw {
+  externalId: string;
+  conversation: string;
+}
+
 // Only a hash of the token is stored, so a copy of the database does not open the conversations.
 const externalIdOf = (token: string) => createHash("sha256").update(token).digest("hex");
+// The token of the conversation a first message opens, the same when the message is sent again. Only
+// the browser that drew the key of the message can know it: the key itself is never stored.
+const tokenOf = (key: string) =>
+  createHash("sha256").update(`conversation:${key}`).digest("base64url");
+const messageIdOf = (conversation: string, key: string) =>
+  createHash("sha256").update(`${conversation}:${key}`).digest("hex");
 
 const invalidMessage = "Le message est incomplet, ou un fichier n'est pas accepté.";
 
 // What the Node.js server of Hono gives each request: the socket it arrived on.
 type Env = { Bindings: { incoming?: { socket: { remoteAddress?: string } } } };
 
+const tooLarge = "Les fichiers sont trop volumineux : 3 fichiers de 5 Mo au plus.";
+
 const busy = "Le service reçoit beaucoup de demandes. Merci de réessayer plus tard.";
+
+// The place of a waiting message. The sender is null for a message left by the last run.
+interface Place {
+  among: Places;
+  sender: string | null;
+}
 
 // Bytes taken by the files already in the folder, or 0 before the first file.
 async function folderSize(folder: string): Promise<number> {
-  const names = await readdir(folder).catch((error: unknown) => {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
-      return [];
-    }
-    throw error;
-  });
-  const sizes = await Promise.all(names.map(async (name) => (await stat(join(folder, name))).size));
+  const names = await unlessGone(readdir(folder), []);
+  const sizes = await Promise.all(
+    names.map(async (name) => (await unlessGone(stat(join(folder, name)), { size: 0 })).size),
+  );
   return sizes.reduce((total, size) => total + size, 0);
 }
 
-function fail(c: Context<Env>, status: 400 | 404 | 413 | 429 | 500 | 503, error: string) {
+// The folder does not exist before the first file, and the purge may delete one meanwhile.
+async function unlessGone<Found, Gone>(
+  reading: Promise<Found>,
+  ifGone: Gone,
+): Promise<Found | Gone> {
+  try {
+    return await reading;
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+      return ifGone;
+    }
+    throw error;
+  }
+}
+
+function fail(c: Context<Env>, status: 400 | 404 | 408 | 413 | 429 | 500 | 503, error: string) {
   return c.json({ error }, status);
 }
 
@@ -171,24 +211,14 @@ function all(value: unknown): unknown[] {
 }
 
 // The widget channel: an HTTP API for the script embedded in the applications. A message is stored,
-// then handled by the agent one at a time, and the answer is read with the conversation.
+// then handled by the agent in their turn (see inbox.ts), and the answer is read with the conversation.
 export async function createWidgetApp(options: WidgetOptions) {
   const { db, logger } = options;
   const now = options.now ?? (() => new Date());
-  const queue = createSerialQueue((error) => {
-    logger.error("A widget task failed", error);
-  });
-  const deliver = createReplyDelivery(db, queue, logger, options.sendRetryDelaysMs);
   const trustProxy = options.trustProxy ?? false;
-  const messageLimiter = createRateLimiter(messageRate);
   const readLimiter = createRateLimiter(readRate);
-  // Messages left unhandled by a restart wait too: they are counted from the start.
-  const unhandledAtStart = await listUnhandledMessages(db, "WIDGET").catch((error: unknown) => {
-    logger.error("Unhandled widget messages could not be resumed", error);
-    return [];
-  });
-  const waiting = createWaitingCounter(unhandledAtStart.length);
-  const uploads = createSlots(maxConcurrentUploads, maxWaitingUploads);
+  const known = createPlaces();
+  const strangers = createPlaces();
   const isOver = (lastMessageAt: Date) =>
     now().getTime() - lastMessageAt.getTime() >= conversationLifetimeMs;
   let storedBytes = await folderSize(options.attachmentsDir);
@@ -215,64 +245,63 @@ export async function createWidgetApp(options: WidgetOptions) {
     return worksOnProjectByEmail(db, email, project);
   }
 
-  // Writes the answer kept with a handled message into its conversation, where the widget reads it,
-  // again later if the database refuses it.
-  function answer(storedMessageId: string, conversation: string, externalId: string, body: string) {
-    return deliver({
-      messageId: storedMessageId,
-      send: async () => {
-        await reply(conversation, externalId, body);
-        return undefined;
-      },
-      record: () => Promise.resolve(),
-    });
-  }
+  // The place each waiting message holds.
+  const held = new Map<string, Place>();
 
-  async function reply(conversation: string, messageId: string, body: string): Promise<void> {
-    await storeOutboundMessage(db, {
-      channel: "WIDGET",
-      conversationExternalId: conversation,
-      externalId: randomUUID(),
-      sender: "agent",
-      bodyText: body,
-      raw: {},
-      sentAt: now(),
-      inReplyTo: messageId,
-    });
-  }
+  const inbox = createInbox<WidgetMessage>({
+    ...options,
+    channel: "WIDGET",
+    read: ({ raw, externalId, conversationExternalId: conversation }) => {
+      const { success, data } = rawSchema.safeParse(raw);
+      return success ? { ...data, externalId, conversation } : undefined;
+    },
+    // Decided when the message arrived. A verified person is a contact of the project.
+    identify: ({ verified }) =>
+      Promise.resolve({ trust: verified ? "VERIFIED" : "UNVERIFIED", isKnown: verified }),
+    channelAddress: ({ project }) => project,
+    // Writes the answer into the conversation, where the widget reads it.
+    answer: ({ message, reply }) => {
+      // The same at each attempt, so an answer is never written twice.
+      const externalId = randomUUID();
+      return Promise.resolve({
+        send: async () => {
+          await storeOutboundMessage(db, {
+            channel: "WIDGET",
+            conversationExternalId: message.conversation,
+            externalId,
+            sender: "agent",
+            bodyText: reply,
+            raw: {},
+            sentAt: now(),
+            inReplyTo: message.externalId,
+          });
+          return undefined;
+        },
+      });
+    },
+    // An email typed by a stranger proves nothing. Unknown for a message left by a restart.
+    networkAddress: (messageId) => held.get(messageId)?.sender ?? undefined,
+    // Gives back the place of the message among the waiting ones.
+    onHandled: (messageId) => {
+      const place = held.get(messageId);
+      if (place !== undefined) {
+        held.delete(messageId);
+        place.among.waiting.release(place.sender);
+      }
+    },
+  });
 
-  // Handles a message, then gives back its place among the waiting ones, unless it waits again.
-  async function process(
-    input: TurnInput,
-    conversation: string,
-    externalId: string,
-    address: string | null,
-  ) {
-    try {
-      const outcome = await handleReliably(
-        db,
-        options.handle,
-        input,
-        options.retryDelaysMs ?? defaultRetryDelaysMs,
-      );
-      if (outcome.kind === "retry") {
-        logger.error(`Widget message ${externalId} will be handled again`, outcome.error);
-        queue.later(outcome.delayMs, () => process(input, conversation, externalId, address));
-        return;
-      }
-      waiting.release(address);
-      if (outcome.reply !== null) {
-        await answer(input.messageId, conversation, externalId, outcome.reply);
-      }
-    } catch (error) {
-      // Nothing could be recorded, so the message is still unhandled: it keeps its place and is
-      // tried again later, instead of waiting for a restart while its sender sees no answer.
-      logger.error(`Widget message ${externalId} could not be handled, tried again later`, error);
-      queue.later(options.unrecordedRetryDelayMs ?? unrecordedRetryDelayMs, () =>
-        process(input, conversation, externalId, address),
-      );
+  // Messages left unhandled by a restart wait too. They count among those of strangers, so a person
+  // the applications know is let in.
+  async function countResumed(): Promise<void> {
+    // One received meanwhile already has its place.
+    const messageIds = (await inbox.resumed).filter((messageId) => !held.has(messageId));
+    strangers.waiting.add(messageIds.length);
+    for (const messageId of messageIds) {
+      held.set(messageId, { among: strangers, sender: null });
     }
   }
+  void countResumed();
 
   async function saveFiles(files: AcceptedFile[]) {
     if (files.length > 0) {
@@ -320,8 +349,9 @@ export async function createWidgetApp(options: WidgetOptions) {
     files: AcceptedFile[],
   ) {
     const attachments = await saveFiles(files);
+    const removeSaved = () => removeFiles(attachments.map((file) => file.storageRef));
     try {
-      return await storeInboundMessage(db, {
+      const stored = await storeInboundMessage(db, {
         channel: "WIDGET",
         conversationExternalId: conversation,
         externalId,
@@ -332,8 +362,13 @@ export async function createWidgetApp(options: WidgetOptions) {
         sentAt: now(),
         attachments,
       });
+      if (!stored.isNew) {
+        // Sent again: the files of the first time are kept.
+        await removeSaved();
+      }
+      return stored;
     } catch (error) {
-      await removeFiles(attachments.map((file) => file.storageRef));
+      await removeSaved();
       throw error;
     }
   }
@@ -360,7 +395,7 @@ export async function createWidgetApp(options: WidgetOptions) {
   // A message that will be stored and handled: the place it took among the waiting ones is given
   // back if it ends up not stored.
   interface Ticket {
-    address: string;
+    place: Place;
     queued: boolean;
   }
 
@@ -369,6 +404,7 @@ export async function createWidgetApp(options: WidgetOptions) {
     c: Context<Env>,
     ticket: Ticket,
     token: string,
+    key: string,
     message: { text: string; subject: string | null; sender: string; raw: WidgetRaw },
     files: AcceptedFile[],
   ) {
@@ -387,32 +423,46 @@ export async function createWidgetApp(options: WidgetOptions) {
       );
     }
     const conversation = externalIdOf(token);
-    const externalId = randomUUID();
+    const externalId = messageIdOf(conversation, key);
     let stored: Awaited<ReturnType<typeof storeInboundMessage>>;
     try {
       stored = await storeWithFiles(conversation, externalId, message, files);
-      storedBytes += bytes;
+      storedBytes += stored.isNew ? bytes : 0;
     } finally {
       reservedBytes -= bytes;
     }
-    const input: TurnInput = {
-      messageId: stored.messageId,
-      trust: message.raw.verified ? "VERIFIED" : "UNVERIFIED",
-      channelAddress: message.raw.project,
-    };
-    queue.push(() => process(input, conversation, externalId, ticket.address));
+    if (!stored.isNew) {
+      return c.json({ conversation: token }, 202);
+    }
+    held.set(stored.messageId, ticket.place);
+    inbox.accept(stored.messageId, message.sender);
     ticket.queued = true;
     return c.json({ conversation: token }, 202);
   }
 
-  // Lets a new message in when its sender has not written too much, a place is free among the
-  // waiting messages, and few files are being received. The body is read only after that.
+  // Where a message waits: a person an application vouches for is counted by their email, since a
+  // whole company can share one address, and anyone else by their address.
+  async function placeFor(c: Context<Env>): Promise<Place & { sender: string }> {
+    const fields = Object.fromEntries(new URLSearchParams(c.req.header(identityHeader) ?? ""));
+    const { success, data } = identityFields.safeParse(fields);
+    return success && (await isVerified(data))
+      ? { among: known, sender: data.email }
+      : { among: strangers, sender: clientAddress(c, trustProxy) };
+  }
+
+  // Lets a new message in when it is not too large, its sender has not written too much, a place is
+  // free among the waiting messages, and few files are being received. The body is read only after.
   async function admit(
     c: Context<Env>,
     receiveMessage: (ticket: Ticket) => Promise<Response>,
   ): Promise<Response> {
-    const address = clientAddress(c, trustProxy);
-    const rate = messageLimiter.take(address);
+    const size = announcedSize(c.req.raw.headers);
+    if (size !== undefined && size > maxBodyBytes) {
+      return fail(c, 413, tooLarge);
+    }
+    const place = await placeFor(c);
+    const { among, sender } = place;
+    const rate = among.rate.take(sender);
     if (!rate.allowed) {
       return tooMany(
         c,
@@ -420,26 +470,47 @@ export async function createWidgetApp(options: WidgetOptions) {
         "Vous avez envoyé beaucoup de messages. Merci de réessayer plus tard.",
       );
     }
-    const refusal = waiting.take(address);
+    const refusal = among.waiting.take(sender);
     if (refusal === "QUEUE_FULL") {
       return fail(c, 503, busy);
     }
-    if (refusal === "TOO_MANY_FOR_ADDRESS") {
+    if (refusal === "TOO_MANY_FOR_SENDER") {
       return fail(
         c,
         429,
         "Vos messages précédents sont en cours de traitement. Merci d'attendre leur réponse.",
       );
     }
-    const ticket: Ticket = { address, queued: false };
+    const ticket: Ticket = { place, queued: false };
     try {
-      const received = await uploads.run(() => receiveMessage(ticket));
+      if (size !== undefined && size <= maxSmallBytes) {
+        return await receiveMessage(ticket);
+      }
+      const received = await among.uploads.run(() => receiveMessage(ticket));
       return received === undefined ? fail(c, 503, busy) : received.value;
     } finally {
       if (!ticket.queued) {
-        waiting.release(address);
+        among.waiting.release(sender);
       }
     }
+  }
+
+  // The fields of the form, or the answer to a form that could not be received.
+  async function readForm(c: Context<Env>): Promise<Record<string, unknown> | Response> {
+    const body = await receiveBody(c.req.raw, maxBodyBytes);
+    if (body === "TOO_LARGE") {
+      return fail(c, 413, tooLarge);
+    }
+    if (body === "TOO_SLOW" || body === "CUT") {
+      return fail(
+        c,
+        408,
+        "L'envoi est trop lent ou a été interrompu. Réessayez, sans fichier ou avec un fichier plus petit.",
+      );
+    }
+    c.req.raw = new Request(c.req.url, { method: "POST", headers: c.req.raw.headers, body });
+    // Not a form at all.
+    return c.req.parseBody({ all: true }).catch(() => fail(c, 400, invalidMessage));
   }
 
   const app = new Hono<Env>();
@@ -453,22 +524,25 @@ export async function createWidgetApp(options: WidgetOptions) {
     "/widget/*",
     cors({ origin: options.allowedOrigins, allowMethods: ["GET", "POST"], maxAge: 600 }),
   );
-  app.use(
-    "/widget/*",
-    bodyLimit({
-      maxSize: maxBodyBytes,
-      onError: (c) => fail(c, 413, "Les fichiers sont trop volumineux."),
-    }),
-  );
 
-  app.get("/widget/widget.js", (c) =>
+  // The conversations are private: no browser or proxy keeps them. A browser keeps the script, and asks
+  // each time whether it changed, so it always speaks with this version of the server.
+  app.use("/widget/*", async (c, next) => {
+    await next();
+    c.header("Cache-Control", c.req.path === scriptPath ? "no-cache" : "no-store");
+  });
+
+  app.get(scriptPath, etag(), (c) =>
     c.body(widgetScript, 200, { "Content-Type": "text/javascript; charset=utf-8" }),
   );
 
   app.post("/widget/messages", (c) => admit(c, (ticket) => receiveNew(c, ticket)));
 
   async function receiveNew(c: Context<Env>, ticket: Ticket): Promise<Response> {
-    const body = await c.req.parseBody({ all: true });
+    const body = await readForm(c);
+    if (body instanceof Response) {
+      return body;
+    }
     const form = newMessageForm.safeParse(body);
     const files = await acceptFiles(all(body.files));
     if (!form.success || files === undefined) {
@@ -480,7 +554,8 @@ export async function createWidgetApp(options: WidgetOptions) {
     return receive(
       c,
       ticket,
-      randomBytes(32).toString("base64url"),
+      tokenOf(form.data.id),
+      form.data.id,
       {
         text: form.data.text,
         subject: subjects[form.data.kind],
@@ -491,12 +566,12 @@ export async function createWidgetApp(options: WidgetOptions) {
     );
   }
 
-  app.post("/widget/conversations/:token/messages", (c) =>
+  app.on("POST", ["/widget/conversation/messages", `${earlierConversation}/messages`], (c) =>
     admit(c, (ticket) => receiveReply(c, ticket)),
   );
 
   async function receiveReply(c: Context<Env>, ticket: Ticket): Promise<Response> {
-    const token = conversationToken.safeParse(c.req.param("token"));
+    const token = tokenFrom(c);
     const origin = token.success
       ? await conversationOrigin(db, "WIDGET", externalIdOf(token.data))
       : undefined;
@@ -504,7 +579,10 @@ export async function createWidgetApp(options: WidgetOptions) {
     if (!token.success || origin === undefined || !raw.success || isOver(origin.lastMessageAt)) {
       return fail(c, 404, "Cette conversation est introuvable.");
     }
-    const body = await c.req.parseBody({ all: true });
+    const body = await readForm(c);
+    if (body instanceof Response) {
+      return body;
+    }
     const form = replyForm.safeParse(body);
     const files = await acceptFiles(all(body.files));
     if (!form.success || files === undefined) {
@@ -525,6 +603,7 @@ export async function createWidgetApp(options: WidgetOptions) {
       c,
       ticket,
       token.data,
+      form.data.id,
       {
         text: form.data.text,
         subject: null,
@@ -535,12 +614,12 @@ export async function createWidgetApp(options: WidgetOptions) {
     );
   }
 
-  app.get("/widget/conversations/:token", async (c) => {
+  app.on("GET", ["/widget/conversation", earlierConversation], async (c) => {
     const rate = readLimiter.take(clientAddress(c, trustProxy));
     if (!rate.allowed) {
       return tooMany(c, rate, busy);
     }
-    const token = conversationToken.safeParse(c.req.param("token"));
+    const token = tokenFrom(c);
     const thread = token.success
       ? await readConversation(db, "WIDGET", externalIdOf(token.data))
       : undefined;
@@ -560,26 +639,5 @@ export async function createWidgetApp(options: WidgetOptions) {
     });
   });
 
-  // Answers kept but not written yet are written first, then the messages stored before a restart
-  // but never handled are handled, in their order.
-  const pending = await listPendingReplies(db, "WIDGET").catch((error: unknown) => {
-    logger.error("Pending widget answers could not be resumed", error);
-    return [];
-  });
-  for (const stored of pending) {
-    queue.push(() =>
-      answer(stored.messageId, stored.conversationExternalId, stored.externalId, stored.reply),
-    );
-  }
-  for (const stored of unhandledAtStart) {
-    const raw = rawSchema.safeParse(stored.raw);
-    const input: TurnInput = {
-      messageId: stored.messageId,
-      trust: raw.success && raw.data.verified ? "VERIFIED" : "UNVERIFIED",
-      channelAddress: raw.success ? raw.data.project : null,
-    };
-    queue.push(() => process(input, stored.conversationExternalId, stored.externalId, null));
-  }
-
-  return { app, idle: queue.idle };
+  return { app, idle: () => inbox.idle() };
 }

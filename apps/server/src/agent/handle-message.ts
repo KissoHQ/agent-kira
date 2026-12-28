@@ -1,22 +1,28 @@
 import {
+  cutText,
   addMessageToRequest,
   type AgentLimit,
   type AgentTurnRequest,
   type AgentTurnResult,
   assessDuplicate,
   type ClassifiedTurn,
+  defaultTimeZone,
   type Classifier,
   classifyTurn,
   type Database,
   describeContact,
   describeProject,
   type DuplicateJudge,
+  type Embedder,
   explainForModel,
   fileUnhandledMessage,
   findRequest,
+  followedReference,
   forwardToTeam,
+  isFollowUpType,
   isMessageFiled,
   isNotARequest,
+  linkSimilarRequest,
   maxAnswerRetries,
   parseReference,
   prepareTurn,
@@ -28,7 +34,8 @@ import {
 
 import { type AnswerContext, answerProblems, toPlainText } from "./answer-check.ts";
 import type { AgentClient } from "./client.ts";
-import { composeReply, filedForReviewReply } from "./reply.ts";
+import { linkSources, namesIn } from "./links.ts";
+import { composeReply, filedForReviewReply, questionOfTheSystem } from "./reply.ts";
 
 // The length of a question passed to the team when the system forwards the message itself.
 const forwardedQuestionLength = 500;
@@ -36,14 +43,21 @@ const forwardedQuestionLength = 500;
 export interface HandlingSettings {
   classify: Classifier;
   judgeDuplicate: DuplicateJudge;
+  // Compares the meaning of the requests, to find those about the same problem in other words.
+  embedder: Embedder;
   reviewThreshold: number;
   // Longest run of the agent on one message, all its calls and its rewrite included. A model that
   // stops answering would otherwise hold the queue of its channel forever. The run then ends like
   // at the step limit: what the tools did stays, and code writes the answer and files the message
   // for a person.
   agentTimeoutMs: number;
+  // Where the day is told. Europe/Paris by default.
+  timeZone?: string;
   // Told how each run of the agent ended, to report the runs a limit cut.
   onAgentRun?: (run: AgentRun) => void;
+  // Told when a new request could not be compared with the others, by meaning or at all: it is filed
+  // and its sender answered all the same, but the team may have to find a duplicate itself.
+  onComparisonFailed?: (messageId: string, error: unknown) => void;
   // Told when the session of a handled message could not be ended: the agent keeps it until its
   // own timeout, and the message is answered all the same.
   onSessionNotEnded?: (messageId: string, error: unknown) => void;
@@ -75,37 +89,50 @@ function asksAQuestion(text: string): boolean {
   return /\?(\s|$)/.test(text);
 }
 
+// The day as YYYY-MM-DD, the usual form in Sweden.
+export const dayIn = (timeZone: string, now = new Date()) =>
+  new Intl.DateTimeFormat("sv-SE", { dateStyle: "short", timeZone }).format(now);
+
 // Information computed by code before the model runs, given to it so it does not spend a step on
 // each. The codes of the database are given in plain words, like the results of the tools.
-async function describeTurn(db: Database, turn: ClassifiedTurn): Promise<string> {
+async function describeTurn(db: Database, turn: ClassifiedTurn, timeZone: string) {
   const linked = await findRequest(db, turn, {});
+  const reference = followedReference(turn);
+  const followed = reference === undefined ? undefined : await findRequest(db, turn, { reference });
   const { classification } = turn;
-  const information = {
-    today: new Date().toISOString().slice(0, 10),
+  return {
+    today: dayIn(timeZone),
     sender: await describeContact(db, turn),
     project: await describeProject(db, turn),
     classification: {
       type: classification.type,
       priority: classification.priority,
-      confidence: Number(classification.confidence.toFixed(2)),
+      // Rounded down, so it never looks above the threshold.
+      confidence: Math.floor(classification.confidence * 1000) / 1000,
       reviewThreshold: turn.reviewThreshold,
     },
     requestLinkedToConversation: linked.ok ? explainForModel(linked.value) : null,
-    // An open request the message may repeat: create_request then adds the message to it.
+    // The request that a follow-up continues, when the conversation has none.
+    requestFollowedUp: followed?.ok === true ? explainForModel(followed.value) : null,
+    // A request of the sender that the message may be about: create_request then adds the message to
+    // it, or files a new one linked to it.
     possibleDuplicate: turn.duplicate,
     referencesInMessage: [...new Set(referencesIn(turn.messageText))],
   };
-  return `Information computed by the system for the message to handle. It is reliable:\n${JSON.stringify(information, null, 2)}`;
 }
 
 // The requests an answer may name: those in the information given to the model, in the message,
 // or returned by a tool. Tools only return requests the sender may reach.
 function answerContext(
-  system: string,
-  messageText: string,
+  { information: system, turn }: AgentTurnRequest,
   outcomes: ToolOutcome[],
+  names: string[],
 ): AnswerContext {
-  const seen = [system, messageText, JSON.stringify(outcomes.map((outcome) => outcome.result))];
+  const seen = [
+    system,
+    turn.messageText,
+    JSON.stringify(outcomes.map((outcome) => outcome.result)),
+  ];
   const knownReferences = new Set(
     seen
       .flatMap(referencesIn)
@@ -114,32 +141,32 @@ function answerContext(
   );
   const forwarded = outcomes.some((o) => o.tool === "forward_to_team" && o.result.ok);
   const inProgress = seen.some((text) => /IN_PROGRESS|in progress: the team/.test(text));
-  return { knownReferences, forwarded, inProgress };
+  return {
+    knownReferences,
+    forwarded,
+    inProgress,
+    linkSources: linkSources(turn, outcomes, names),
+  };
 }
 
-// Types of a message about a request already made, which belongs with that request.
-const followUpTypes = new Set<ClassifiedTurn["classification"]["type"]>([
-  "FOLLOW_UP",
-  "STATUS_REQUEST",
-]);
-
-// Types of a message that only asks something, which needs no request of its own once answered.
-const questionTypes = new Set<ClassifiedTurn["classification"]["type"]>([
-  "STATUS_REQUEST",
-  "OTHER",
-]);
+// A message that only asks something needs no request of its own once answered. One that asks nothing
+// and that the classifier is not sure of may still need a person, whatever the model answered.
+const onlyAsks = ({ classification, messageText }: ClassifiedTurn): boolean =>
+  classification.type === "STATUS_REQUEST" ||
+  (classification.type === "OTHER" && asksAQuestion(messageText));
 
 // A follow-up that the agent answered without filing it is added by code to the request of its
-// conversation, so that request keeps every message about it.
+// conversation, or to the one the classifier found, so that request keeps every message about it.
 async function keepFollowUp(db: Database, turn: ClassifiedTurn): Promise<ToolOutcome | undefined> {
-  if (!followUpTypes.has(turn.classification.type)) {
+  if (!isFollowUpType(turn.classification.type)) {
     return undefined;
   }
   const linked = await findRequest(db, turn, {});
-  if (!linked.ok) {
+  const reference = linked.ok ? linked.value.request.reference : followedReference(turn);
+  if (reference === undefined) {
     return undefined;
   }
-  const result = await addMessageToRequest(db, turn, { reference: linked.value.request.reference });
+  const result = await addMessageToRequest(db, turn, { reference });
   return { tool: "add_message_to_request", result };
 }
 
@@ -156,6 +183,21 @@ function askedForDetails(outcomes: ToolOutcome[]): boolean {
   return outcomes.some((o) => o.tool === "request_clarification" && o.result.ok);
 }
 
+// That question is checked like an answer. Nobody writes it again: code asks its own instead.
+function withCheckedQuestion(
+  outcome: ToolOutcome,
+  { project }: ClassifiedTurn,
+  context: AnswerContext,
+): ToolOutcome {
+  if (outcome.tool !== "request_clarification") {
+    return outcome;
+  }
+  const question = toPlainText(outcome.question);
+  return answerProblems(question, context).length === 0
+    ? { ...outcome, question }
+    : { ...outcome, question: questionOfTheSystem(project.status === "identified") };
+}
+
 function wasForwarded(outcomes: ToolOutcome[]): boolean {
   return outcomes.some((o) => o.tool === "forward_to_team" && o.result.ok);
 }
@@ -170,7 +212,7 @@ async function forwardUnanswered(
   if (!asksAQuestion(turn.messageText) || askedForDetails(outcomes) || wasForwarded(outcomes)) {
     return;
   }
-  const question = turn.messageText.slice(0, forwardedQuestionLength);
+  const question = cutText(turn.messageText, forwardedQuestionLength);
   outcomes.push({ tool: "forward_to_team", result: await forwardToTeam(db, turn, { question }) });
 }
 
@@ -187,6 +229,25 @@ function finalReply(
     : `${answer}\n\n${filedForReviewReply(filedBySystem.reference)}`;
 }
 
+// Tells the team when someone else already reported the same problem. Neither the model that writes
+// the answer nor the sender knows it. A failure never handles the message again.
+async function compareWithOthers(
+  db: Database,
+  turn: ClassifiedTurn,
+  { judgeDuplicate, embedder, onComparisonFailed }: HandlingSettings,
+): Promise<void> {
+  const failed = (error: unknown) => onComparisonFailed?.(turn.messageId, error);
+  try {
+    await linkSimilarRequest(db, turn, {
+      judge: judgeDuplicate,
+      embedder,
+      onEmbedderError: failed,
+    });
+  } catch (error) {
+    failed(error);
+  }
+}
+
 interface AgentAnswer {
   // The answer of the model that passed the check, or empty when none did.
   answer: string;
@@ -200,6 +261,7 @@ interface AgentAnswer {
 async function agentAnswer(
   agent: AgentClient,
   request: AgentTurnRequest,
+  names: string[],
   deadline: number,
 ): Promise<AgentAnswer> {
   let result = await agent.handle(request);
@@ -208,10 +270,12 @@ async function agentAnswer(
     if (result.answer === "" || result.cutBy !== null) {
       return { answer: "", result, rejectedAnswers };
     }
-    const context = answerContext(request.information, request.turn.messageText, result.outcomes);
-    const problems = answerProblems(result.answer, context);
+    const context = answerContext(request, result.outcomes, names);
+    // The check reads the text as it is sent: marks inside a word would hide it.
+    const answer = toPlainText(result.answer);
+    const problems = answerProblems(answer, context);
     if (problems.length === 0) {
-      return { answer: toPlainText(result.answer), result, rejectedAnswers };
+      return { answer, result, rejectedAnswers };
     }
     rejectedAnswers += 1;
     const remainingMs = deadline - Date.now();
@@ -246,15 +310,17 @@ export async function handleMessage(
   if (isNotARequest(turn) && !asksAQuestion(turn.messageText)) {
     return { reply: null, filedBySystem: false };
   }
+  const information = await describeTurn(db, turn, settings.timeZone ?? defaultTimeZone);
+  const names = namesIn(information);
   const request: AgentTurnRequest = {
     turn,
-    information: await describeTurn(db, turn),
+    information: `Information computed by the system for the message to handle. It is reliable:\n${JSON.stringify(information, null, 2)}`,
     text: wrapUntrusted(turn.messageText),
     timeoutMs: settings.agentTimeoutMs,
   };
   let run: AgentAnswer;
   try {
-    run = await agentAnswer(agent, request, Date.now() + settings.agentTimeoutMs);
+    run = await agentAnswer(agent, request, names, Date.now() + settings.agentTimeoutMs);
   } finally {
     // The agent then deletes what it stored about the message, the database keeps it.
     await agent.end(turn.messageId).catch((error: unknown) => {
@@ -262,7 +328,8 @@ export async function handleMessage(
     });
   }
   const { answer, result, rejectedAnswers } = run;
-  const outcomes = [...result.outcomes];
+  const context = answerContext(request, result.outcomes, names);
+  const outcomes = result.outcomes.map((outcome) => withCheckedQuestion(outcome, turn, context));
   settings.onAgentRun?.({
     messageId: turn.messageId,
     modelCalls: result.modelCalls,
@@ -282,12 +349,12 @@ export async function handleMessage(
   // A message still filed under no request is filed for a person, so none is lost, unless it only
   // asked a question that got its answer.
   const answeredQuestion =
-    answer !== "" &&
-    (questionTypes.has(turn.classification.type) || answeredFromKnowledge(turn, outcomes));
+    answer !== "" && (onlyAsks(turn) || answeredFromKnowledge(turn, outcomes));
   const filedBySystem =
     answeredQuestion || (await isMessageFiled(db, turn.messageId))
       ? undefined
       : await fileUnhandledMessage(db, turn);
+  await compareWithOthers(db, turn, settings);
   return {
     reply: finalReply(answer, outcomes, filedBySystem),
     filedBySystem: filedBySystem !== undefined,

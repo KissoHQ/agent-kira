@@ -1,6 +1,7 @@
-import { searchKnowledge } from "@request-agent/core";
+import { knowledgeLengthOf, searchKnowledge } from "@request-agent/core";
 import { defineDynamic } from "eve/tools";
 
+import { modelProviderOf } from "../lib/model.ts";
 import { createRequestTools } from "../lib/request-tools.ts";
 import { agentResources } from "../lib/resources.ts";
 import { turnOf } from "../lib/turn.ts";
@@ -14,8 +15,9 @@ export default defineDynamic((ctx) => {
     return null;
   }
   const { db, embedder } = agentResources();
+  const maxLength = knowledgeLengthOf(modelProviderOf(process.env));
   const { turn } = current;
   return createRequestTools(db, turn, (question) =>
-    searchKnowledge(db, embedder, turn.actor, question),
+    searchKnowledge(db, embedder, turn.actor, question, maxLength),
   );
 });

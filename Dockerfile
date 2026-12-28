@@ -56,10 +56,13 @@ COPY packages/core packages/core
 COPY apps/agent apps/agent
 RUN EVE_TELEMETRY_DISABLED=1 pnpm --filter @request-agent/agent build
 
+# SERVER_SHUTDOWN_TIMEOUT gives the turn in progress 25 seconds to end, instead of 5, within the
+# stop_grace_period of compose.production.yaml.
 FROM node AS agent
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=4120 \
+    SERVER_SHUTDOWN_TIMEOUT=25 \
     EVE_TELEMETRY_DISABLED=1
 WORKDIR /app
 COPY --from=agent-build /app/apps/agent/.output .output

@@ -9,6 +9,8 @@ const permanentErrors = new Set([
   "cannot_reply_to_message",
   "posting_to_channel_denied",
   "messages_tab_disabled",
+  "ekm_access_denied",
+  "no_permission",
   "restricted_action",
   "restricted_action_read_only_channel",
   "restricted_action_thread_locked",
@@ -18,20 +20,58 @@ const permanentErrors = new Set([
   "no_text",
 ]);
 
+// Errors of the methods that read a conversation, when it cannot be read whatever the wait
+// (https://docs.slack.dev/reference/methods/conversations.replies): it is gone, the agent left it, its
+// thread was deleted, or it is of a kind the app has no right to read, such as a group conversation.
+const unreadableErrors = new Set([
+  "channel_not_found",
+  "not_in_channel",
+  "is_archived",
+  "thread_not_found",
+  "missing_scope",
+  "access_denied",
+  "no_permission",
+  "channel_is_limited_access",
+  "method_not_supported_for_channel_type",
+]);
+
+// Errors of users.info when Slack will not tell who this person is, whatever the wait
+// (https://docs.slack.dev/reference/methods/users.info).
+const unknownPersonErrors = new Set([
+  "user_not_found",
+  "user_not_visible",
+  "missing_scope",
+  "access_denied",
+  "ekm_access_denied",
+  "no_permission",
+  "team_access_not_granted",
+]);
+
 // The code of @slack/web-api for an error that Slack itself returned.
 const platformError = "slack_webapi_platform_error";
 
-export function isPermanentSlackError(error: unknown): boolean {
+// The name Slack gives to its refusal, or undefined for another failure, such as one of the network.
+function refusalOf(error: unknown): string | undefined {
   if (typeof error !== "object" || error === null || !("code" in error) || !("data" in error)) {
-    return false;
+    return undefined;
   }
   const { code, data } = error;
-  return (
-    code === platformError &&
+  return code === platformError &&
     typeof data === "object" &&
     data !== null &&
     "error" in data &&
-    typeof data.error === "string" &&
-    permanentErrors.has(data.error)
-  );
+    typeof data.error === "string"
+    ? data.error
+    : undefined;
 }
+
+export const isPermanentSlackError = (error: unknown): boolean =>
+  permanentErrors.has(refusalOf(error) ?? "");
+
+export const isUnreadableHere = (error: unknown): boolean =>
+  unreadableErrors.has(refusalOf(error) ?? "");
+
+export const isUnknownPerson = (error: unknown): boolean =>
+  unknownPersonErrors.has(refusalOf(error) ?? "");
+
+export const isMissingRight = (error: unknown): boolean => refusalOf(error) === "missing_scope";

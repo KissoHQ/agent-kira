@@ -5,23 +5,34 @@ import {
   addressKey,
   authenticateStaff,
   cachedCheck,
+  closeGathered,
+  countGathered,
   defaultAttachmentRetentionDays,
   changeRequestStatus,
   changeStatusInput,
   closeSession,
+  deviceLifetimeMs,
+  deviceOf,
   type Database,
+  type ModelAlert,
   findSession,
   getRequestRecord,
   getStoredAttachment,
+  isKnownDevice,
+  listModelAlerts,
   listProjects,
   listRequests,
   listRequestsInput,
   listReviewQueue,
   markDuplicate,
   markDuplicateInput,
+  moveMessage,
+  moveMessageInput,
   openSession,
   pingDatabase,
   readinessCheckPeriodMs,
+  rejectDuplicate,
+  rejectDuplicateInput,
   reviewRequest,
   reviewRequestInput,
   type StaffMember,
@@ -41,11 +52,12 @@ import {
   type Admission,
   addressLimits,
   createAttemptLimiter,
-  emailLimits,
+  accountLimits,
+  knownBrowsersLimits,
 } from "./sign-in-limiter.ts";
 import { dateFormatter } from "./views/labels.ts";
 import { icon } from "./views/icon.ts";
-import type { Fragment, ViewContext } from "./views/layout.ts";
+import { type Fragment, problemPage, type ViewContext } from "./views/layout.ts";
 import { type Notice, notices, requestPage } from "./views/request.ts";
 import { requestListPage, reviewQueuePage } from "./views/requests.ts";
 import { script } from "./views/script.ts";
@@ -68,13 +80,14 @@ export interface WebAppOptions {
   publicOrigin?: string;
   // Folder where the widget writes the files people attach. Without it, no file is downloaded.
   attachmentsDir?: string;
-  // Days the daily purge keeps the attached files, as told to the team. 40 by default.
+  // Days the daily purge keeps the attached files once their request is over, as told to the team. 7
+  // by default.
   attachmentRetentionDays?: number;
 }
 
 export type WebEnv = {
   Bindings: Partial<HttpBindings>;
-  Variables: { staff: StaffMember; sessionToken: string };
+  Variables: { staff: StaffMember; sessionToken: string; modelAlerts: ModelAlert[] };
 };
 type Env = WebEnv;
 
@@ -82,6 +95,8 @@ type Env = WebEnv;
 // for a narrower path, so nobody can make a person work in a session they chose.
 const sessionCookie = "session";
 const cookiePrefix = "host";
+// Tells, after the session ended, that this browser already signed in to an account.
+const deviceCookie = "device";
 const invalidCredentials = "E-mail ou mot de passe incorrect.";
 const busy = "Trop de connexions en cours. Réessayez dans quelques secondes.";
 const busyRetryAfterSeconds = 5;
@@ -118,6 +133,56 @@ const isNotice = (value: string): value is Notice => Object.hasOwn(notices, valu
 const changedMeanwhile =
   "La demande a changé pendant que vous la consultiez : vérifiez-la ci-dessous, puis recommencez.";
 
+const followsOriginal =
+  "Cette demande est un doublon : elle suit le statut de la demande d'origine. Changez celui-ci, ou indiquez que ce n'est pas un doublon.";
+
+const moveErrors = {
+  MESSAGE_NOT_FOUND: "Ce message n'est plus dans cette demande.",
+  TARGET_NOT_FOUND: "Demande de destination introuvable.",
+  ONLY_MESSAGE: "C'est le seul message reçu de cette demande : il ne peut pas être déplacé.",
+  OTHER_PERSON:
+    "Cette demande est celle d'une autre personne : les messages de deux personnes ne sont jamais mélangés.",
+} as const;
+
+const problems = {
+  NO_PAGE: { status: 404, title: "Page introuvable", text: "Cette adresse ne mène à aucune page." },
+  NO_REQUEST: {
+    status: 404,
+    title: "Demande introuvable",
+    text: "Aucune demande ne porte cette référence.",
+  },
+  NO_FILE: {
+    status: 404,
+    title: "Fichier introuvable",
+    text: "Ce fichier a été supprimé, ou son contenu n'a pas été gardé.",
+  },
+  INVALID_FILTERS: {
+    status: 400,
+    title: "Filtres invalides",
+    text: "Un des filtres de cette adresse n'existe pas.",
+  },
+  INVALID_FORM: {
+    status: 400,
+    title: "Formulaire invalide",
+    text: "Rouvrez la page, puis recommencez.",
+  },
+  TOO_LARGE: {
+    status: 413,
+    title: "Formulaire trop long",
+    text: "Raccourcissez votre texte, puis recommencez.",
+  },
+  OTHER_SITE: {
+    status: 403,
+    title: "Formulaire refusé",
+    text: "Il ne vient pas d'une page de cette interface. Rouvrez la page à son adresse habituelle, puis recommencez.",
+  },
+  FAILURE: {
+    status: 500,
+    title: "Une erreur s'est produite",
+    text: "Réessayez dans un moment. Si l'erreur revient, prévenez la personne qui gère le serveur.",
+  },
+} as const;
+
 const duplicateErrors = {
   NOT_FOUND: "Demande d'origine introuvable.",
   SAME_REQUEST: "Une demande ne peut pas être le doublon d'elle-même.",
@@ -127,6 +192,13 @@ const duplicateErrors = {
 
 // Files are written by the widget under random UUIDs, so a stored name is never a path.
 const storageRef = z.uuid();
+const closedCount = z.coerce.number().int().min(0).optional().catch(undefined);
+const closeGatheredForm = z.object({
+  seenAt: z.iso.datetime(),
+  limit: z.enum(["SENDER", "SHARED"]),
+});
+// A page that is not one is the first.
+const pageQuery = z.coerce.number().int().min(1).max(100_000).catch(1);
 
 // A file name for the download, readable by every browser (RFC 6266 and RFC 8187).
 function contentDisposition(filename: string): string {
@@ -187,18 +259,39 @@ function formValue(form: Record<string, unknown>, name: string): string | undefi
 
 export function createWebApp(options: WebAppOptions) {
   const { db } = options;
-  const emailLimiter = createAttemptLimiter(emailLimits);
+  const emailLimiter = createAttemptLimiter(accountLimits);
+  const deviceLimiter = createAttemptLimiter(accountLimits);
+  const knownBrowsersLimiter = createAttemptLimiter(knownBrowsersLimits);
   const addressLimiter = createAttemptLimiter(addressLimits);
   const passwordChecks = createCheckQueue();
   const trustProxy = options.trustProxy ?? false;
   const formatDate = dateFormatter(options.timeZone);
   const app = new Hono<Env>();
-  const view = (c: Context<Env>): ViewContext => ({ staff: c.get("staff"), formatDate });
+  const view = (c: Context<Env>): ViewContext => ({
+    staff: c.get("staff"),
+    formatDate,
+    modelAlerts: c.get("modelAlerts"),
+  });
+  // The pages stay usable when this notice cannot be read.
+  const modelAlerts = async (): Promise<ModelAlert[]> => {
+    try {
+      return await listModelAlerts(db, options.timeZone);
+    } catch (error) {
+      options.onError?.(error instanceof Error ? error : new Error(String(error)));
+      return [];
+    }
+  };
   const render = (
     c: Context<Env>,
     fragment: Fragment,
-    status: 200 | 400 | 401 | 403 | 404 | 409 | 429 | 503 = 200,
+    status: 200 | 400 | 401 | 403 | 404 | 409 | 413 | 429 | 500 | 503 = 200,
   ) => c.html(fragment, status);
+  // With the navigation, once the person is signed in.
+  const showProblem = (c: Context<Env>, problem: keyof typeof problems) => {
+    const { status, title, text } = problems[problem];
+    const isSignedIn = (c.get("staff") as StaffMember | undefined) !== undefined;
+    return render(c, problemPage(title, text, isSignedIn ? view(c) : undefined), status);
+  };
   const audit = (event: string) => {
     options.onAudit?.(event);
   };
@@ -232,7 +325,7 @@ export function createWebApp(options: WebAppOptions) {
   // Forms are only accepted from pages of this site, checked with the Origin and Sec-Fetch-Site
   // headers that browsers send.
   app.use(csrf(options.publicOrigin === undefined ? {} : { origin: options.publicOrigin }));
-  app.use(bodyLimit({ maxSize: maxFormBytes, onError: (c) => c.text("Payload Too Large", 413) }));
+  app.use(bodyLimit({ maxSize: maxFormBytes, onError: (c) => showProblem(c, "TOO_LARGE") }));
   app.use(async (c, next) => {
     await next();
     // Pages show private data: browsers and proxies must not keep them.
@@ -265,22 +358,32 @@ export function createWebApp(options: WebAppOptions) {
     if (email.length > maxEmailLength) {
       return render(c, signInPage(invalidCredentials, "", next), 401);
     }
-    // Both an account and a network address get a few attempts: the first stops guessing one
-    // password, the second stops trying a few passwords on every account.
     const address = clientAddress(c, trustProxy);
-    const byAddress = addressLimiter.begin(address);
-    if (!byAddress.allowed) {
-      return refuse(c, byAddress, email, next);
-    }
-    const byEmail = emailLimiter.begin(email);
-    if (!byEmail.allowed) {
-      return refuse(c, byEmail, email, next);
+    const device = getCookie(c, deviceCookie, cookiePrefix) ?? "";
+    // A browser that already signed in to this account has attempts of its own, so a stranger who
+    // fails on purpose does not lock its owner out (OWASP, device cookies). For the others, both an
+    // account and a network address get a few attempts: the first stops guessing one password, the
+    // second stops trying a few passwords on every account.
+    const isKnown = await isKnownDevice(db, email, device);
+    const byAccount = isKnown
+      ? { limiter: deviceLimiter, key: device }
+      : { limiter: emailLimiter, key: email };
+    const together = isKnown
+      ? { limiter: knownBrowsersLimiter, key: email }
+      : { limiter: addressLimiter, key: address };
+    const attempts = isKnown ? [byAccount, together] : [together, byAccount];
+    for (const { limiter, key } of attempts) {
+      const admission = limiter.begin(key);
+      if (!admission.allowed) {
+        return refuse(c, admission, email, next);
+      }
     }
     const check = await passwordChecks.run(() => authenticateStaff(db, email, password));
     if (!check.ran) {
       // Nothing was checked: the attempt does not count.
-      addressLimiter.giveBack(address);
-      emailLimiter.giveBack(email);
+      for (const { limiter, key } of attempts) {
+        limiter.giveBack(key);
+      }
       c.header("Retry-After", String(busyRetryAfterSeconds));
       return render(c, signInPage(busy, email, next), 503);
     }
@@ -292,7 +395,8 @@ export function createWebApp(options: WebAppOptions) {
     audit(`Signed in: ${quoted(email)} from ${address}`);
     // The attempt of the address is not given back: otherwise someone with an account could
     // alternate one failure and one success, and try passwords on other accounts without limit.
-    emailLimiter.clear(email);
+    // Nor are the failures of strangers forgotten when a known browser signs in.
+    byAccount.limiter.clear(byAccount.key);
     // A session the browser still held ends: signing in always starts a new one.
     const previous = getCookie(c, sessionCookie, cookiePrefix);
     if (previous !== undefined) {
@@ -307,6 +411,14 @@ export function createWebApp(options: WebAppOptions) {
       sameSite: "Lax",
       path: "/",
       expires: expiresAt,
+    });
+    setCookie(c, deviceCookie, deviceOf(token), {
+      prefix: cookiePrefix,
+      httpOnly: true,
+      secure: true,
+      sameSite: "Lax",
+      path: "/",
+      maxAge: deviceLifetimeMs / 1000,
     });
     return c.redirect(next, 303);
   });
@@ -325,6 +437,7 @@ export function createWebApp(options: WebAppOptions) {
     }
     c.set("staff", staff);
     c.set("sessionToken", token);
+    c.set("modelAlerts", staff.role === "ADMIN" ? await modelAlerts() : []);
     return next();
   });
 
@@ -338,7 +451,7 @@ export function createWebApp(options: WebAppOptions) {
   app.get("/", async (c) => {
     const filters = listRequestsInput.safeParse(c.req.query());
     if (!filters.success) {
-      return c.text("Invalid filters", 400);
+      return showProblem(c, "INVALID_FILTERS");
     }
     const [result, projects] = await Promise.all([
       listRequests(db, filters.data),
@@ -348,14 +461,27 @@ export function createWebApp(options: WebAppOptions) {
   });
 
   app.get("/review", async (c) => {
-    const pageNumber = z.coerce
-      .number()
-      .int()
-      .min(1)
-      .max(10_000)
-      .catch(1)
-      .parse(c.req.query("page"));
-    return render(c, reviewQueuePage(view(c), await listReviewQueue(db, pageNumber)));
+    const page = pageQuery.parse(c.req.query("page"));
+    // Before the queue is read: what arrives after it is not something the person saw.
+    const seenAt = new Date();
+    const [queue, counts] = await Promise.all([
+      listReviewQueue(db, page),
+      countGathered(db, seenAt),
+    ]);
+    const gathered = { counts, seenAt: seenAt.toISOString() };
+    const closed = closedCount.parse(c.req.query("closed"));
+    return render(c, reviewQueuePage(view(c), queue, gathered, closed));
+  });
+
+  app.post("/review/close-gathered", async (c) => {
+    const form = closeGatheredForm.safeParse(await c.req.parseBody());
+    if (!form.success) {
+      return showProblem(c, "INVALID_FORM");
+    }
+    const { seenAt, limit } = form.data;
+    const reviewer = { contactId: c.get("staff").contactId };
+    const closed = await closeGathered(db, reviewer, new Date(seenAt), limit);
+    return c.redirect(`/review?closed=${closed}`, 303);
   });
 
   const showRequest = async (
@@ -365,11 +491,11 @@ export function createWebApp(options: WebAppOptions) {
   ) => {
     const reference = c.req.param("reference") ?? "";
     const [record, projects] = await Promise.all([
-      getRequestRecord(db, reference),
+      getRequestRecord(db, reference, pageQuery.parse(c.req.query("page"))),
       listProjects(db),
     ]);
     if (record === undefined) {
-      return c.text("Request not found", 404);
+      return showProblem(c, "NO_REQUEST");
     }
     return render(c, requestPage(view(c), record, projects, feedback), status);
   };
@@ -391,7 +517,7 @@ export function createWebApp(options: WebAppOptions) {
         ? undefined
         : await readStoredFile(options.attachmentsDir, file.storageRef);
     if (file === undefined || content === undefined) {
-      return c.text("File not found", 404);
+      return showProblem(c, "NO_FILE");
     }
     return c.body(content, 200, {
       "Content-Type": file.contentType,
@@ -422,11 +548,13 @@ export function createWebApp(options: WebAppOptions) {
     const result = await reviewRequest(db, { contactId: c.get("staff").contactId }, input.data);
     if (!result.ok) {
       if (result.error === "NOT_FOUND") {
-        return c.text("Request not found", 404);
+        return showProblem(c, "NO_REQUEST");
       }
-      return result.error === "CHANGED"
-        ? showRequest(c, { error: changedMeanwhile }, 409)
-        : showRequest(c, { error: "Projet inconnu." }, 400);
+      if (result.error === "CHANGED") {
+        return showRequest(c, { error: changedMeanwhile }, 409);
+      }
+      const error = result.error === "FOLLOWS_ORIGINAL" ? followsOriginal : "Projet inconnu.";
+      return showRequest(c, { error }, 400);
     }
     return done(c, result.value.reference, "reviewed");
   });
@@ -450,6 +578,50 @@ export function createWebApp(options: WebAppOptions) {
     return done(c, result.value.reference, "duplicate");
   });
 
+  app.post("/requests/:reference/not-duplicate", async (c) => {
+    const input = rejectDuplicateInput.safeParse({
+      reference: c.req.param("reference"),
+      version: formValue(await c.req.parseBody(), "version"),
+    });
+    if (!input.success) {
+      return showRequest(c, { error: "Valeurs invalides." }, 400);
+    }
+    const result = await rejectDuplicate(db, { contactId: c.get("staff").contactId }, input.data);
+    if (!result.ok) {
+      if (result.error === "NOT_FOUND") {
+        return showProblem(c, "NO_REQUEST");
+      }
+      return result.error === "CHANGED"
+        ? showRequest(c, { error: changedMeanwhile }, 409)
+        : showRequest(c, { error: "Cette demande n'est pas un doublon." }, 400);
+    }
+    return done(c, result.value.reference, "notDuplicate");
+  });
+
+  app.post("/requests/:reference/messages/:messageId/move", async (c) => {
+    const form = await c.req.parseBody();
+    const input = moveMessageInput.safeParse({
+      reference: c.req.param("reference"),
+      messageId: c.req.param("messageId"),
+      to: formValue(form, "to")?.trim().toUpperCase() ?? null,
+      version: formValue(form, "version"),
+    });
+    if (!input.success) {
+      return showRequest(c, { error: "Référence invalide : écrivez par exemple REQ-0042." }, 400);
+    }
+    const result = await moveMessage(db, { contactId: c.get("staff").contactId }, input.data);
+    if (!result.ok) {
+      if (result.error === "NOT_FOUND") {
+        return showProblem(c, "NO_REQUEST");
+      }
+      return result.error === "CHANGED"
+        ? showRequest(c, { error: changedMeanwhile }, 409)
+        : showRequest(c, { error: moveErrors[result.error] }, 400);
+    }
+    // The person continues where the message now is.
+    return done(c, result.value.reference, "moved");
+  });
+
   app.post("/requests/:reference/status", async (c) => {
     const form = await c.req.parseBody();
     const input = changeStatusInput.safeParse({
@@ -466,9 +638,12 @@ export function createWebApp(options: WebAppOptions) {
       input.data,
     );
     if (!result.ok) {
+      if (result.error === "NOT_FOUND") {
+        return showProblem(c, "NO_REQUEST");
+      }
       return result.error === "CHANGED"
         ? showRequest(c, { error: changedMeanwhile }, 409)
-        : c.text("Request not found", 404);
+        : showRequest(c, { error: followsOriginal }, 400);
     }
     return done(c, input.data.reference.toUpperCase(), "status");
   });
@@ -479,19 +654,18 @@ export function createWebApp(options: WebAppOptions) {
     render,
     audit,
     passwordChecks,
-    emailLimiter,
     attachmentsDir: options.attachmentsDir,
     attachmentRetentionDays: options.attachmentRetentionDays ?? defaultAttachmentRetentionDays,
   });
 
-  app.notFound((c) => c.text("Not found", 404));
+  app.notFound((c) => showProblem(c, "NO_PAGE"));
   app.onError((error, c) => {
-    // Refusals of the middlewares, such as a form from another site, keep their status.
     if (error instanceof HTTPException) {
-      return error.getResponse();
+      // The refusal of a form from another site; the others keep their answer.
+      return error.status === 403 ? showProblem(c, "OTHER_SITE") : error.getResponse();
     }
     options.onError?.(error);
-    return c.text("Internal error", 500);
+    return showProblem(c, "FAILURE");
   });
 
   return app;

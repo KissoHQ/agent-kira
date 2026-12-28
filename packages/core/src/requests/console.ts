@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, inArray, or, type SQL, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, exists, inArray, not, or, type SQL, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
@@ -15,9 +15,10 @@ import {
   requestType,
   requests,
 } from "../db/schema.ts";
-import { openStatuses } from "./duplicates.ts";
 import { formatReference, parseReference } from "./reference.ts";
-import { reviewReasonsOf, type Reviewer } from "./review.ts";
+import { reviewReasonsOf } from "./review-reasons.ts";
+import type { Reviewer } from "./review.ts";
+import { changeStatus, lockRequests } from "./status.ts";
 import { fail, type Result, succeed } from "./views.ts";
 
 // Read operations of the web interface. They are for the team, who see every request: unlike the
@@ -63,8 +64,13 @@ export interface ConsoleRequest {
   sourceChannel: RequestRow["sourceChannel"];
   confidence: number | null;
   needsReview: boolean;
+  // Different people who reported the problem: the sender, and those of the confirmed duplicates.
+  reporters: number;
   createdAt: string;
+  // The last change of the request itself, and the last one of the problem: a confirmed duplicate has
+  // no line of its own in the list, so what its sender writes moves up the original.
   updatedAt: string;
+  activeAt: string;
 }
 
 export interface RequestRecord extends ConsoleRequest {
@@ -78,8 +84,11 @@ export interface RequestRecord extends ConsoleRequest {
   } | null;
   reviewReasons: string[];
   duplicateOf: string | null;
-  duplicates: string[];
+  // Until a person confirms it, the request is only a possible duplicate.
+  duplicateConfirmed: boolean;
+  duplicates: { reference: string; requester: string | null; confirmed: boolean }[];
   messages: {
+    id: string;
     direction: (typeof messages.$inferSelect)["direction"];
     channel: RequestRow["sourceChannel"];
     sender: string;
@@ -87,6 +96,8 @@ export interface RequestRecord extends ConsoleRequest {
     subject: string | null;
     bodyText: string;
     sentAt: string;
+    // The email was too large to be read whole: files at its end may be missing.
+    isCut: boolean;
     // Stored is false when the channel only described the file, such as an email attachment.
     attachments: {
       id: string;
@@ -96,6 +107,9 @@ export interface RequestRecord extends ConsoleRequest {
       stored: boolean;
     }[];
   }[];
+  // The page shown of the messages and of the history, the latest ones first.
+  page: number;
+  pageCount: number;
   history: {
     type: (typeof events.$inferSelect)["type"];
     actorType: (typeof events.$inferSelect)["actorType"];
@@ -105,6 +119,17 @@ export interface RequestRecord extends ConsoleRequest {
     at: string;
   }[];
 }
+
+// A sender who is not known counts as one person for each request.
+const reporters = sql<number>`(
+  select count(distinct coalesce(d.requester_contact_id, d.id))::int from requests d
+  where d.id = ${requests.id} or (d.duplicate_of_request_id = ${requests.id} and d.duplicate_confirmed)
+)`;
+
+const activeAt = sql<Date>`greatest(${requests.updatedAt}, (
+  select max(d.updated_at) from requests d
+  where d.duplicate_of_request_id = ${requests.id} and d.duplicate_confirmed
+))`.mapWith(requests.updatedAt);
 
 const consoleColumns = {
   id: requests.id,
@@ -119,8 +144,10 @@ const consoleColumns = {
   sourceChannel: requests.sourceChannel,
   confidence: requests.confidence,
   needsReview: requests.needsReview,
+  reporters,
   createdAt: requests.createdAt,
   updatedAt: requests.updatedAt,
+  activeAt,
 };
 
 function selectConsoleRequests(db: Database, where: SQL | undefined) {
@@ -146,8 +173,10 @@ function toConsoleRequest(row: ConsoleRow): ConsoleRequest {
     sourceChannel: row.sourceChannel,
     confidence: row.confidence,
     needsReview: row.needsReview,
+    reporters: row.reporters,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
+    activeAt: row.activeAt.toISOString(),
   };
 }
 
@@ -175,6 +204,47 @@ function containsEveryWord(text: string): SQL | undefined {
   );
 }
 
+type RequestFilters = Pick<
+  z.output<typeof listRequestsInput>,
+  "projectKey" | "status" | "type" | "channel" | "needsReview"
+>;
+
+const original = alias(requests, "original");
+const originalProject = alias(projects, "original_project");
+
+function matchesFilters(
+  request: typeof requests | typeof original,
+  project: typeof projects | typeof originalProject,
+  filters: RequestFilters,
+): SQL | undefined {
+  return and(
+    filters.projectKey === undefined
+      ? undefined
+      : eq(project.key, filters.projectKey.toUpperCase()),
+    filters.status === undefined ? undefined : eq(request.status, filters.status),
+    filters.type === undefined ? undefined : eq(request.type, filters.type),
+    filters.channel === undefined ? undefined : eq(request.sourceChannel, filters.channel),
+    filters.needsReview === undefined ? undefined : eq(request.needsReview, true),
+  );
+}
+
+// A problem has one line in the list, the one of its original, which tells how many people reported
+// it. A duplicate that waits for a person has its own, and so has one whose original does not
+// match the filters.
+function isShownWithItsOriginal(db: Database, filters: RequestFilters): SQL | undefined {
+  const shown = db
+    .select({ id: original.id })
+    .from(original)
+    .leftJoin(originalProject, eq(originalProject.id, original.projectId))
+    .where(
+      and(
+        eq(original.id, requests.duplicateOfRequestId),
+        matchesFilters(original, originalProject, filters),
+      ),
+    );
+  return and(requests.duplicateConfirmed, not(requests.needsReview), exists(shown));
+}
+
 // Requests matching the filters, a page at a time. A search finds parts of words of the reference,
 // title, summary, description and requester, or French words in other forms, such as "factures"
 // for "facture". Requests whose words match best come first, then the titles closest to the search.
@@ -186,7 +256,11 @@ export async function listRequests(
   const fullText =
     search === undefined ? undefined : sql`websearch_to_tsquery('french', ${search})`;
   const referenceNumber = search === undefined ? undefined : parseReference(search);
+  const shownWithItsOriginal = search === undefined ? isShownWithItsOriginal(db, input) : undefined;
   const where = and(
+    // A search finds every request, such as a duplicate by its reference.
+    shownWithItsOriginal && not(shownWithItsOriginal),
+    matchesFilters(requests, projects, input),
     search === undefined
       ? undefined
       : or(
@@ -194,15 +268,10 @@ export async function listRequests(
           containsEveryWord(search),
           referenceNumber === undefined ? undefined : eq(requests.number, referenceNumber),
         ),
-    input.projectKey === undefined ? undefined : eq(projects.key, input.projectKey.toUpperCase()),
-    input.status === undefined ? undefined : eq(requests.status, input.status),
-    input.type === undefined ? undefined : eq(requests.type, input.type),
-    input.channel === undefined ? undefined : eq(requests.sourceChannel, input.channel),
-    input.needsReview === undefined ? undefined : eq(requests.needsReview, true),
   );
   const order =
     search === undefined
-      ? [desc(requests.updatedAt), desc(requests.number)]
+      ? [desc(activeAt), desc(requests.number)]
       : [
           desc(sql`ts_rank(${requests.search}, ${fullText})`),
           desc(
@@ -226,9 +295,14 @@ export async function listRequests(
   return { items: rows.map(toConsoleRequest), total: total?.value ?? 0 };
 }
 
+// A request can gather thousands of messages: its page shows a part of them at a time.
+export const recordMessages = 50;
+// Each message adds an event, and often a second one.
+export const recordEvents = 2 * recordMessages;
+
 // The messages of the request, with the answers the agent sent to them: an answer is stored in
 // the conversation and names the message it answers.
-async function requestMessages(db: Database, requestId: string) {
+async function requestMessages(db: Database, requestId: string, page: number) {
   const answered = alias(messages, "answered");
   const answers = db
     .select({ id: messages.id })
@@ -241,7 +315,9 @@ async function requestMessages(db: Database, requestId: string) {
       ),
     )
     .where(and(eq(messages.direction, "OUTBOUND"), eq(answered.requestId, requestId)));
-  const rows = await db
+  const ofRequest = or(eq(messages.requestId, requestId), inArray(messages.id, answers));
+  const total = await db.$count(messages, ofRequest);
+  const latest = await db
     .select({
       id: messages.id,
       direction: messages.direction,
@@ -251,11 +327,15 @@ async function requestMessages(db: Database, requestId: string) {
       subject: messages.subject,
       bodyText: messages.bodyText,
       sentAt: messages.sentAt,
+      isCut: messages.isCut,
     })
     .from(messages)
     .leftJoin(contacts, eq(contacts.id, messages.authorContactId))
-    .where(or(eq(messages.requestId, requestId), inArray(messages.id, answers)))
-    .orderBy(asc(messages.sentAt), asc(messages.id));
+    .where(ofRequest)
+    .orderBy(desc(messages.sentAt), desc(messages.id))
+    .limit(recordMessages)
+    .offset((page - 1) * recordMessages);
+  const rows = latest.toReversed();
   const files =
     rows.length === 0
       ? []
@@ -276,7 +356,8 @@ async function requestMessages(db: Database, requestId: string) {
             ),
           )
           .orderBy(asc(attachments.createdAt));
-  return rows.map((row) => ({
+  const list = rows.map((row) => ({
+    id: row.id,
     direction: row.direction,
     channel: row.channel,
     sender: row.sender,
@@ -284,6 +365,7 @@ async function requestMessages(db: Database, requestId: string) {
     subject: row.subject,
     bodyText: row.bodyText,
     sentAt: row.sentAt.toISOString(),
+    isCut: row.isCut,
     attachments: files
       .filter((file) => file.messageId === row.id)
       .map(({ id, filename, contentType, sizeBytes, storageRef }) => ({
@@ -294,10 +376,13 @@ async function requestMessages(db: Database, requestId: string) {
         stored: storageRef !== null,
       })),
   }));
+  return { list, pageCount: Math.ceil(total / recordMessages) };
 }
 
-async function requestHistory(db: Database, requestId: string) {
-  const rows = await db
+async function requestHistory(db: Database, requestId: string, page: number) {
+  const ofRequest = eq(events.requestId, requestId);
+  const total = await db.$count(events, ofRequest);
+  const latest = await db
     .select({
       type: events.type,
       actorType: events.actorType,
@@ -309,9 +394,11 @@ async function requestHistory(db: Database, requestId: string) {
     })
     .from(events)
     .leftJoin(contacts, eq(contacts.id, events.actorContactId))
-    .where(eq(events.requestId, requestId))
-    .orderBy(asc(events.createdAt), asc(events.id));
-  return rows.map((row) => ({
+    .where(ofRequest)
+    .orderBy(desc(events.createdAt), desc(events.id))
+    .limit(recordEvents)
+    .offset((page - 1) * recordEvents);
+  const list = latest.toReversed().map((row) => ({
     type: row.type,
     actorType: row.actorType,
     actorName: row.actorName ?? row.actorEmail,
@@ -319,19 +406,20 @@ async function requestHistory(db: Database, requestId: string) {
     data: row.data,
     at: row.at.toISOString(),
   }));
+  return { list, pageCount: Math.ceil(total / recordEvents) };
 }
 
-// Everything about one request: its fields, who asked, why it waits for a review, its messages and
-// its full history.
+// Everything about one request: its fields, who asked, why it waits for a review, and a page of its
+// messages and of its history, the latest ones by default.
 export async function getRequestRecord(
   db: Database,
   reference: string,
+  page = 1,
 ): Promise<RequestRecord | undefined> {
   const requestNumber = parseReference(reference);
   if (requestNumber === undefined) {
     return undefined;
   }
-  const original = alias(requests, "original");
   const [row] = await db
     .select({
       ...consoleColumns,
@@ -340,6 +428,7 @@ export async function getRequestRecord(
       projectName: projects.name,
       organization: organizations.name,
       duplicateOfNumber: original.number,
+      duplicateConfirmed: requests.duplicateConfirmed,
     })
     .from(requests)
     .leftJoin(projects, eq(projects.id, requests.projectId))
@@ -353,12 +442,18 @@ export async function getRequestRecord(
   const [reviewReasons, duplicates, requestMessageList, history] = await Promise.all([
     reviewReasonsOf(db, row.id),
     db
-      .select({ number: requests.number })
+      .select({
+        number: requests.number,
+        confirmed: requests.duplicateConfirmed,
+        name: contacts.name,
+        email: contacts.email,
+      })
       .from(requests)
+      .leftJoin(contacts, eq(contacts.id, requests.requesterContactId))
       .where(eq(requests.duplicateOfRequestId, row.id))
       .orderBy(asc(requests.number)),
-    requestMessages(db, row.id),
-    requestHistory(db, row.id),
+    requestMessages(db, row.id, page),
+    requestHistory(db, row.id, page),
   ]);
   return {
     ...toConsoleRequest(row),
@@ -371,9 +466,16 @@ export async function getRequestRecord(
         : { name: row.requesterName, email: row.requesterEmail, organization: row.organization },
     reviewReasons,
     duplicateOf: row.duplicateOfNumber === null ? null : formatReference(row.duplicateOfNumber),
-    duplicates: duplicates.map((duplicate) => formatReference(duplicate.number)),
-    messages: requestMessageList,
-    history,
+    duplicateConfirmed: row.duplicateConfirmed,
+    duplicates: duplicates.map(({ number, confirmed, name, email }) => ({
+      reference: formatReference(number),
+      requester: name ?? email,
+      confirmed,
+    })),
+    messages: requestMessageList.list,
+    history: history.list,
+    page,
+    pageCount: Math.max(1, requestMessageList.pageCount, history.pageCount),
   };
 }
 
@@ -388,22 +490,11 @@ export function changeRequestStatus(
   db: Database,
   reviewer: Reviewer,
   input: ChangeStatusInput,
-): Promise<Result<RequestRow["status"], "NOT_FOUND" | "CHANGED">> {
+): Promise<Result<RequestRow["status"], "NOT_FOUND" | "CHANGED" | "FOLLOWS_ORIGINAL">> {
   return db.transaction(async (tx) => {
     const requestNumber = parseReference(input.reference);
-    const [request] =
-      requestNumber === undefined
-        ? []
-        : await tx
-            .select({
-              id: requests.id,
-              status: requests.status,
-              updatedAt: requests.updatedAt,
-              duplicateOf: requests.duplicateOfRequestId,
-            })
-            .from(requests)
-            .where(eq(requests.number, requestNumber))
-            .for("update");
+    const locked = requestNumber === undefined ? [] : await lockRequests(tx, [requestNumber]);
+    const request = locked.find((row) => row.number === requestNumber);
     if (request === undefined) {
       return fail("NOT_FOUND");
     }
@@ -411,26 +502,12 @@ export function changeRequestStatus(
       return fail("CHANGED");
     }
     if (request.status !== input.status) {
-      // A closed duplicate that a person opens again is no longer a duplicate: it stops pointing to
-      // its original, and other requests may then be marked as its duplicates.
-      const reopened =
-        request.status === "CLOSED" &&
-        request.duplicateOf !== null &&
-        (openStatuses as readonly string[]).includes(input.status);
-      await tx
-        .update(requests)
-        .set(
-          reopened
-            ? { status: input.status, duplicateOfRequestId: null }
-            : { status: input.status },
-        )
-        .where(eq(requests.id, request.id));
-      await tx.insert(events).values({
-        requestId: request.id,
-        type: "STATUS_CHANGED",
+      if (request.duplicateConfirmed) {
+        return fail("FOLLOWS_ORIGINAL");
+      }
+      await changeStatus(tx, request, input.status, {
         actorType: "HUMAN",
         actorContactId: reviewer.contactId,
-        data: { from: request.status, to: input.status },
       });
     }
     return succeed(input.status);

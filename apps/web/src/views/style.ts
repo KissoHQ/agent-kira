@@ -17,7 +17,6 @@ export const stylesheet = `
   /* Typographie */
   --text-primary: #f0f0f8;
   --text-secondary: #9a9ab0;
-  --text-muted: #64647a;
 
   /* Badges & Statuts */
   --badge-blue-bg: rgba(108, 92, 231, 0.15);
@@ -46,11 +45,10 @@ body {
   display: flex;
   min-height: 100vh;
 }
-a { color: var(--accent-purple); text-decoration: none; }
+a { color: var(--badge-blue-txt); text-decoration: none; }
 a:hover { text-decoration: underline; }
 h1 { font-size: 22px; font-weight: 600; margin: 0 0 20px; }
 h2 { font-size: 15px; font-weight: 600; margin: 24px 0 12px; }
-/* --text-muted is too faint for text on --bg-app: secondary text uses --text-secondary. */
 .muted { color: var(--text-secondary); }
 
 /* Navigation: a vertical sidebar fixed on the left. Only the header: the nav inside it and the
@@ -159,7 +157,8 @@ body:has(.sign-in) main {
 .sign-in button { padding: 10px 14px; }
 
 /* Feedback after an action. */
-.notice, .error { padding: 8px 12px; border-radius: 8px; font-size: 13px; }
+.notice, .error, .warning { padding: 8px 12px; border-radius: 8px; font-size: 13px; }
+.warning { margin-bottom: 16px; color: var(--badge-yellow-txt); background: var(--badge-yellow-bg); }
 .notice { color: var(--badge-green-txt); background: var(--badge-green-bg); }
 .error { color: var(--badge-red-txt); background: var(--badge-red-bg); }
 
@@ -173,7 +172,7 @@ input, select {
   border: 1px solid var(--border-color);
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
-input::placeholder { color: var(--text-muted); }
+input::placeholder { color: var(--text-secondary); }
 input:focus, select:focus {
   outline: none;
   border-color: var(--border-focus);
@@ -312,6 +311,14 @@ dd { margin: 0; overflow-wrap: anywhere; }
 }
 .history .muted { margin-top: 2px; font-size: 12px; }
 .attachments { margin: 4px 0 0; padding-left: 18px; }
+.reference { white-space: nowrap; }
+.reports { margin: 0; padding: 0; list-style: none; }
+.card p { margin: 0 0 12px; font-size: 13px; }
+.card form + form { margin-top: 8px; }
+.card form + p { margin-top: 20px; }
+.message details { margin-top: 10px; font-size: 12px; }
+.message summary { color: var(--text-secondary); cursor: pointer; }
+.message details form { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; margin-top: 8px; }
 
 /* Narrower screens: with the sidebar, the request page has room for one column only. */
 @media (max-width: 1200px) {

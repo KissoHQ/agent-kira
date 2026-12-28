@@ -1,4 +1,5 @@
 import type { ServerType } from "@hono/node-server";
+import { keepAliveBehindProxyMs } from "@request-agent/core";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { listen } from "./listen";
@@ -24,6 +25,12 @@ afterEach(async () => {
 });
 
 describe("listen", () => {
+  it("keeps a connection open for longer than the reverse proxy does", async () => {
+    await start(0);
+
+    expect(servers[0]).toHaveProperty("keepAliveTimeout", keepAliveBehindProxyMs);
+  });
+
   it("serves the app once it listens", async () => {
     // Port 0 lets the system choose a free port.
     const port = await start(0);

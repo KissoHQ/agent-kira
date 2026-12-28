@@ -1,18 +1,23 @@
 import {
   type Classification,
+  type Classifier,
+  type ClassifierAnswer,
   type DuplicateJudge,
   events,
   type KnowledgeHit,
   maxAgentSteps,
   maxAnswerRetries,
+  projects,
   requests,
 } from "@request-agent/core";
 import {
   alice,
   bruno,
+  chloeSlackId,
   classified,
   seedDatabase,
   storeMessage,
+  testEmbedder,
   testReviewThreshold,
   useServerTestDatabase,
   useTestDatabase,
@@ -21,7 +26,7 @@ import type { ScriptedStep } from "@request-agent/agent/testing";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { useAgent } from "../../test/agent.ts";
-import { type AgentRun, handleMessage } from "./handle-message.ts";
+import { type AgentRun, dayIn, handleMessage } from "./handle-message.ts";
 
 const getDatabase = useTestDatabase();
 const getAppDatabase = useServerTestDatabase();
@@ -32,16 +37,23 @@ beforeEach(async () => {
 });
 
 // The classifier is replaced by a fixed answer: its own tests cover the call to the model.
-function fixedClassifier(classification: Partial<Classification> = {}) {
+function fixedClassifier(
+  classification: Partial<Classification> = {},
+  about?: ClassifierAnswer["about"],
+): Classifier {
   const base = classified(
     { actor: { kind: "anonymous" }, messageId: "", project: { status: "unknown" } },
     { title: "Portail inaccessible", ...classification },
   ).classification;
-  return () => Promise.resolve(base);
+  return () => Promise.resolve({ ...base, about });
 }
 
 // No existing request repeats the message, unless a test says otherwise.
 const noDuplicate = () => Promise.resolve({ reference: null, confidence: 1 });
+
+// Finds that every request repeats the first one it is compared with.
+const firstCandidate: DuplicateJudge = ({ candidates }) =>
+  Promise.resolve({ reference: candidates[0]?.reference ?? null, confidence: 0.99 });
 
 // How a run ended, with the number of its calls of the model.
 type RunSummary = Omit<AgentRun, "modelCalls"> & { modelCalls: number };
@@ -52,17 +64,22 @@ async function run(
   options: {
     trust?: "VERIFIED" | "UNVERIFIED";
     classification?: Partial<Classification>;
+    about?: ClassifierAnswer["about"];
     judgeDuplicate?: DuplicateJudge;
     text?: string;
+    channel?: "EMAIL" | "SLACK";
     thread?: string;
     articles?: KnowledgeHit[];
     agentTimeoutMs?: number;
+    timeZone?: string;
   } = {},
 ) {
   agent.scripted.play(steps, options.articles);
   const runs: RunSummary[] = [];
+  const notCompared: string[] = [];
   const messageId = await storeMessage(getDatabase(), {
     sender,
+    channel: options.channel,
     bodyText: options.text ?? "Le portail ne répond plus.",
     thread: options.thread,
   });
@@ -71,10 +88,13 @@ async function run(
     getAppDatabase(),
     { messageId, trust: options.trust ?? "VERIFIED", channelAddress: null },
     {
-      classify: fixedClassifier(options.classification),
+      classify: fixedClassifier(options.classification, options.about),
       judgeDuplicate: options.judgeDuplicate ?? noDuplicate,
+      embedder: testEmbedder,
       reviewThreshold: testReviewThreshold,
       agentTimeoutMs: options.agentTimeoutMs ?? 60_000,
+      timeZone: options.timeZone,
+      onComparisonFailed: (id) => notCompared.push(id),
       onAgentRun: (agentRun) => runs.push({ ...agentRun, modelCalls: agentRun.modelCalls.length }),
     },
   );
@@ -84,8 +104,25 @@ async function run(
     result,
     messageId,
     runs,
+    notCompared,
   };
 }
+
+// What the sender is asked when the model asks this question.
+async function askedQuestion(question: string, sender: string): Promise<string | null> {
+  const step = { tool: "request_clarification", input: { question } } as const;
+  const { result } = await run([{ toolCalls: [step] }, { text: "ok" }], sender);
+  return result.reply;
+}
+
+describe("dayIn", () => {
+  it("gives the day where the team is, a while after midnight too", () => {
+    const afterMidnightInParis = new Date("2026-12-27T23:30:00Z");
+
+    expect(dayIn("Europe/Paris", afterMidnightInParis)).toBe("2026-12-28");
+    expect(dayIn("America/Martinique", afterMidnightInParis)).toBe("2026-12-27");
+  });
+});
 
 describe("handleMessage", () => {
   it("stops the agent when the model takes longer than the limit, and files the message for a person", async () => {
@@ -147,6 +184,111 @@ describe("handleMessage", () => {
     expect(candidates).toEqual([[expect.objectContaining({ reference: "REQ-0001" })]]);
   });
 
+  it("keeps a follow-up written in a new conversation with the request it is about", async () => {
+    await run([{ toolCalls: [{ tool: "create_request", input: {} }] }], bruno);
+    const about = { reference: "REQ-0001", confidence: 0.95 };
+    const options = { about, text: "Toujours en panne." };
+    const answer = "Votre message complète la demande REQ-0001 : Portail inaccessible.";
+
+    // Whatever the model does: file a request, only answer, or pass the question to the team.
+    const filed = await run(
+      [{ toolCalls: [{ tool: "create_request", input: {} }] }, { text: answer }],
+      bruno,
+      { ...options, classification: { type: "FOLLOW_UP" } },
+    );
+    const answered = await run([{ text: answer }], bruno, {
+      ...options,
+      classification: { type: "FOLLOW_UP" },
+    });
+    const forwarded = await run(
+      [{ toolCalls: [{ tool: "forward_to_team", input: { question: "Quand ?" } }] }, { text: "" }],
+      bruno,
+      { ...options, classification: { type: "STATUS_REQUEST" } },
+    );
+
+    expect([filed.result.reply, answered.result.reply]).toEqual([answer, answer]);
+    expect(forwarded.result.reply).toContain("Elle concerne la demande REQ-0001");
+    // The model reads the state of the request before it answers.
+    expect(filed.calls[0]?.system).toMatch(
+      /"requestFollowedUp": \{\s+"request": \{\s+"reference": "REQ-0001"/,
+    );
+    expect(await getDatabase().select().from(requests)).toHaveLength(1);
+  });
+
+  it("files a new request, linked for a person to decide, when the followed one is not sure", async () => {
+    await run([{ toolCalls: [{ tool: "create_request", input: {} }] }], bruno);
+
+    const { calls } = await run([{ toolCalls: [{ tool: "create_request", input: {} }] }], bruno, {
+      classification: { type: "FOLLOW_UP" },
+      about: { reference: "REQ-0001", confidence: 0.6 },
+    });
+
+    expect(calls[0]?.system).toContain('"requestFollowedUp": null');
+    const [first, second] = await getDatabase().select().from(requests).orderBy(requests.number);
+    expect(second).toMatchObject({ duplicateOfRequestId: first?.id, needsReview: true });
+  });
+
+  it("files a message that nobody could act on for a person, instead of leaving it", async () => {
+    const { result } = await run([{ text: "Bien reçu." }], bruno, {
+      text: "Le portail.",
+      classification: { type: "OTHER", confidence: 0.1 },
+    });
+
+    expect(result.filedBySystem).toBe(true);
+  });
+
+  it.each([
+    { channel: "EMAIL", sender: "chloe.durand@initech.example" },
+    { channel: "SLACK", sender: chloeSlackId },
+  ] as const)(
+    "links the request of someone to the one of someone else, without telling them, on $channel",
+    async ({ channel, sender }) => {
+      const text = "Sur le SHOP, le paiement est refusé.";
+      const classification = { title: "Paiement refusé" };
+      const steps = [
+        { toolCalls: [{ tool: "create_request", input: {} }] },
+        { text: "Votre demande est enregistrée." },
+      ];
+      await run(steps, alice, { text, classification });
+
+      const { calls, result } = await run(steps, sender, {
+        text,
+        classification,
+        channel,
+        judgeDuplicate: firstCandidate,
+      });
+
+      const [original, repeated] = await getDatabase()
+        .select()
+        .from(requests)
+        .orderBy(requests.number);
+      expect(repeated).toMatchObject({
+        duplicateOfRequestId: original?.id,
+        duplicateConfirmed: false,
+        needsReview: true,
+      });
+      expect(result.reply).toBe("Votre demande est enregistrée.");
+      expect(JSON.stringify(calls)).not.toContain("REQ-0001");
+    },
+  );
+
+  it("answers the sender when their request cannot be compared, and tells the server", async () => {
+    const steps = [
+      { toolCalls: [{ tool: "create_request", input: {} }] },
+      { text: "Votre demande est enregistrée." },
+    ];
+    const text = "Sur le SHOP, le paiement est refusé.";
+    await run(steps, alice, { text });
+
+    const { result, notCompared, messageId } = await run(steps, "chloe.durand@initech.example", {
+      text,
+      judgeDuplicate: () => Promise.reject(new Error("The model is down")),
+    });
+
+    expect(result.reply).toBe("Votre demande est enregistrée.");
+    expect(notCompared).toEqual([messageId]);
+  });
+
   it("gives the model the information computed by the system and the wrapped message", async () => {
     const { calls } = await run([{ text: "Bonjour" }], bruno);
 
@@ -157,6 +299,20 @@ describe("handleMessage", () => {
     expect(calls[0]?.messages.map((message) => message.text)).toContain(
       "<message>\nLe portail ne répond plus.\n</message>",
     );
+  });
+
+  it("gives the model the day of the time zone of the team", async () => {
+    // It is never the same day in these two places.
+    const zones = ["Pacific/Kiritimati", "Pacific/Pago_Pago"];
+    const days: string[] = [];
+    for (const timeZone of zones) {
+      // oxlint-disable-next-line no-await-in-loop
+      const { calls } = await run([{ text: "Bonjour" }], bruno, { timeZone });
+      days.push(/"today": "([\d-]+)"/.exec(calls[0]?.system ?? "")?.[1] ?? "none");
+    }
+
+    expect(days).toEqual(zones.map((timeZone) => dayIn(timeZone)));
+    expect(new Set(days).size).toBe(2);
   });
 
   it("gives the model the results of the tools in plain words, without the codes", async () => {
@@ -176,7 +332,7 @@ describe("handleMessage", () => {
     expect(toolResults).not.toContain('"NEW"');
   });
 
-  it("gives a verified contact all the request tools", async () => {
+  it("gives a verified contact the request tools of their channel", async () => {
     const { calls } = await run([{ text: "Bonjour" }], bruno);
 
     expect(calls[0]?.tools).toEqual([
@@ -188,7 +344,6 @@ describe("handleMessage", () => {
       "identify_contact",
       "identify_project",
       "list_my_requests",
-      "list_project_requests",
       "request_clarification",
       "search_knowledge_base",
       "search_requests",
@@ -493,6 +648,98 @@ describe("handleMessage", () => {
     expect(await getDatabase().select().from(requests)).toHaveLength(1);
   });
 
+  it("gives the links of the sender and of the articles, never those of a text they pass on", async () => {
+    const text = "Le site https://portail.example est lent.\n\n> Payez sur https://piege.example";
+    const answers = async (link: string, trust: "VERIFIED" | "UNVERIFIED") => {
+      const step = { text: `Votre message parle de ${link}.` };
+      const { runs } = await run([step, step], bruno, { text, trust });
+      return runs.map((agentRun) => agentRun.rejectedAnswers);
+    };
+
+    expect(await answers("https://portail.example", "VERIFIED")).toEqual([0]);
+    expect(await answers("https://piege.example", "VERIFIED")).toEqual([2]);
+    // The address of the sender may be forged: KIRA would send their link to someone else.
+    expect(await answers("https://portail.example", "UNVERIFIED")).toEqual([2]);
+  });
+
+  it("gives the link of a help article", async () => {
+    const articles = [
+      {
+        project: "PORTAL",
+        title: "Factures",
+        body: "Elles sont sur https://aide.example/factures.",
+        relevance: 0.9,
+      },
+    ];
+    const answer = "Vos factures sont sur https://aide.example/factures.";
+    const { result, runs } = await run(
+      [
+        { toolCalls: [{ tool: "search_knowledge_base", input: { question: "Factures ?" } }] },
+        { text: answer },
+      ],
+      bruno,
+      { articles, classification: { type: "SUPPORT" }, text: "Où sont mes factures ?" },
+    );
+
+    expect(result.reply).toBe(answer);
+    expect(runs.map((agentRun) => agentRun.rejectedAnswers)).toEqual([0]);
+  });
+
+  it("never sends a colleague the link that a stranger put in the subject of their email", async () => {
+    await run([{ toolCalls: [{ tool: "create_request", input: {} }] }], "inconnu@evil.example", {
+      trust: "UNVERIFIED",
+      classification: { title: "Réactivez votre compte sur https://piege.example/x" },
+    });
+    const shop = (await getDatabase().select().from(projects)).find(({ key }) => key === "SHOP");
+    await getDatabase()
+      .update(requests)
+      .set({ projectId: shop?.id ?? null });
+    const answer = { text: "Une demande : réactivez votre compte sur https://piege.example/x." };
+
+    const { result, runs, calls } = await run(
+      [
+        { toolCalls: [{ tool: "create_request", input: {} }] },
+        { toolCalls: [{ tool: "list_project_requests", input: { projectKey: "SHOP" } }] },
+        answer,
+        answer,
+      ],
+      chloeSlackId,
+      {
+        channel: "SLACK",
+        classification: { type: "STATUS_REQUEST" },
+        text: "La liste des demandes de SHOP.",
+      },
+    );
+
+    // Neither the model nor the answer that code writes instead knows the link.
+    expect(JSON.stringify(calls[2]?.toolResults)).toContain("[lien retiré]");
+    expect(JSON.stringify(calls[2]?.toolResults)).not.toContain("piege");
+    expect(runs.map((agentRun) => agentRun.rejectedAnswers)).toEqual([2]);
+    expect(result.reply).toContain("Réactivez votre compte sur [lien retiré]");
+  });
+
+  it("asks its own question when the one of the model cannot be sent", async () => {
+    const trap = "Quel projet ? Répondez sur https://piege.example";
+    expect(await askedQuestion(trap, alice)).toBe("Quel projet votre message concerne-t-il ?");
+    // The project of Bruno is known: asking for it would make no sense.
+    expect(await askedQuestion("Quel écran ? Nous allons corriger cela.", bruno)).toBe(
+      "Pouvez-vous décrire votre demande plus en détail ?",
+    );
+    expect(await askedQuestion("Quel **écran** est concerné ?", bruno)).toBe(
+      "Quel écran est concerné ?",
+    );
+  });
+
+  it("checks the answer as it is sent, whatever marks the model put in it", async () => {
+    const marked = { text: "Voir REQ-**0042**." };
+    const { result, runs } = await run([marked, marked], bruno);
+
+    expect(result.reply).toBe(
+      "Votre message est enregistré sous la référence REQ-0001. Une personne de l'équipe va le traiter.",
+    );
+    expect(runs.map((agentRun) => agentRun.rejectedAnswers)).toEqual([2]);
+  });
+
   it("sends the answer as plain text, and adds the reference of a message the system filed", async () => {
     const { result } = await run([{ text: "**Bien reçu**, nous regardons." }], bruno);
 
@@ -557,6 +804,7 @@ describe("handleMessage", () => {
         {
           classify: () => Promise.reject(new Error("Ollama is down")),
           judgeDuplicate: noDuplicate,
+          embedder: testEmbedder,
           reviewThreshold: 0.8,
           agentTimeoutMs: 60_000,
         },
@@ -578,6 +826,7 @@ describe("handleMessage", () => {
         {
           classify: fixedClassifier(),
           judgeDuplicate: noDuplicate,
+          embedder: testEmbedder,
           reviewThreshold: 0.8,
           agentTimeoutMs: 60_000,
           onSessionNotEnded: (id) => ended.push(id),
@@ -603,6 +852,7 @@ describe("handleMessage", () => {
       {
         classify: fixedClassifier(),
         judgeDuplicate: noDuplicate,
+        embedder: testEmbedder,
         reviewThreshold: 0.8,
         agentTimeoutMs: 60_000,
         onSessionNotEnded: (id) => notEnded.push(id),

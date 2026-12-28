@@ -21,13 +21,17 @@ import { type Fragment, options, page, type ViewContext } from "./layout.ts";
 // Results of the actions, shown after the redirection that follows them.
 export const notices = {
   reviewed: "Demande validée.",
-  duplicate: "Demande marquée comme doublon et fermée.",
+  duplicate: "Demande marquée comme doublon : elle suit la demande d'origine.",
+  notDuplicate: "Doublon écarté : la demande a de nouveau son propre statut.",
+  moved: "Message déplacé dans cette demande.",
   status: "Statut mis à jour.",
 } as const;
 
 export type Notice = keyof typeof notices;
 
-const actorLabels = { AGENT: "Agent", HUMAN: "Personne", SYSTEM: "Système" } as const;
+const referencePattern = "[Rr][Ee][Qq]-[0-9]{1,9}";
+
+const actorLabels = { AGENT: "Agent", HUMAN: "Personne de l'équipe", SYSTEM: "Système" } as const;
 
 // Names of the details stored with events, in the words of the team.
 const detailLabels: Record<string, string> = {
@@ -45,8 +49,20 @@ const detailLabels: Record<string, string> = {
   question: "question",
   duplicateOf: "doublon de",
   projectKey: "projet",
+  trust: "expéditeur",
+  limit: "limite atteinte",
+  from: "depuis",
+  to: "vers",
 };
 const percentDetails = new Set(["confidence", "threshold"]);
+// The values that the database keeps as codes.
+const valueLabels: Record<string, Record<string, string>> = {
+  type: typeLabels,
+  status: statusLabels,
+  priority: priorityLabels,
+  trust: { VERIFIED: "vérifié", UNVERIFIED: "non vérifié" },
+  limit: { SENDER: "messages d'une même personne", SHARED: "messages d'inconnus" },
+};
 
 // Event details are stored as JSON: shown as "name : value", with "from → to" for changes.
 function describeValue(value: unknown, key = ""): string {
@@ -62,35 +78,52 @@ function describeValue(value: unknown, key = ""): string {
     return items.length === 0 ? "aucune" : items.join(", ");
   }
   if (value !== null && typeof value === "object" && "from" in value && "to" in value) {
-    return `${describeValue(value.from)} → ${describeValue(value.to)}`;
+    return `${describeValue(value.from, key)} → ${describeValue(value.to, key)}`;
   }
   if (value !== null && typeof value === "object") {
-    return Object.entries(value)
-      .map(([name, item]) => `${detailLabels[name] ?? name} : ${describeValue(item, name)}`)
-      .join(", ");
+    const items = Object.entries(value).map(
+      ([name, item]) => `${detailLabels[name] ?? name} : ${describeValue(item, name)}`,
+    );
+    return items.length === 0 ? "aucun" : items.join(", ");
   }
   if (typeof value === "string" && key === "reason") {
     return reviewReasonLabel(value);
   }
   if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
-    return String(value);
+    return valueLabels[key]?.[String(value)] ?? String(value);
   }
   return "—";
 }
 
-function describeEventData(data: unknown): string {
+function describeEventData({ type, data }: RequestRecord["history"][number]): string {
   if (data === null || typeof data !== "object" || Object.keys(data).length === 0) {
     return "";
   }
-  return describeValue(data);
+  return describeValue(data, type === "STATUS_CHANGED" ? "status" : "");
 }
 
-function duplicateLink(record: RequestRecord): Fragment | string {
-  if (record.duplicateOf === null) {
+const requestLink = (reference: string) =>
+  html`<a class="reference" href="/requests/${reference}">${reference}</a>`;
+
+function duplicateLink({ duplicateOf, duplicateConfirmed }: RequestRecord): Fragment | string {
+  if (duplicateOf === null) {
     return "—";
   }
-  const label = record.status === "CLOSED" ? "Doublon de" : "Doublon possible de";
-  return html`${label} <a href="/requests/${record.duplicateOf}">${record.duplicateOf}</a>`;
+  const label = duplicateConfirmed ? "Doublon de" : "Doublon possible de";
+  return html`${label} ${requestLink(duplicateOf)}`;
+}
+
+// The other requests about the same problem, with who made them.
+function alsoReported(record: RequestRecord): Fragment {
+  return html`<ul class="reports">
+    ${record.duplicates.map(
+      ({ reference, requester, confirmed }) =>
+        html`<li>
+          ${requestLink(reference)} · ${requester ?? "Expéditeur inconnu"}
+          ${confirmed ? "" : html`<span class="muted">(à confirmer)</span>`}
+        </li>`,
+    )}
+  </ul>`;
 }
 
 function details(view: ViewContext, record: RequestRecord): Fragment {
@@ -123,12 +156,8 @@ function details(view: ViewContext, record: RequestRecord): Fragment {
     ${
       record.duplicates.length === 0
         ? ""
-        : html`<dt>Répétée par</dt>
-            <dd>
-              ${record.duplicates.map(
-                (reference) => html`<a href="/requests/${reference}">${reference}</a> `,
-              )}
-            </dd>`
+        : html`<dt>Signalé aussi dans</dt>
+            <dd>${alsoReported(record)}</dd>`
     }
     <dt>Créée</dt>
     <dd>${view.formatDate(record.createdAt)}</dd>
@@ -171,21 +200,97 @@ function reviewForm(record: RequestRecord, projects: { key: string; name: string
         )}
       </select>
     </label>
-    <label>
-      Statut
-      <select name="status">
-        ${options(requestStatus.enumValues, statusLabels, record.status)}
-      </select>
-    </label>
+    ${
+      record.duplicateConfirmed
+        ? ""
+        : html`<label>
+            Statut
+            <select name="status">
+              ${options(requestStatus.enumValues, statusLabels, record.status)}
+            </select>
+          </label>`
+    }
     <button class="primary" type="submit">
       ${record.needsReview ? "Valider la demande" : "Enregistrer les corrections"}
     </button>
   </form>`;
 }
 
+// The time of the last change the person sees, sent back with each action.
+const seenVersion = (record: RequestRecord) =>
+  html`<input type="hidden" name="version" value="${record.updatedAt}" />`;
+
+function statusCard(record: RequestRecord): Fragment {
+  return html`<section class="card">
+    <h2>Changer le statut</h2>
+    <form method="post" action="/requests/${record.reference}/status">
+      ${seenVersion(record)}
+      <label>
+        Statut
+        <select name="status">
+          ${options(requestStatus.enumValues, statusLabels, record.status)}
+        </select>
+      </label>
+      <button type="submit">Changer le statut</button>
+    </form>
+  </section>`;
+}
+
+const notDuplicateForm = (record: RequestRecord) =>
+  html`<form method="post" action="/requests/${record.reference}/not-duplicate">
+    ${seenVersion(record)}
+    <button type="submit">Ce n'est pas un doublon</button>
+  </form>`;
+
+function duplicateCard(record: RequestRecord): Fragment {
+  const { reference, duplicateOf, duplicateConfirmed } = record;
+  if (duplicateOf !== null && duplicateConfirmed) {
+    return html`<section class="card">
+      <h2>Doublon</h2>
+      <p>
+        Cette demande suit ${requestLink(duplicateOf)} : elle prend son statut. Changez le statut de
+        ${duplicateOf} pour changer les deux.
+      </p>
+      ${notDuplicateForm(record)}
+    </section>`;
+  }
+  const effect = html`<p class="muted">
+    Elle suivra le statut de la demande d'origine. Son auteur garde sa propre référence et n'est pas
+    informé de l'autre demande.
+  </p>`;
+  if (duplicateOf !== null) {
+    return html`<section class="card">
+      <h2>Doublon possible</h2>
+      <p>Cette demande semble parler du même problème que ${requestLink(duplicateOf)}.</p>
+      ${effect}
+      <form method="post" action="/requests/${reference}/duplicate">
+        ${seenVersion(record)}
+        <input type="hidden" name="duplicateOf" value="${duplicateOf}" />
+        <button type="submit">C'est un doublon</button>
+      </form>
+      ${notDuplicateForm(record)}
+    </section>`;
+  }
+  return html`<section class="card">
+    <h2>Marquer comme doublon</h2>
+    ${effect}
+    <form method="post" action="/requests/${reference}/duplicate">
+      ${seenVersion(record)}
+      <label>
+        Demande d'origine
+        <input name="duplicateOf" placeholder="REQ-0042" pattern="${referencePattern}" required />
+      </label>
+      <button type="submit">Marquer comme doublon</button>
+    </form>
+  </section>`;
+}
+
 // Each action is a card of its own, in the side column of the page.
 function actions(record: RequestRecord, projects: { key: string; name: string }[]): Fragment {
-  return html`<section class="card">
+  // The question to answer comes first.
+  const isAsked = record.duplicateOf !== null && !record.duplicateConfirmed;
+  return html`${isAsked ? duplicateCard(record) : ""}
+    <section class="card">
       <h2>${record.needsReview ? "Valider ou corriger" : "Corriger"}</h2>
       ${
         record.needsReview
@@ -197,42 +302,38 @@ function actions(record: RequestRecord, projects: { key: string; name: string }[
       }
       ${reviewForm(record, projects)}
     </section>
-    <section class="card">
-      <h2>Changer le statut</h2>
-      <form method="post" action="/requests/${record.reference}/status">
-        <input type="hidden" name="version" value="${record.updatedAt}" />
-        <label>
-          Statut
-          <select name="status">
-            ${options(requestStatus.enumValues, statusLabels, record.status)}
-          </select>
-        </label>
-        <button type="submit">Changer le statut</button>
-      </form>
-    </section>
-    <section class="card">
-      <h2>Marquer comme doublon</h2>
-      <form method="post" action="/requests/${record.reference}/duplicate">
-        <input type="hidden" name="version" value="${record.updatedAt}" />
-        <label>
-          Demande d'origine
-          <input
-            name="duplicateOf"
-            value="${record.duplicateOf ?? ""}"
-            placeholder="REQ-0042"
-            pattern="[Rr][Ee][Qq]-[0-9]{1,9}"
-            required
-          />
-        </label>
-        <button type="submit">Marquer comme doublon et fermer</button>
-      </form>
-    </section>`;
+    ${record.duplicateConfirmed ? "" : statusCard(record)} ${isAsked ? "" : duplicateCard(record)}`;
+}
+
+// For a message filed in the wrong request. A request always keeps one message at least.
+function moveForm(record: RequestRecord, messageId: string): Fragment {
+  return html`<details>
+    <summary>Déplacer ce message</summary>
+    <form method="post" action="/requests/${record.reference}/messages/${messageId}/move">
+      ${seenVersion(record)}
+      <label>
+        Vers une autre demande de la même personne (vide : une nouvelle demande)
+        <input name="to" placeholder="REQ-0042" pattern="${referencePattern}" />
+      </label>
+      ${
+        record.requesterContact === null
+          ? html`<p class="muted">
+              Cette personne n'est pas dans les contacts : n'importe qui a pu écrire sous son
+              adresse. Vérifiez que les deux demandes viennent bien d'elle.
+            </p>`
+          : ""
+      }
+      <button type="submit">Déplacer</button>
+    </form>
+  </details>`;
 }
 
 function messageList(view: ViewContext, record: RequestRecord): Fragment {
   if (record.messages.length === 0) {
     return html`<p class="muted">Aucun message.</p>`;
   }
+  const received = record.messages.filter((message) => message.direction === "INBOUND");
+  const hasSeveral = received.length > 1 || record.pageCount > 1;
   return html`${record.messages.map(
     (message) =>
       html`<article class="message ${message.direction === "OUTBOUND" ? "outbound" : ""}">
@@ -243,6 +344,14 @@ function messageList(view: ViewContext, record: RequestRecord): Fragment {
         </div>
         ${message.subject === null ? "" : html`<strong>${message.subject}</strong>`}
         <pre>${message.bodyText}</pre>
+        ${
+          message.isCut
+            ? html`<p class="muted">
+                E-mail trop volumineux : seul son début a été lu. Des fichiers joints peuvent
+                manquer ou être incomplets. L'original est dans la boîte e-mail de l'agent.
+              </p>`
+            : ""
+        }
         ${
           message.attachments.length === 0
             ? ""
@@ -262,6 +371,7 @@ function messageList(view: ViewContext, record: RequestRecord): Fragment {
                   )}
                 </ul>`
         }
+        ${hasSeveral && message.direction === "INBOUND" ? moveForm(record, message.id) : ""}
       </article>`,
   )}`;
 }
@@ -279,13 +389,27 @@ function history(view: ViewContext, record: RequestRecord): Fragment {
           }
           ${event.channel === null ? "" : ` · ${channelLabels[event.channel]}`}
           ${
-            describeEventData(event.data) === ""
+            describeEventData(event) === ""
               ? ""
-              : html`<div class="muted">${describeEventData(event.data)}</div>`
+              : html`<div class="muted">${describeEventData(event)}</div>`
           }
         </li>`,
     )}
   </ol>`;
+}
+
+// The rest of the messages and of the history, when there are too many for one page.
+function otherPages({ reference, page: shown, pageCount }: RequestRecord): Fragment {
+  if (pageCount === 1) {
+    return html``;
+  }
+  const link = (target: number, label: string) =>
+    html`<a href="/requests/${reference}?page=${target}">${label}</a>`;
+  return html`<nav class="pages" aria-label="Pages">
+    ${shown > 1 ? link(shown - 1, "Plus récents") : ""}
+    <span class="muted">Page ${shown} sur ${pageCount} des messages et de l'historique</span>
+    ${shown < pageCount ? link(shown + 1, "Plus anciens") : ""}
+  </nav>`;
 }
 
 export function requestPage(
@@ -316,13 +440,13 @@ export function requestPage(
           <h2>Messages</h2>
           ${messageList(view, record)}
           <h2>Historique</h2>
-          ${history(view, record)}
+          ${history(view, record)} ${otherPages(record)}
         </div>
         <aside class="detail-side">
           <section class="card">${details(view, record)}</section>
           ${actions(record, projects)}
         </aside>
       </div>`,
-    view.staff,
+    view,
   );
 }

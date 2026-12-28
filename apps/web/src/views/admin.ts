@@ -65,7 +65,7 @@ function adminPage(
         )}
       </nav>
       ${feedbackOf(feedback)} ${body}`,
-    view.staff,
+    view,
     "admin",
   );
 }
@@ -640,7 +640,7 @@ export function accountPage(view: ViewContext, feedback: Feedback = {}): Fragmen
         </form>
         <p class="muted">Vos autres sessions se ferment ; celle-ci reste ouverte.</p>
       </section>`,
-    view.staff,
+    view,
     "account",
   );
 }
@@ -667,8 +667,9 @@ export function filesPage(
       </p>
       <p class="muted">
         Les fichiers joints par le widget sont supprimés automatiquement ${retentionDays} jours
-        après leur réception. Supprimer un fichier ici libère sa place tout de suite. Son nom, son
-        type et sa taille restent avec son message.
+        après que leur demande est résolue ou fermée. Ceux d'une demande en cours ou à revoir sont
+        gardés. Supprimer un fichier ici libère sa place tout de suite. Son nom, son type et sa
+        taille restent avec son message.
       </p>
       ${
         files.rows.length === 0
@@ -722,6 +723,6 @@ export function forbiddenPage(view: ViewContext): Fragment {
     "Accès refusé",
     html`<h1>Accès refusé</h1>
       <p>Cette page est réservée aux administrateurs.</p>`,
-    view.staff,
+    view,
   );
 }

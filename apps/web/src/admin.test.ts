@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readdir, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -11,6 +11,7 @@ import {
   listProjectRows,
   listStaff,
   listStoredFiles,
+  modelEnds,
   saveStaffAccount,
 } from "@request-agent/core";
 import {
@@ -23,7 +24,7 @@ import {
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { createWebApp } from "./app.ts";
-import { emailLimits } from "./sign-in-limiter.ts";
+import { accountLimits } from "./sign-in-limiter.ts";
 
 const getDatabase = useTestDatabase();
 const getAppDatabase = useAppTestDatabase();
@@ -70,6 +71,56 @@ async function signIn(email: string): Promise<string> {
 }
 
 const get = async (path: string, cookie: string) => app.request(path, { headers: { cookie } });
+
+// The calendar day of the team, this many days from now, such as 2027-01-14.
+function dayIn(days: number): string {
+  const today = new Date(new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Paris" }).format());
+  today.setUTCDate(today.getUTCDate() + days);
+  return today.toISOString().slice(0, 10);
+}
+
+describe("the notices about the models", () => {
+  it("are told to the administrators on every page, never to a member", async () => {
+    const threeDaysAgo = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
+    await getDatabase()
+      .insert(modelEnds)
+      .values([
+        // Two days: still one of the days told if midnight comes during the test.
+        { use: "CHAT", model: "gpt-old", endsOn: dayIn(2) },
+        { use: "EMBEDDING", model: "embedding-old", endsOn: null, updatedAt: threeDaysAgo },
+      ]);
+    const [eve, dana] = await Promise.all([signIn(admin), signIn(member)]);
+
+    for (const path of ["/", "/review", "/admin/organizations", "/account"]) {
+      // oxlint-disable-next-line no-await-in-loop
+      const text = await (await get(path, eve)).text();
+      expect(text).toMatch(/Le modèle d'IA gpt-old s'arrête (dans 2 jours|demain), le/);
+      expect(text).toContain("OPENAI_MODEL");
+      expect(text).toContain("KIRA ne peut plus vérifier si le modèle d'IA embedding-old");
+      // oxlint-disable-next-line no-await-in-loop
+      expect(await (await get(path, dana)).text()).not.toMatch(/gpt-old|embedding-old/);
+    }
+  });
+
+  it("never stop a page that could not read them", async () => {
+    const errors: Error[] = [];
+    const withoutTable = createWebApp({
+      db: getAppDatabase(),
+      timeZone: "Europe/Paris",
+      onError: (error) => errors.push(error),
+    });
+    const cookie = await signIn(admin);
+    await getDatabase().execute("alter table model_ends rename to model_ends_away");
+    try {
+      const page = await withoutTable.request("/", { headers: { cookie } });
+
+      expect(page.status).toBe(200);
+      expect(errors).toHaveLength(1);
+    } finally {
+      await getDatabase().execute("alter table model_ends_away rename to model_ends");
+    }
+  });
+});
 
 describe("access to the administration", () => {
   it("is refused to a member, who sees no link to it", async () => {
@@ -298,7 +349,7 @@ describe("accounts of the team", () => {
     const without = await post(`/admin/staff/${dana?.contactId}/role`, { role: "ADMIN" }, cookie);
     const statuses = [];
     // The form without password was the first wrong attempt.
-    for (let attempt = 1; attempt < emailLimits.maxAttempts; attempt += 1) {
+    for (let attempt = 1; attempt < accountLimits.maxAttempts; attempt += 1) {
       // oxlint-disable-next-line no-await-in-loop
       statuses.push((await promote("not my password")).status);
     }
@@ -311,6 +362,24 @@ describe("accounts of the team", () => {
     expect((await listStaff(getAppDatabase())).find((row) => row.email === member)?.role).toBe(
       "MEMBER",
     );
+  });
+
+  it("lets an administrator act while a stranger fails to sign in with their email", async () => {
+    const cookie = await signIn(admin);
+    const dana = (await listStaff(getAppDatabase())).find((row) => row.email === member);
+    for (let failure = 0; failure < accountLimits.maxAttempts; failure += 1) {
+      // oxlint-disable-next-line no-await-in-loop
+      await post("/login", { email: admin, password: "guess" });
+    }
+
+    const promoted = await post(
+      `/admin/staff/${dana?.contactId}/role`,
+      { role: "ADMIN", confirm: password },
+      cookie,
+    );
+
+    expect((await post("/login", { email: admin, password })).status).toBe(429);
+    expect(promoted.status).toBe(303);
   });
 
   it("changes the sign-in email of a member, which ends their sessions", async () => {
@@ -397,6 +466,19 @@ describe("own account", () => {
       303,
     );
   });
+
+  it("limits the wrong passwords, so a session left open does not give the password", async () => {
+    const cookie = await signIn(member);
+    const change = async (current: string) =>
+      (await post("/account/password", { current, password: "a brand new password" }, cookie))
+        .status;
+    for (let attempt = 0; attempt < accountLimits.maxAttempts; attempt += 1) {
+      // oxlint-disable-next-line no-await-in-loop
+      await change("not the password");
+    }
+
+    expect(await change(password)).toBe(429);
+  });
 });
 
 describe("files", () => {
@@ -430,12 +512,46 @@ describe("files", () => {
     expect(listed).toContain("capture.png");
     expect(listed).toContain("1 fichiers joints gardés sur le serveur");
     // The page says the retention the purge uses, as set in ATTACHMENT_RETENTION_DAYS.
-    expect(listed).toContain("supprimés automatiquement 30 jours");
+    expect(listed).toMatch(
+      /supprimés automatiquement 30 jours\s+après que leur demande est résolue/,
+    );
     expect(deleted.headers.get("location")).toBe("/admin/files?done=deleted");
     expect(again.status).toBe(404);
     expect(await readdir(folder)).toEqual([]);
     expect((await listStoredFiles(getAppDatabase(), 1)).total).toBe(0);
     expect((await get(`/attachments/${file?.id}`, cookie)).status).toBe(404);
+  });
+
+  it("tells the logs which deleted file stays in the folder, and why", async () => {
+    const folder = await mkdtemp(join(tmpdir(), "admin-files-"));
+    const storageRef = randomUUID();
+    // A folder in its place cannot be deleted as a file.
+    await mkdir(join(folder, storageRef));
+    const messageId = await storeMessage(getDatabase(), { sender: bruno, bodyText: "Capture" });
+    const [file] = await getDatabase()
+      .insert(attachments)
+      .values({
+        messageId,
+        filename: "capture.png",
+        contentType: "image/png",
+        sizeBytes: 5,
+        storageRef,
+      })
+      .returning({ id: attachments.id });
+    const audited: string[] = [];
+    app = createWebApp({
+      db: getAppDatabase(),
+      timeZone: "Europe/Paris",
+      attachmentsDir: folder,
+      onAudit: (event) => audited.push(event),
+    });
+
+    const deleted = await post(`/admin/files/${file?.id}/delete`, {}, await signIn(admin));
+
+    expect(deleted.headers.get("location")).toBe("/admin/files?done=deleted");
+    expect(audited).toContainEqual(
+      expect.stringMatching(new RegExp(`stays in the folder until the next purge.*${storageRef}`)),
+    );
   });
 
   it("is refused to a member", async () => {

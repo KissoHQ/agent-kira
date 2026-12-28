@@ -21,6 +21,18 @@ describe("seedDatabase", () => {
     expect(linkCount?.value).toBe(6);
   });
 
+  it("keeps the Slack ID that someone gave to a contact", async () => {
+    const db = getDatabase();
+    await seedDatabase(db);
+    const alice = eq(contacts.email, "alice.martin@acme.example");
+    await db.update(contacts).set({ slackUserId: "UALICE" }).where(alice);
+
+    await seedDatabase(db);
+
+    const [stored] = await db.select().from(contacts).where(alice);
+    expect(stored?.slackUserId).toBe("UALICE");
+  });
+
   it("includes a contact working on two projects, to exercise ambiguity", async () => {
     const db = getDatabase();
     await seedDatabase(db);

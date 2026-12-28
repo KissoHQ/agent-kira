@@ -54,10 +54,10 @@ function contentTypeOf(bytes: Uint8Array): string | undefined {
 // matches the content, added when the name has another one.
 function safeName(name: string, contentType: string): string {
   const base = name.split(/[/\\]/).at(-1) ?? "";
-  const cleaned = base
-    .replaceAll(/[\p{Cc}"]/gu, "")
-    .trim()
-    .slice(0, 200);
+  // Cut by characters: an emoji, which takes two places in a text, is not cut in two.
+  const cleaned = Array.from(base.replaceAll(/[\p{Cc}"]/gu, "").trim())
+    .slice(0, 200)
+    .join("");
   const named = cleaned === "" ? "fichier" : cleaned;
   const allowed = extensions[contentType] ?? [];
   const lower = named.toLowerCase();

@@ -12,6 +12,7 @@ import {
   chloeSlackId,
   classified,
   seedDatabase,
+  testEmbedder,
   testReviewThreshold,
   useServerTestDatabase,
   useTestDatabase,
@@ -21,8 +22,9 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { useAgent } from "../test/agent.ts";
 import { rawEmail } from "../test/emails.ts";
+import { nothingWritten } from "../test/fake-slack.ts";
 import { type HandledMessage, handleMessage } from "./agent/handle-message.ts";
-import { type OutgoingEmail, startEmailAdapter } from "./email/adapter.ts";
+import { type OutgoingEmail, type ReceivedEmail, startEmailAdapter } from "./email/adapter.ts";
 import { type SlackEventSource, startSlackAdapter } from "./slack/adapter.ts";
 
 const getDatabase = useTestDatabase();
@@ -57,6 +59,7 @@ function handlerFor(steps: ScriptedStep[], classifications: Partial<Classificati
     handleMessage(agent.client, getAppDatabase(), input, {
       classify,
       judgeDuplicate: () => Promise.resolve({ reference: null, confidence: 1 }),
+      embedder: testEmbedder,
       reviewThreshold: testReviewThreshold,
       agentTimeoutMs: 60_000,
     });
@@ -72,7 +75,7 @@ async function requestRecord(reference: string): Promise<RequestRecord> {
 
 // The email adapter on a mailbox the test fills, with a sender that records the answers.
 async function emailChannel(handle: Handler) {
-  let deliver: ((mail: { uid: number; source: Uint8Array }) => Promise<void>) | undefined;
+  let deliver: ((mail: ReceivedEmail) => Promise<void>) | undefined;
   const sent: OutgoingEmail[] = [];
   let uid = 0;
   const adapter = await startEmailAdapter({
@@ -101,7 +104,12 @@ async function emailChannel(handle: Handler) {
     sent,
     receive: async (options: Parameters<typeof rawEmail>[0]) => {
       uid += 1;
-      await deliver?.({ uid, source: await rawEmail(options) });
+      await deliver?.({
+        uid,
+        source: await rawEmail(options),
+        receivedAt: new Date(),
+        isCut: false,
+      });
       await adapter.idle();
     },
   };
@@ -124,8 +132,10 @@ async function slackChannel(handle: Handler) {
         posted.push(message);
         return Promise.resolve({ ts: `1793000100.00000${posted.length}` });
       },
+      findInThread: () => Promise.resolve(undefined),
       addReaction: () => Promise.resolve(),
     },
+    history: nothingWritten,
     db: getAppDatabase(),
     handle,
     botUserId: "UBOT",
@@ -239,7 +249,7 @@ describe("Slack → Agent → Request", () => {
       text: "<@UBOT> les paiements par carte sont refusés depuis ce matin",
     });
 
-    expect(workspace.posted).toEqual([
+    expect(workspace.posted).toMatchObject([
       {
         channel: "C000000SHOP",
         threadTs: "1793000000.000100",

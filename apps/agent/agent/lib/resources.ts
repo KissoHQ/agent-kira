@@ -1,4 +1,10 @@
-import { connectDatabase, createEmbedder, type Database, type Embedder } from "@request-agent/core";
+import {
+  connectDatabase,
+  createEmbedder,
+  type Database,
+  describeError,
+  type Embedder,
+} from "@request-agent/core";
 
 import { agentEnv } from "./env.ts";
 
@@ -15,7 +21,7 @@ export function agentResources(): Resources {
     const env = agentEnv();
     const { db } = connectDatabase(env.databaseUrl, {
       onError: (error) => {
-        console.error(`Database connection lost: ${error.message}`);
+        console.error(`Database connection lost: ${describeError(error)}`);
       },
     });
     const embedder = createEmbedder(env.embeddingModel, { timeoutMs: env.embeddingTimeoutMs });

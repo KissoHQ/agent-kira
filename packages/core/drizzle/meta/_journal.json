@@ -99,6 +99,62 @@
       "when": 1795089431814,
       "tag": "0013_erasure",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1798080392707,
+      "tag": "0014_cut_messages",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1798360569879,
+      "tag": "0015_password_changed_at",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1798362622446,
+      "tag": "0016_duplicate_links",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1798367593916,
+      "tag": "0017_model_ends",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1798404054504,
+      "tag": "0018_slack_cursors",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1798404720760,
+      "tag": "0019_files_to_delete",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1798404815233,
+      "tag": "0020_purge_role",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1798410595909,
+      "tag": "0021_purge_recent_sources",
+      "breakpoints": true
     }
   ]
 }

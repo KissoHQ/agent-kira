@@ -1,11 +1,15 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
+import { staffAccount } from "../../test/staff-account.ts";
 import { staffAccounts, staffSessions } from "../db/schema.ts";
-import { saveStaffAccount } from "./accounts.ts";
+import { saveStaffAccount, setStaffDisabled, setStaffPassword } from "./accounts.ts";
 import {
   closeSession,
+  deviceLifetimeMs,
+  deviceOf,
   findSession,
+  isKnownDevice,
   openSession,
   sessionDurationMs,
   sessionIdleMs,
@@ -17,7 +21,7 @@ const getAppDatabase = useAppTestDatabase();
 let contactId: string;
 
 beforeEach(async () => {
-  contactId = await saveStaffAccount(getAppDatabase(), {
+  contactId = await staffAccount(getAppDatabase(), {
     email: "dana.support@team.example",
     name: "Dana Support",
     password: "a long staff password",
@@ -36,6 +40,59 @@ describe("openSession", () => {
     expect(first.token).not.toBe(second.token);
     expect(stored.map((row) => row.hash)).not.toContain(first.token);
     expect(stored).toHaveLength(2);
+  });
+});
+
+describe("isKnownDevice", () => {
+  const email = "dana.support@team.example";
+
+  it("knows the browser of a past sign-in, even once the session ended", async () => {
+    const { token } = await openSession(getAppDatabase(), contactId);
+    await closeSession(getAppDatabase(), token);
+
+    expect(
+      await isKnownDevice(getAppDatabase(), " Dana.Support@team.example ", deviceOf(token)),
+    ).toBe(true);
+  });
+
+  it("does not know it for another account, nor a value that is not one of a browser", async () => {
+    const { token } = await openSession(getAppDatabase(), contactId);
+    await saveStaffAccount(getAppDatabase(), {
+      email: "eli@team.example",
+      name: "Eli",
+      password: "another staff password",
+    });
+
+    expect(await isKnownDevice(getAppDatabase(), "eli@team.example", deviceOf(token))).toBe(false);
+    expect(await isKnownDevice(getAppDatabase(), email, deviceOf("invented"))).toBe(false);
+    expect(await isKnownDevice(getAppDatabase(), email, token)).toBe(false);
+  });
+
+  it("forgets it when the password changes, or when the account is disabled", async () => {
+    const isKnown = async (token: string) =>
+      isKnownDevice(getAppDatabase(), email, deviceOf(token));
+    const old = await openSession(getAppDatabase(), contactId);
+    await setStaffPassword(getAppDatabase(), contactId, "another staff password");
+    const recent = await openSession(getAppDatabase(), contactId);
+
+    expect(await isKnown(old.token)).toBe(false);
+    expect(await isKnown(recent.token)).toBe(true);
+    await setStaffDisabled(getAppDatabase(), contactId, true);
+    expect(await isKnown(recent.token)).toBe(false);
+  });
+
+  it("forgets it a month after its last sign-in", async () => {
+    const { token } = await openSession(getAppDatabase(), contactId);
+    const minute = 60 * 1000;
+    const known = (now: Date) => isKnownDevice(getAppDatabase(), email, deviceOf(token), now);
+    expect(await known(new Date(Date.now() + deviceLifetimeMs - minute))).toBe(true);
+    expect(await known(new Date(Date.now() + deviceLifetimeMs + minute))).toBe(false);
+  });
+
+  it("does not open a session", async () => {
+    const { token } = await openSession(getAppDatabase(), contactId);
+
+    expect(await findSession(getAppDatabase(), deviceOf(token))).toBeUndefined();
   });
 });
 

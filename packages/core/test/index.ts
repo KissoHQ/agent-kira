@@ -15,5 +15,6 @@ export {
   chloeSlackId,
   classified,
   storeMessage,
+  testEmbedder,
   testReviewThreshold,
 } from "./fixtures.ts";

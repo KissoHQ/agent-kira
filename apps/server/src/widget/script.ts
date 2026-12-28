@@ -1,3 +1,5 @@
+import { maxFileBytes, maxFiles } from "./files.ts";
+
 // Served as /widget/widget.js and embedded by an application with one script tag. It only collects
 // what the person writes and shows what the server answers: the agent decides everything. Its text
 // is only ever set with textContent, so nothing the server returns can run in the page.
@@ -13,8 +15,14 @@ export const widgetScript = String.raw`(() => {
   // see it; visitors who are not signed in share one.
   const storageKey = "request-widget-conversations" + (signedIn ? ":" + (data.userEmail ?? "") : "");
   const pollMs = 5000;
+  // While the server cannot be reached, each new try waits twice as long, up to this.
+  const maxPollMs = 60_000;
+  const readTimeoutMs = 15_000;
+  // Longer than the server waits for a message, which answers first.
+  const sendTimeoutMs = 330_000;
   // The limits of the server, shown before sending so a person does not pick a fourth file.
-  const maxFiles = 3;
+  const maxFiles = ${maxFiles};
+  const maxFileBytes = ${maxFileBytes};
   const svgNamespace = "http://www.w3.org/2000/svg";
 
   // Drawn with strokes of the text color, on a 24 by 24 grid.
@@ -59,6 +67,13 @@ export const widgetScript = String.raw`(() => {
     };
   }
 
+  // The same, sent before the message: strangers never take the place of a person signed in.
+  function identityHeaders() {
+    return signedIn
+      ? { "X-Widget-Identity": String(new URLSearchParams({ ...signedFields(), project: data.project ?? "" })) }
+      : {};
+  }
+
   function savedConversations() {
     try {
       const saved = JSON.parse(localStorage.getItem(storageKey) ?? "[]");
@@ -70,8 +85,11 @@ export const widgetScript = String.raw`(() => {
 
   function saveConversation(token, title) {
     try {
-      const others = savedConversations().filter((item) => item.token !== token);
-      localStorage.setItem(storageKey, JSON.stringify([{ token, title }, ...others].slice(0, 20)));
+      const saved = savedConversations();
+      const others = saved.filter((item) => item.token !== token);
+      // A reply does not change the name of the conversation, which is its first message.
+      const known = saved.find((item) => item.token === token) ?? { token, title };
+      localStorage.setItem(storageKey, JSON.stringify([known, ...others].slice(0, 20)));
     } catch {
       // Without storage, the conversation stays reachable until the page is closed.
     }
@@ -183,6 +201,7 @@ export const widgetScript = String.raw`(() => {
     ".primary:disabled { opacity: .65; cursor: wait; }",
     ".error { margin: 0; padding: 8px 10px; border-radius: 10px; background: #fdecea; color: #b3261e; font-size: 13px; }",
     ".error:empty { display: none; }",
+    ".unsent { margin: 0 18px 12px; }",
     ".back { display: inline-flex; align-items: center; gap: 4px; align-self: flex-start; border: none; padding: 0; background: none; color: #5b4bd5; font-size: 13px; font-weight: 600; }",
     ".back .icon { width: 16px; height: 16px; }",
     ".requests { position: sticky; top: -16px; z-index: 1; display: flex; flex-direction: column; gap: 8px; margin: -16px -18px 0; padding: 16px 18px 10px; background: linear-gradient(#fff 85%, rgba(255,255,255,0)); }",
@@ -255,6 +274,8 @@ export const widgetScript = String.raw`(() => {
   const body = element("div", { class: "body" });
   // Holds the reply of a conversation, below the messages, as in a chat.
   const footer = element("div", { class: "footer" });
+  // Tells about a message that was not sent once the person looks at something else.
+  const unsent = element("p", { class: "error unsent", role: "alert" });
   const panel = element(
     "section",
     { id: "panel", class: "panel", hidden: "", role: "dialog", "aria-labelledby": "title" },
@@ -275,18 +296,32 @@ export const widgetScript = String.raw`(() => {
       element("div", { class: "tabs" }, tabNew, tabMine),
     ),
     body,
+    unsent,
     footer,
   );
   root.append(element("style", { text: css }), launcher, panel);
 
   let poll;
-  function show(tab, ...content) {
+  // Counts what the panel showed, so an answer that comes once the person looks at something else is
+  // ignored.
+  let view = 0;
+  // The conversation the panel shows, if any.
+  let displayed;
+  function leaveView() {
     clearTimeout(poll);
+    view += 1;
+    return view;
+  }
+
+  function show(tab, ...content) {
+    const shown = leaveView();
+    displayed = undefined;
     tabNew.setAttribute("aria-pressed", String(tab === tabNew));
     tabMine.setAttribute("aria-pressed", String(tab === tabMine));
     body.replaceChildren(...content);
     footer.replaceChildren();
     body.scrollTop = 0;
+    return shown;
   }
 
   async function captureScreen() {
@@ -343,8 +378,16 @@ export const widgetScript = String.raw`(() => {
         button.disabled = files.length >= maxFiles;
       }
     };
+    const problem = element("p", { class: "error", role: "alert" });
     const add = (chosen) => {
-      files.push(...Array.from(chosen).slice(0, maxFiles - files.length));
+      const all = Array.from(chosen);
+      const small = all.filter((file) => file.size <= maxFileBytes);
+      files.push(...small.slice(0, maxFiles - files.length));
+      // Told at once, not after a long upload.
+      problem.textContent = all
+        .filter((file) => file.size > maxFileBytes)
+        .map((file) => file.name + " dépasse 5 Mo : il n'est pas joint.")
+        .join(" ");
       refresh();
     };
     const input = element("input", {
@@ -399,6 +442,7 @@ export const widgetScript = String.raw`(() => {
       input,
       element("div", { class: "row" }, ...buttons),
       list,
+      problem,
       element("p", {
         class: "hint",
         text: "Ou glissez vos fichiers ici · PNG, JPEG, PDF ou texte, 3 fichiers de 5 Mo au plus",
@@ -417,8 +461,18 @@ export const widgetScript = String.raw`(() => {
     return zone;
   }
 
-  async function send(url, form) {
-    const response = await fetch(url, { method: "POST", body: form });
+  // Never in the address, which the logs of the proxies keep.
+  const conversationHeaders = (token) => (token === undefined ? {} : { "X-Widget-Conversation": token });
+
+  async function send(url, form, token) {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { ...identityHeaders(), ...conversationHeaders(token) },
+      body: form,
+      signal: AbortSignal.timeout(sendTimeoutMs),
+    }).catch(() => {
+      throw new Error("Connexion perdue. Vérifiez votre connexion, puis réessayez.");
+    });
     const answer = await response.json().catch(() => ({}));
     if (!response.ok) {
       throw new Error(answer.error ?? "Le message n'a pas pu être envoyé.");
@@ -426,9 +480,19 @@ export const widgetScript = String.raw`(() => {
     return answer;
   }
 
+  // A secret that names one message, so the server recognizes it when it is sent again.
+  const newMessageId = () =>
+    [...crypto.getRandomValues(new Uint8Array(32))]
+      .map((byte) => byte.toString(16).padStart(2, "0"))
+      .join("");
+
   // A form that sends a text and files, then shows the conversation it belongs to.
-  function messageForm(fields, text, submitText, url, extra, compact = false) {
+  function messageForm(fields, text, submitText, url, extra, token) {
+    const isReply = token !== undefined;
     const files = [];
+    // What was sent last: the same content sent again, such as after the connection was lost, is the
+    // same message for the server. The proof of who the person is may be renewed in between.
+    let sent = { content: "", id: "" };
     const error = element("p", { class: "error", role: "alert" });
     const submit = element(
       "button",
@@ -438,9 +502,9 @@ export const widgetScript = String.raw`(() => {
     );
     const form = element(
       "form",
-      { class: compact ? "reply" : "" },
+      { class: isReply ? "reply" : "" },
       ...fields,
-      compact ? text : element("label", { class: "field" }, element("span", { text: "Message" }), text),
+      isReply ? text : element("label", { class: "field" }, element("span", { text: "Message" }), text),
     );
     form.append(filePicker(files), error, submit);
     form.addEventListener("submit", async (event) => {
@@ -448,19 +512,40 @@ export const widgetScript = String.raw`(() => {
       submit.disabled = true;
       submit.firstChild.textContent = "Envoi…";
       error.textContent = "";
+      unsent.textContent = "";
+      const asked = view;
       try {
+        const values = extra();
+        const { expires, signature, ...written } = values;
+        const content = JSON.stringify([
+          text.value,
+          written,
+          files.map((file) => [file.name, file.size, file.lastModified]),
+        ]);
+        if (content !== sent.content) {
+          sent = { content, id: newMessageId() };
+        }
         const payload = new FormData();
+        payload.append("id", sent.id);
         payload.append("text", text.value);
-        for (const [name, value] of Object.entries(extra())) {
+        for (const [name, value] of Object.entries(values)) {
           payload.append(name, value);
         }
         for (const file of files) {
           payload.append("files", file);
         }
-        const { conversation } = await send(url, payload);
-        saveConversation(conversation, text.value.slice(0, 80));
-        showConversation(conversation);
+        const { conversation } = await send(url, payload, token);
+        // By characters: an emoji, which takes two places in a text, is not cut in two.
+        saveConversation(conversation, [...text.value].slice(0, 80).join(""));
+        // Someone who went to another page meanwhile stays there.
+        if (asked === view) {
+          showConversation(conversation);
+        }
       } catch (failure) {
+        if (asked !== view) {
+          unsent.textContent = "Votre message n'est pas parti. " + failure.message;
+          return;
+        }
         error.textContent = failure.message;
         submit.disabled = false;
         submit.firstChild.textContent = submitText;
@@ -588,15 +673,17 @@ export const widgetScript = String.raw`(() => {
     );
   }
 
+  function backButton() {
+    return element(
+      "button",
+      { type: "button", class: "back", onclick: showList },
+      icon("back"),
+      element("span", { text: "Mes demandes" }),
+    );
+  }
+
   function render(thread, token) {
-    const items = [
-      element(
-        "button",
-        { type: "button", class: "back", onclick: showList },
-        icon("back"),
-        element("span", { text: "Mes demandes" }),
-      ),
-    ];
+    const items = [backButton()];
     // The requests and their status stay in sight while the messages scroll.
     if (thread.requests.length > 0) {
       items.push(
@@ -652,30 +739,91 @@ export const widgetScript = String.raw`(() => {
     if (thread.waiting) {
       return { items, reply: [] };
     }
-    const url = base + "/widget/conversations/" + token + "/messages";
+    const url = base + "/widget/conversation/messages";
     // A reply is signed again, so the server knows it comes from the same person.
-    const reply = messageForm([], messageField("Votre réponse…"), "Répondre", url, signedFields, true);
+    const reply = messageForm([], messageField("Votre réponse…"), "Répondre", url, signedFields, token);
     return { items, reply: [reply] };
   }
 
-  async function showConversation(token) {
-    try {
-      const response = await fetch(base + "/widget/conversations/" + token);
-      if (!response.ok) {
-        throw new Error("Cette conversation est introuvable.");
+  // The conversation as the server has it now, or undefined when it does not exist.
+  async function readThread(token) {
+    const response = await fetch(base + "/widget/conversation", {
+      headers: conversationHeaders(token),
+      signal: AbortSignal.timeout(readTimeoutMs),
+    });
+    if (response.status === 404) {
+      return undefined;
+    }
+    if (!response.ok) {
+      throw new Error("The conversation cannot be read now");
+    }
+    return response.json();
+  }
+
+  // Shows a conversation, and reads it again while the agent works on it. When the server cannot be
+  // reached, what is shown stays, and the reading goes on.
+  function showConversation(token) {
+    let current = leaveView();
+    let shown;
+    let retryMs = pollMs;
+    const notice = element("p", {
+      class: "error",
+      role: "status",
+      text: "Réponse indisponible pour le moment. Nouvel essai automatique…",
+    });
+
+    function display(thread) {
+      const content = JSON.stringify(thread);
+      if (content === shown) {
+        return;
       }
-      const thread = await response.json();
+      // Someone who reads an earlier message stays on it.
+      const { scrollTop, scrollHeight, clientHeight } = body;
+      const isReadingAbove = shown !== undefined && scrollHeight - scrollTop - clientHeight > 40;
+      shown = content;
       const { items, reply } = render(thread, token);
-      show(tabMine, ...items);
+      current = show(tabMine, ...items);
+      displayed = token;
       footer.replaceChildren(...reply);
       // The latest messages are at the bottom, above the reply.
-      body.scrollTop = body.scrollHeight;
-      if (thread.waiting) {
-        poll = setTimeout(() => showConversation(token), pollMs);
-      }
-    } catch (failure) {
-      show(tabMine, element("p", { class: "error", text: failure.message }));
+      body.scrollTop = isReadingAbove ? scrollTop : body.scrollHeight;
     }
+
+    async function refresh() {
+      const asked = current;
+      const outcome = await readThread(token).then(
+        (thread) => ({ thread }),
+        () => ({ isLost: true }),
+      );
+      if (asked !== view) {
+        return;
+      }
+      if (outcome.isLost) {
+        if (displayed !== token) {
+          current = show(tabMine, backButton());
+        }
+        footer.replaceChildren(notice);
+        poll = setTimeout(refresh, retryMs);
+        retryMs = Math.min(retryMs * 2, maxPollMs);
+        return;
+      }
+      notice.remove();
+      retryMs = pollMs;
+      if (outcome.thread === undefined) {
+        show(
+          tabMine,
+          backButton(),
+          element("p", { class: "error", text: "Cette conversation est introuvable." }),
+        );
+        return;
+      }
+      display(outcome.thread);
+      if (outcome.thread.waiting) {
+        poll = setTimeout(refresh, pollMs);
+      }
+    }
+
+    void refresh();
   }
 
   function setOpen(open) {
@@ -699,8 +847,12 @@ export const widgetScript = String.raw`(() => {
       launcher.focus();
     }
   });
-  tabNew.addEventListener("click", showForm);
-  tabMine.addEventListener("click", showList);
+  const goTo = (page) => () => {
+    unsent.textContent = "";
+    page();
+  };
+  tabNew.addEventListener("click", goTo(showForm));
+  tabMine.addEventListener("click", goTo(showList));
   document.body.append(host);
 })();
 `;

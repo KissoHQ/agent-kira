@@ -1,17 +1,27 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readdir, utimes, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  rmdir,
+  symlink,
+  unlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
+import { useAppTestDatabase, usePurgeTestDatabase, useTestDatabase } from "../../test/database.ts";
 import { bruno, storeMessage } from "../../test/fixtures.ts";
-import { attachments } from "../db/schema.ts";
+import { attachments, events, filesToDelete, messages, requests } from "../db/schema.ts";
 import { seedDatabase } from "../db/seed.ts";
 import {
   attachmentRetentionDays,
+  deleteForgottenFiles,
   deleteStoredFiles,
   findOrphanFiles,
   forgetOldFiles,
@@ -21,6 +31,7 @@ import {
 
 const getDatabase = useTestDatabase();
 const getAppDatabase = useAppTestDatabase();
+const getPurgeDatabase = usePurgeTestDatabase();
 
 let folder: string;
 
@@ -30,7 +41,7 @@ beforeEach(async () => {
 });
 
 // A file the widget stored, on disk and in the database, received at the given time.
-async function storedFile(createdAt: Date): Promise<{ id: string; storageRef: string }> {
+async function storedFile(createdAt: Date) {
   const messageId = await storeMessage(getDatabase(), { sender: bruno, bodyText: "Capture" });
   const storageRef = randomUUID();
   await writeFile(join(folder, storageRef), "image");
@@ -48,7 +59,36 @@ async function storedFile(createdAt: Date): Promise<{ id: string; storageRef: st
   if (row === undefined) {
     throw new Error("The file was not stored");
   }
-  return { id: row.id, storageRef };
+  return { id: row.id, storageRef, messageId };
+}
+
+// A file received at some time, whose request got its status at another one.
+async function fileOfRequest(request: {
+  status: "NEW" | "RESOLVED" | "CLOSED";
+  since: Date;
+  received: Date;
+  needsReview?: boolean;
+}) {
+  const file = await storedFile(request.received);
+  const [row] = await getDatabase()
+    .insert(requests)
+    .values({
+      title: "Capture",
+      type: "BUG",
+      sourceChannel: "WIDGET",
+      status: request.status,
+      needsReview: request.needsReview ?? false,
+    })
+    .returning({ id: requests.id });
+  const requestId = row?.id ?? "";
+  await getDatabase().update(messages).set({ requestId }).where(eq(messages.id, file.messageId));
+  await getDatabase().insert(events).values({
+    requestId,
+    type: "STATUS_CHANGED",
+    actorType: "HUMAN",
+    createdAt: request.since,
+  });
+  return file;
 }
 
 describe("stored files", () => {
@@ -79,17 +119,45 @@ describe("stored files", () => {
     expect((await listStoredFiles(getAppDatabase(), 1)).total).toBe(0);
   });
 
-  it("forgets the files older than the retention, and only those", async () => {
+  describe("forgetOldFiles, 7 days after the request is over", () => {
     const now = new Date("2026-11-20T12:00:00Z");
-    const old = await storedFile(new Date("2026-10-01T12:00:00Z"));
-    const recent = await storedFile(new Date("2026-11-15T12:00:00Z"));
+    const daysAgo = (days: number) => new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
+    const forget = () => forgetOldFiles(getPurgeDatabase(), { retentionDays: 7, now });
 
-    const forgotten = await forgetOldFiles(getDatabase(), { retentionDays: 40, now });
+    it.each(["RESOLVED", "CLOSED"] as const)("forgets those of a %s request", async (status) => {
+      const received = daysAgo(60);
+      const over = await fileOfRequest({ status, since: daysAgo(8), received });
+      await fileOfRequest({ status, since: daysAgo(6), received });
 
-    expect(forgotten).toEqual([old.storageRef]);
-    expect((await listStoredFiles(getAppDatabase(), 1)).rows.map((row) => row.id)).toEqual([
-      recent.id,
-    ]);
+      expect(await forget()).toEqual([over.storageRef]);
+      expect((await listStoredFiles(getAppDatabase(), 1)).total).toBe(1);
+      expect(await forget()).toEqual([]);
+    });
+
+    it("keeps those the team may still need, however old", async () => {
+      const received = daysAgo(300);
+      await fileOfRequest({ status: "NEW", since: daysAgo(200), received });
+      const waiting = { status: "CLOSED", needsReview: true } as const;
+      await fileOfRequest({ ...waiting, since: daysAgo(200), received });
+      // Sent after the request was closed.
+      await fileOfRequest({ status: "CLOSED", since: daysAgo(200), received: daysAgo(2) });
+
+      expect(await forget()).toEqual([]);
+    });
+
+    it("counts from the reception for a message that has no request", async () => {
+      const handledAt = daysAgo(8);
+      const old = await storedFile(daysAgo(8));
+      const recent = await storedFile(daysAgo(6));
+      await getDatabase()
+        .update(messages)
+        .set({ handledAt })
+        .where(inArray(messages.id, [old.messageId, recent.messageId]));
+      // Not handled yet, such as after a long failure: it can still make a request.
+      await storedFile(daysAgo(8));
+
+      expect(await forget()).toEqual([old.storageRef]);
+    });
   });
 
   it("deletes the files from the folder, and never a name that is not one of its files", async () => {
@@ -98,28 +166,76 @@ describe("stored files", () => {
 
     const result = await deleteStoredFiles(folder, [file.storageRef, "../notes.txt", randomUUID()]);
 
-    expect(result).toEqual({ deleted: 2, failed: [] });
+    expect(result).toEqual({ deleted: 1, failed: [] });
     expect(await readdir(folder)).toEqual(["notes.txt"]);
   });
 
-  it("finds the files no message refers to, once they are an hour old", async () => {
+  it("keeps a forgotten file on the list until it is gone from the folder", async () => {
+    const file = await storedFile(new Date());
+    const other = await storedFile(new Date());
+    await forgetStoredFile(getAppDatabase(), file.id);
+    await forgetStoredFile(getAppDatabase(), other.id);
+    // A folder in its place: its deletion fails, whatever the rights of who runs the tests.
+    await unlink(join(folder, file.storageRef));
+    await mkdir(join(folder, file.storageRef));
+
+    const first = await deleteForgottenFiles(getPurgeDatabase(), folder);
+    expect(first).toEqual({
+      deleted: 1,
+      failed: [
+        {
+          storageRef: file.storageRef,
+          reason: expect.stringContaining(join(folder, file.storageRef)),
+        },
+      ],
+    });
+    await rmdir(join(folder, file.storageRef));
+    await writeFile(join(folder, file.storageRef), "image");
+
+    expect(await deleteForgottenFiles(getPurgeDatabase(), folder, [other.storageRef])).toEqual({
+      deleted: 0,
+      failed: [],
+    });
+    expect(await deleteForgottenFiles(getPurgeDatabase(), folder)).toEqual({
+      deleted: 1,
+      failed: [],
+    });
+    expect(await getDatabase().select().from(filesToDelete)).toEqual([]);
+    expect(await readdir(folder)).toEqual([]);
+  });
+
+  it("keeps the list when the folder does not exist, such as with a wrong setting", async () => {
+    const file = await storedFile(new Date());
+    await forgetStoredFile(getAppDatabase(), file.id);
+
+    const result = await deleteForgottenFiles(getPurgeDatabase(), join(folder, "missing"));
+
+    expect(result).toMatchObject({ deleted: 0, failed: [{ storageRef: file.storageRef }] });
+    expect(await getDatabase().select().from(filesToDelete)).toHaveLength(1);
+  });
+
+  it("finds the files no message refers to, once they are as old as the retention", async () => {
     const now = new Date();
     const kept = await storedFile(now);
     const orphan = randomUUID();
-    const beingReceived = randomUUID();
+    const receivedSinceTheCopy = randomUUID();
     await writeFile(join(folder, orphan), "lost");
-    await writeFile(join(folder, beingReceived), "new");
-    const twoHoursAgo = new Date(now.getTime() - 2 * 60 * 60 * 1000);
-    await utimes(join(folder, orphan), twoHoursAgo, twoHoursAgo);
-    await utimes(join(folder, kept.storageRef), twoHoursAgo, twoHoursAgo);
+    await writeFile(join(folder, receivedSinceTheCopy), "new");
+    // Listed in the folder, and gone when its date is read.
+    await symlink(join(folder, "gone"), join(folder, randomUUID()));
+    const daysAgo = (days: number) => new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
+    await utimes(join(folder, orphan), daysAgo(8), daysAgo(8));
+    await utimes(join(folder, kept.storageRef), daysAgo(8), daysAgo(8));
+    await utimes(join(folder, receivedSinceTheCopy), daysAgo(6), daysAgo(6));
+    const options = { retentionDays: 7, now };
 
-    expect(await findOrphanFiles(getAppDatabase(), folder, now)).toEqual([orphan]);
-    expect(await findOrphanFiles(getAppDatabase(), join(folder, "missing"), now)).toEqual([]);
+    expect(await findOrphanFiles(getPurgeDatabase(), folder, options)).toEqual([orphan]);
+    expect(await findOrphanFiles(getPurgeDatabase(), join(folder, "missing"), options)).toEqual([]);
   });
 
-  it("reads the retention from the setting, 40 days unless set", () => {
-    expect(attachmentRetentionDays.parse(undefined)).toBe(40);
-    expect(attachmentRetentionDays.parse("")).toBe(40);
+  it("reads the retention from the setting, 7 days unless set", () => {
+    expect(attachmentRetentionDays.parse(undefined)).toBe(7);
+    expect(attachmentRetentionDays.parse("")).toBe(7);
     expect(attachmentRetentionDays.parse("90")).toBe(90);
     expect(attachmentRetentionDays.safeParse("0").success).toBe(false);
     expect(attachmentRetentionDays.safeParse("quarante").success).toBe(false);

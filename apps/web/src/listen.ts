@@ -1,4 +1,5 @@
 import { type ServerType, serve } from "@hono/node-server";
+import { keepAliveBehindProxyMs } from "@request-agent/core";
 
 type Fetch = Parameters<typeof serve>[0]["fetch"];
 
@@ -6,7 +7,8 @@ type Fetch = Parameters<typeof serve>[0]["fetch"];
 // interface still running, often in a forgotten terminal.
 export function listen(fetch: Fetch, hostname: string, port: number): Promise<ServerType> {
   return new Promise((resolve, reject) => {
-    const server = serve({ fetch, hostname, port }, () => {
+    const serverOptions = { keepAliveTimeout: keepAliveBehindProxyMs };
+    const server = serve({ fetch, hostname, port, serverOptions }, () => {
       server.off("error", onError);
       resolve(server);
     });

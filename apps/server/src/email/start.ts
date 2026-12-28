@@ -1,17 +1,23 @@
-import { getMailboxCursor, type MailboxCursor, saveMailboxCursor } from "@request-agent/core";
+import {
+  describeError,
+  getMailboxCursor,
+  type MailboxCursor,
+  saveMailboxCursor,
+} from "@request-agent/core";
 
-import type { ChannelHandler } from "../channel-handler.ts";
-import { errorMessage, type Logger } from "../logger.ts";
+import type { ChannelContext } from "../channel.ts";
 import { loadEmailEnv } from "../config.ts";
 import { startEmailAdapter } from "./adapter.ts";
 import { imapMailbox, smtpSender } from "./connect.ts";
 
 // Connects the agent to its mailbox when one is configured. Returns false otherwise, so the server
 // keeps running without email.
-export async function startEmailIfConfigured(
-  handler: () => ChannelHandler,
-  logger: Logger,
-): Promise<boolean> {
+export async function startEmailIfConfigured({
+  handler,
+  logger,
+  onStop,
+  onConnection,
+}: ChannelContext): Promise<boolean> {
   const env = loadEmailEnv();
   if (env === undefined) {
     logger.info("Email is not configured: set EMAIL_IMAP_HOST and the other EMAIL_ variables");
@@ -32,7 +38,7 @@ export async function startEmailIfConfigured(
   };
   const errorLogger = {
     error: (message: string, error: unknown) => {
-      logger.error(message, { error: errorMessage(error) });
+      logger.error(message, { error: describeError(error) });
     },
   };
   const { db, handle } = handler();
@@ -42,8 +48,10 @@ export async function startEmailIfConfigured(
     load: () => getMailboxCursor(db, mailboxName),
     save: (cursor: MailboxCursor) => saveMailboxCursor(db, mailboxName, cursor),
   };
+  const mailbox = imapMailbox(settings, errorLogger, cursorStore, { onConnection });
+  onStop(() => mailbox.close());
   await startEmailAdapter({
-    mailbox: imapMailbox(settings, errorLogger, cursorStore),
+    mailbox,
     sender: smtpSender(settings),
     db,
     handle,
@@ -58,6 +66,7 @@ export async function startEmailIfConfigured(
       },
       ...errorLogger,
     },
+    onStop,
   });
   return true;
 }

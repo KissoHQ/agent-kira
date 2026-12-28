@@ -1,4 +1,4 @@
-import { connectDatabase } from "@request-agent/core";
+import { closeServer, connectDatabase, describeError, describeFailure } from "@request-agent/core";
 
 import { createWebApp } from "./app.ts";
 import { loadWebEnv } from "./config.ts";
@@ -7,7 +7,7 @@ import { listen } from "./listen.ts";
 const env = loadWebEnv();
 const { db, close } = connectDatabase(env.APP_DATABASE_URL, {
   onError: (error) => {
-    console.error("Database connection lost:", error.message);
+    console.error("Database connection lost:", describeError(error));
   },
 });
 const app = createWebApp({
@@ -18,7 +18,7 @@ const app = createWebApp({
   attachmentRetentionDays: env.ATTACHMENT_RETENTION_DAYS,
   publicOrigin: env.WEB_PUBLIC_ORIGIN,
   onError: (error) => {
-    console.error("Request failed:", error.stack ?? error.message);
+    console.error("Request failed:", describeFailure(error));
   },
   onAudit: (event) => {
     console.info(`${new Date().toISOString()} ${event}`);
@@ -40,12 +40,8 @@ const shutdownTimeoutMs = 10_000;
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.once(signal, () => {
     setTimeout(() => process.exit(1), shutdownTimeoutMs).unref();
-    server.close(() => {
-      void close().then(() => process.exit(0));
-    });
-    // Connections kept open between requests would hold the close; an HTTP/1 server drops them.
-    if ("closeIdleConnections" in server) {
-      server.closeIdleConnections();
-    }
+    void closeServer(server)
+      .then(close)
+      .then(() => process.exit(0));
   });
 }

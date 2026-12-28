@@ -4,24 +4,25 @@ import {
   createSlots,
   createWaitingCounter,
   maxWaitingMessages,
-  maxWaitingPerAddress,
+  maxWaitingPerSender,
 } from "./admission.ts";
 
 describe("createWaitingCounter", () => {
-  it("limits the waiting messages of one address, and gives the place back", () => {
+  it("limits the waiting messages of one sender, and gives the place back", () => {
     const waiting = createWaitingCounter();
-    for (let index = 0; index < maxWaitingPerAddress; index += 1) {
+    for (let index = 0; index < maxWaitingPerSender; index += 1) {
       expect(waiting.take("a")).toBeUndefined();
     }
 
-    expect(waiting.take("a")).toBe("TOO_MANY_FOR_ADDRESS");
+    expect(waiting.take("a")).toBe("TOO_MANY_FOR_SENDER");
     expect(waiting.take("b")).toBeUndefined();
     waiting.release("a");
     expect(waiting.take("a")).toBeUndefined();
   });
 
   it("limits the waiting messages in total, counting those left by a restart", () => {
-    const waiting = createWaitingCounter(maxWaitingMessages - 1);
+    const waiting = createWaitingCounter();
+    waiting.add(maxWaitingMessages - 1);
 
     expect(waiting.take("a")).toBeUndefined();
     expect(waiting.take("b")).toBe("QUEUE_FULL");

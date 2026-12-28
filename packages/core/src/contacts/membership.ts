@@ -27,3 +27,12 @@ export async function worksOnProjectByEmail(
     .limit(1);
   return link !== undefined;
 }
+
+// Whether an active contact has this email.
+export async function isContactEmail(db: Database, email: string): Promise<boolean> {
+  const [contact] = await db
+    .select({ id: contacts.id })
+    .from(contacts)
+    .where(and(eq(contacts.email, email.trim().toLowerCase()), isNull(contacts.disabledAt)));
+  return contact !== undefined;
+}

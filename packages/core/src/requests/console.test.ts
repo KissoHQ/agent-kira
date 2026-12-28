@@ -16,6 +16,8 @@ import {
   listProjects,
   listRequests,
   listRequestsInput,
+  recordEvents,
+  recordMessages,
 } from "./console.ts";
 import { formatReference } from "./reference.ts";
 import { markDuplicate, type Reviewer } from "./review.ts";
@@ -184,7 +186,100 @@ describe("listRequests", () => {
   });
 });
 
+const strangerRequest = async (title: string) => {
+  const messageId = await storeMessage(getDatabase(), {
+    sender: "eve@evil.example",
+    bodyText: title,
+  });
+  const turn = await prepareTurn(getAppDatabase(), {
+    messageId,
+    trust: "UNVERIFIED",
+    channelAddress: null,
+  });
+  const filed = await createRequest(getAppDatabase(), classified(turn, { title }, title), {});
+  return filed.ok ? filed.value.request.reference : "";
+};
+
+const references = async (input: Parameters<typeof list>[0] = {}) =>
+  (await list(input)).items.map((item) => item.reference);
+
+describe("listRequests, with duplicates", () => {
+  it("shows a problem once, with the number of people who reported it", async () => {
+    const original = await portalRequest("Le portail plante");
+    const ofSamePerson = await portalRequest("Le portail plante encore");
+    const ofStranger = await strangerRequest("Portail en panne");
+    for (const reference of [ofSamePerson, ofStranger]) {
+      // oxlint-disable-next-line no-await-in-loop
+      await markDuplicate(getAppDatabase(), reviewer, { reference, duplicateOf: original });
+    }
+
+    const { items, total } = await list();
+
+    expect(total).toBe(1);
+    expect(items).toMatchObject([{ reference: original, reporters: 2 }]);
+    expect(await references({ projectKey: "PORTAL", status: "NEW" })).toEqual([original]);
+    expect(await references({ query: ofStranger })).toEqual([ofStranger]);
+  });
+
+  it("moves a problem up when someone writes in a confirmed duplicate", async () => {
+    const original = await portalRequest("Le portail plante");
+    const repeated = await portalRequest("Le portail plante encore");
+    await markDuplicate(getAppDatabase(), reviewer, { reference: repeated, duplicateOf: original });
+    const other = await portalRequest("Export en erreur");
+    expect(await references()).toEqual([other, original]);
+
+    await getDatabase()
+      .update(requests)
+      .set({ updatedAt: new Date(Date.now() + 1000) })
+      .where(eq(requests.number, 2));
+
+    const { items } = await list();
+    expect(items.map((item) => item.reference)).toEqual([original, other]);
+    expect(items[0]?.activeAt).not.toBe(items[0]?.updatedAt);
+  });
+
+  it("shows a duplicate apart when its original does not match the filters", async () => {
+    const original = await portalRequest("Le portail plante");
+    const fromSlack = await slackRequest("Portail en panne");
+    await markDuplicate(getAppDatabase(), reviewer, {
+      reference: fromSlack,
+      duplicateOf: original,
+    });
+
+    expect(await references()).toEqual([original]);
+    expect(await references({ channel: "SLACK" })).toEqual([fromSlack]);
+  });
+
+  it("shows a duplicate that waits for a person, and one that nobody confirmed", async () => {
+    const original = await portalRequest("Le portail plante");
+    const repeated = await portalRequest("Le portail plante encore");
+    await markDuplicate(getAppDatabase(), reviewer, {
+      reference: repeated,
+      duplicateOf: original,
+    });
+    await getDatabase().update(requests).set({ needsReview: true }).where(eq(requests.number, 2));
+    expect((await references()).toSorted()).toEqual([original, repeated]);
+
+    await getDatabase()
+      .update(requests)
+      .set({ needsReview: false, duplicateConfirmed: false })
+      .where(eq(requests.number, 2));
+    expect((await references()).toSorted()).toEqual([original, repeated]);
+  });
+});
+
 describe("getRequestRecord", () => {
+  it("tells that an email was too large to be read whole", async () => {
+    const reference = await portalRequest("Panier vide");
+    const before = await getRequestRecord(getAppDatabase(), reference);
+    // It stays known once the original is emptied, as by the purge.
+    await getDatabase().update(messages).set({ isCut: true, raw: {} });
+    const after = await getRequestRecord(getAppDatabase(), reference);
+
+    expect(before?.messages.map((message) => message.isCut)).toEqual([false]);
+    expect(after?.messages.map((message) => message.isCut)).toEqual([true]);
+  });
+
   it("gives the fields, requester, messages with attachments and full history", async () => {
     const reference = await portalRequest("Erreur 500 sur le portail");
     const [message] = await getDatabase().select({ id: messages.id }).from(messages);
@@ -262,6 +357,44 @@ describe("getRequestRecord", () => {
     ]);
   });
 
+  it("gives the thousands of messages of a request a page at a time, the latest first", async () => {
+    const reference = await portalRequest("Message 0");
+    const [first] = await getDatabase().select().from(messages);
+    const total = 3000;
+    const shared = { channel: "EMAIL", direction: "INBOUND", sender: bruno, raw: {} } as const;
+    const { requestId = null, conversationId = "" } = first ?? {};
+    const later = Array.from({ length: total - 1 }, (_, index) => ({
+      ...shared,
+      requestId,
+      conversationId,
+      externalId: `flood-${index + 1}`,
+      bodyText: `Message ${index + 1}`,
+      sentAt: new Date(Date.UTC(2026, 9, 27) + index * 1000),
+    }));
+    await getDatabase().insert(messages).values(later);
+    await getDatabase()
+      .insert(events)
+      .values(
+        later.map(({ sentAt: createdAt }) => ({
+          requestId: requestId ?? "",
+          type: "MESSAGE_ADDED" as const,
+          actorType: "SYSTEM" as const,
+          createdAt: new Date(Date.now() + createdAt.getTime()),
+        })),
+      );
+
+    const latest = await getRequestRecord(getAppDatabase(), reference);
+    const pageCount = total / recordMessages;
+    const oldest = await getRequestRecord(getAppDatabase(), reference, pageCount);
+
+    expect(latest).toMatchObject({ page: 1, pageCount });
+    expect(latest?.messages).toHaveLength(recordMessages);
+    expect(latest?.messages[0]?.bodyText).toBe(`Message ${total - recordMessages}`);
+    expect(latest?.messages.at(-1)?.bodyText).toBe(`Message ${total - 1}`);
+    expect(latest?.history).toHaveLength(recordEvents);
+    expect(oldest?.messages[0]?.bodyText).toBe("Message 0");
+  });
+
   it("names the person behind a human action and links duplicates both ways", async () => {
     const original = await portalRequest("Erreur 500 sur le portail");
     const repeated = await portalRequest("Le portail plante");
@@ -278,7 +411,10 @@ describe("getRequestRecord", () => {
       actorType: "HUMAN",
       actorName: "Chloé Durand",
     });
-    expect(originalRecord?.duplicates).toEqual([repeated]);
+    expect(record?.duplicateConfirmed).toBe(true);
+    expect(originalRecord?.duplicates).toEqual([
+      { reference: repeated, requester: "Bruno Leroy", confirmed: true },
+    ]);
   });
 
   it("gives the reasons of a request waiting for review", async () => {

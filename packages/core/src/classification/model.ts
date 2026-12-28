@@ -1,4 +1,4 @@
-import { askOllama, type Logprobs } from "./ollama.ts";
+import { askOllama, type Logprobs, modelContextTokens } from "./ollama.ts";
 import { askOpenAI } from "./openai.ts";
 
 export type ModelProvider = "ollama" | "openai";
@@ -14,6 +14,14 @@ export interface ChatModelOptions {
   apiKey?: string;
   fetch?: typeof fetch;
 }
+
+// A service of the OpenAI kind does not tell the window of its models. Those of OpenAI hold far more
+// than this; another service may run a smaller one.
+const serviceContextTokens = 32_768;
+
+// Tokens of text the chat model reads and writes in one call.
+export const contextTokensOf = (provider: ModelProvider): number =>
+  provider === "ollama" ? modelContextTokens : serviceContextTokens;
 
 export async function askModel(
   options: ChatModelOptions,

@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
+import { createServer, Socket } from "node:net";
 import { fileURLToPath } from "node:url";
 
 import type { MailboxCursor } from "@request-agent/core";
@@ -7,7 +9,15 @@ import { ImapFlow } from "imapflow";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
-import { type CursorStore, type MailServerSettings, imapMailbox, smtpSender } from "./connect.ts";
+import type { ReceivedEmail } from "./adapter.ts";
+import {
+  type CursorStore,
+  imapMailbox,
+  type MailServerSettings,
+  maxEmailBytes,
+  receptionDate,
+  smtpSender,
+} from "./connect.ts";
 import { parseEmail } from "./parse.ts";
 
 // Runs against the local mail server started by `pnpm db:up`, on the mailbox kept for the tests.
@@ -76,6 +86,7 @@ async function deliver(subject: string): Promise<void> {
     text: "Le bouton de validation ne fonctionne plus.",
     inReplyTo: "<first@acme.example>",
     references: ["<first@acme.example>"],
+    messageId: `<${randomUUID()}@requests.example>`,
   });
   await until(async () => {
     const status = await client.status("INBOX", { messages: true });
@@ -119,7 +130,7 @@ async function until<T>(read: () => T | undefined | Promise<T | undefined>): Pro
 }
 
 describe("imapMailbox and smtpSender, against the local mail server", { timeout: 20_000 }, () => {
-  const received: { uid: number; source: Uint8Array }[] = [];
+  const received: ReceivedEmail[] = [];
   const mailbox = imapMailbox(settings, { error: () => {} }, memoryCursorStore());
   const sender = smtpSender(settings);
 
@@ -142,12 +153,14 @@ describe("imapMailbox and smtpSender, against the local mail server", { timeout:
       text: "Le bouton de validation ne fonctionne plus.",
       inReplyTo: "<first@acme.example>",
       references: ["<first@acme.example>"],
+      messageId: "<answer-1@requests.example>",
     });
 
     const mail = await until(() => received[0]);
     const email = await parseEmail(mail.source);
 
     expect(email).toMatchObject({
+      messageId: "<answer-1@requests.example>",
       subject: "Bouton de validation cassé",
       inReplyTo: "<first@acme.example>",
       references: ["<first@acme.example>"],
@@ -172,9 +185,9 @@ async function subjectsOf(received: { source: Uint8Array }[]) {
 }
 
 // Starts a mailbox like the agent does at startup, keeps what it hands over, then stops it.
-async function watchOnce(store: CursorStore) {
-  const received: { uid: number; source: Uint8Array }[] = [];
-  const mailbox = imapMailbox(settings, { error: () => {} }, store);
+async function watchOnce(store: CursorStore, maxBytes = maxEmailBytes) {
+  const received: ReceivedEmail[] = [];
+  const mailbox = imapMailbox(settings, { error: () => {} }, store, { maxBytes });
   await mailbox.watch((mail) => {
     received.push(mail);
     return Promise.resolve();
@@ -205,6 +218,180 @@ describe("imapMailbox, after a restart", { timeout: 30_000 }, () => {
 
     expect(await subjectsOf(await watchOnce(memoryCursorStore()))).toEqual(["Encore non lu"]);
   });
+
+  it("reads only the beginning of an email larger than the limit, and says so", async () => {
+    await emptyTestMailbox();
+    await deliver("Un e-mail trop gros");
+    const [whole] = await watchOnce(memoryCursorStore());
+    const size = whole?.source.byteLength ?? 0;
+
+    const [exact] = await watchOnce(memoryCursorStore(), size);
+    const [cut] = await watchOnce(memoryCursorStore(), size - 1);
+
+    expect(size).toBeGreaterThan(300);
+    expect([whole?.isCut, exact?.isCut, cut?.isCut]).toEqual([false, false, true]);
+    expect(cut?.source.byteLength).toBe(size - 1);
+    expect([whole?.openWhole, exact?.openWhole]).toEqual([undefined, undefined]);
+    // The time the mail server got it, to the second.
+    expect(Math.abs(Date.now() - Number(whole?.receivedAt))).toBeLessThan(60_000);
+  });
+
+  it("tells when the mail server got the email, and not when it is read", async () => {
+    await emptyTestMailbox();
+    const received = new Date("2026-10-26T08:00:00Z");
+    const client = await openTestMailbox();
+    await client.append("INBOX", "From: a@acme.example\r\n\r\nBonjour\r\n", [], received);
+    await client.logout();
+
+    const [mail] = await watchOnce(memoryCursorStore());
+
+    expect(mail?.receivedAt).toEqual(received);
+  });
+
+  it("gives the whole of an email that is cut, while it is handed over", async () => {
+    await emptyTestMailbox();
+    await deliver("Un e-mail trop gros");
+    const [whole] = await watchOnce(memoryCursorStore());
+    const parts: Buffer[] = [];
+    const mailbox = imapMailbox(settings, { error: () => {} }, memoryCursorStore(), {
+      maxBytes: 100,
+    });
+
+    await mailbox.watch(async (mail) => {
+      const content = await mail.openWhole?.();
+      for await (const part of content ?? []) {
+        parts.push(Buffer.from(part));
+      }
+    });
+    await mailbox.close();
+
+    expect(whole?.source.byteLength).toBeGreaterThan(300);
+    expect(Buffer.concat(parts).equals(Buffer.from(whole?.source ?? []))).toBe(true);
+  });
+
+  it("reads 25 MB of an email at most when it is not told otherwise", async () => {
+    await emptyTestMailbox();
+    await deliver("Un e-mail");
+    const fetchOne = vi.spyOn(ImapFlow.prototype, "fetchOne");
+
+    try {
+      await watchOnce(memoryCursorStore());
+      expect(fetchOne.mock.calls.map(([, query]) => query)).toEqual([
+        expect.objectContaining({ source: { start: 0, maxLength: 25 * 1024 * 1024 + 1 } }),
+      ]);
+    } finally {
+      fetchOne.mockRestore();
+    }
+  });
+});
+
+describe("receptionDate", () => {
+  it("reads the date of the mail server, and takes the current time without a valid one", () => {
+    const date = new Date("2026-10-26T08:00:00Z");
+
+    expect(receptionDate(date)).toEqual(date);
+    expect(receptionDate("26-Oct-2026 08:00:00 +0000")).toEqual(date);
+    for (const wrong of [undefined, "yesterday"]) {
+      expect(Math.abs(Date.now() - receptionDate(wrong).getTime())).toBeLessThan(10_000);
+    }
+  });
+});
+
+describe("imapMailbox, while an email cannot be stored", { timeout: 30_000 }, () => {
+  it("gives the email again until it is stored, even once opened, without passing it", async () => {
+    await emptyTestMailbox();
+    const store = memoryCursorStore();
+    await deliver("Avant la panne");
+    await watchOnce(store);
+    const before = store.cursor;
+    const given: ReceivedEmail[] = [];
+    const errors: string[] = [];
+    let isDown = true;
+    const mailbox = imapMailbox(settings, { error: (message) => errors.push(message) }, store, {
+      readRetryDelayMs: 200,
+    });
+
+    try {
+      await openAllEmails();
+      await mailbox.watch((mail) => {
+        given.push(mail);
+        return isDown ? Promise.reject(new Error("Connection terminated")) : Promise.resolve();
+      });
+      await deliver("Pendant la panne");
+      await until(() => (given.length >= 2 ? true : undefined));
+      expect(store.cursor).toEqual(before);
+      await openAllEmails();
+      // Two failures at least, so the last one is planned after the email was opened.
+      const failures = given.length;
+      await until(() => (given.length >= failures + 2 ? true : undefined));
+      isDown = false;
+
+      const reached = await until(() => (store.cursor === before ? undefined : store.cursor));
+      expect(reached.lastUid).toBe(given[0]?.uid);
+      expect(new Set(given.map((mail) => mail.uid)).size).toBe(1);
+      expect(new Set(errors)).toEqual(new Set(["New emails could not be read, tried again later"]));
+    } finally {
+      await mailbox.close();
+    }
+  });
+});
+
+describe("imapMailbox, when its connection is lost", { timeout: 30_000 }, () => {
+  it("opens it again, and reads the emails that arrived meanwhile", async () => {
+    await emptyTestMailbox();
+    const opened = vi.spyOn(ImapFlow.prototype, "mailboxOpen");
+    const connections: boolean[] = [];
+    const given: string[] = [];
+    const mailbox = imapMailbox(settings, { error: () => {} }, memoryCursorStore(), {
+      onConnection: (isConnected) => connections.push(isConnected),
+      reconnectDelayMs: 1000,
+    });
+
+    try {
+      await mailbox.watch(async ({ source }) => {
+        given.push((await parseEmail(source)).subject ?? "");
+      });
+      const [client] = opened.mock.contexts;
+      // As when the network is cut: the mail server says nothing.
+      z.instanceof(Socket)
+        .parse(Reflect.get(z.instanceof(ImapFlow).parse(client), "socket"))
+        .destroy();
+      await until(() => (connections.length >= 2 ? true : undefined));
+      await deliver("Pendant la coupure");
+      await until(() => (given.length === 1 ? true : undefined));
+
+      expect(given).toEqual(["Pendant la coupure"]);
+      expect(connections).toEqual([true, false, true]);
+    } finally {
+      opened.mockRestore();
+      await mailbox.close();
+    }
+  });
+});
+
+describe("imapMailbox, closed while it reads", { timeout: 20_000 }, () => {
+  it("lets the email being read end, and leaves the next ones for the next start", async () => {
+    await emptyTestMailbox();
+    await deliver("Premier");
+    await deliver("Second");
+    const given: string[] = [];
+    const storing = Promise.withResolvers<void>();
+    const mailbox = imapMailbox(settings, { error: () => {} }, memoryCursorStore());
+
+    const watching = mailbox.watch(async ({ source }) => {
+      given.push((await parseEmail(source)).subject ?? "");
+      await storing.promise;
+    });
+    await until(() => (given.length === 1 ? true : undefined));
+    let isClosed = false;
+    const closing = mailbox.close().then(() => (isClosed = true));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(isClosed).toBe(false);
+    storing.resolve();
+    await Promise.all([closing, watching]);
+
+    expect(given).toEqual(["Premier"]);
+  });
 });
 
 describe("imapMailbox, while the mail server is unreachable", { timeout: 20_000 }, () => {
@@ -215,7 +402,7 @@ describe("imapMailbox, while the mail server is unreachable", { timeout: 20_000 
       { ...settings, imapPort: 1 },
       { error: (message) => errors.push(message) },
       memoryCursorStore(),
-      [20],
+      { retryDelaysMs: [20] },
     );
 
     const watching = mailbox.watch(() => Promise.resolve());
@@ -241,11 +428,12 @@ describe("imapMailbox, while the mail server is unreachable", { timeout: 20_000 
       save: (cursor) => store.save(cursor),
     };
     const errors: string[] = [];
+    const connections: boolean[] = [];
     const mailbox = imapMailbox(
       settings,
       { error: (message) => errors.push(message) },
       failingStore,
-      [20],
+      { retryDelaysMs: [20], onConnection: (isConnected) => connections.push(isConnected) },
     );
 
     try {
@@ -256,9 +444,102 @@ describe("imapMailbox, while the mail server is unreachable", { timeout: 20_000 
         "The mailbox could not be opened, attempt 2",
       ]);
       expect(close).toHaveBeenCalledTimes(2);
+      expect(connections).toEqual([true, false, true, false, true]);
     } finally {
       await mailbox.close();
       close.mockRestore();
     }
+  });
+});
+
+// A mail server that takes its time to greet, or to say that it got an email. Without a delay, it never
+// does.
+async function slowMailServer(delaysMs: { greeting?: number; receipt?: number }): Promise<{
+  port: number;
+  close: () => void;
+}> {
+  const sockets = new Set<Socket>();
+  const server = createServer((socket) => {
+    sockets.add(socket);
+    const say = (text: string, delayMs = 0) => {
+      setTimeout(() => socket.writable && socket.write(`${text}\r\n`), delayMs);
+    };
+    let isReadingEmail = false;
+    socket.on("error", () => {});
+    socket.on("data", (data) => {
+      const text = data.toString();
+      if (isReadingEmail) {
+        if (text.endsWith("\r\n.\r\n")) {
+          isReadingEmail = false;
+          if (delaysMs.receipt !== undefined) {
+            say("250 OK", delaysMs.receipt);
+          }
+        }
+      } else if (text.startsWith("EHLO")) {
+        say("250-slow.example\r\n250 AUTH PLAIN");
+      } else if (text.startsWith("AUTH")) {
+        say("235 OK");
+      } else if (text.startsWith("DATA")) {
+        isReadingEmail = true;
+        say("354 Go on");
+      } else {
+        say("250 OK");
+      }
+    });
+    if (delaysMs.greeting !== undefined) {
+      say("220 slow.example", delaysMs.greeting);
+    }
+  });
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  return {
+    port: z.object({ port: z.number() }).parse(server.address()).port,
+    close: () => {
+      for (const socket of sockets) {
+        socket.destroy();
+      }
+      server.close();
+    },
+  };
+}
+
+const sendThrough = async (
+  delaysMs: Parameters<typeof slowMailServer>[0],
+  timeoutsMs: { opening: number; silence: number },
+) => {
+  const server = await slowMailServer(delaysMs);
+  try {
+    return await smtpSender({ ...settings, smtpPort: server.port }, timeoutsMs).send({
+      to: "alice.martin@acme.example",
+      subject: "Panier",
+      text: "Bonjour",
+      inReplyTo: "<first@acme.example>",
+      references: [],
+      messageId: "<slow@requests.example>",
+    });
+  } finally {
+    server.close();
+  }
+};
+
+describe("smtpSender, with a slow mail server", () => {
+  it("gives up soon a server that does not greet", async () => {
+    await expect(sendThrough({}, { opening: 100, silence: 10_000 })).rejects.toThrow(/greeting/i);
+  });
+
+  it("waits longer for the receipt of an email that was sent, so it is not sent twice", async () => {
+    const sent = await sendThrough(
+      { greeting: 0, receipt: 500 },
+      { opening: 200, silence: 10_000 },
+    );
+
+    expect(sent.messageId).toBe("<slow@requests.example>");
+  });
+
+  it("gives up in the end a server that never says it got the email", async () => {
+    await expect(sendThrough({ greeting: 0 }, { opening: 5000, silence: 300 })).rejects.toThrow(
+      /timeout/i,
+    );
   });
 });

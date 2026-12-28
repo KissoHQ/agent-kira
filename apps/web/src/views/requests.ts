@@ -1,8 +1,11 @@
 import {
   channel,
+  closedAtOnce,
   type ConsoleRequest,
   consolePageSize,
+  type GatheredCounts,
   type listRequestsInput,
+  type MessageLimit,
   type ReviewQueuePage,
   requestStatus,
   reviewPageSize,
@@ -50,6 +53,11 @@ function requestRows(view: ViewContext, items: ConsoleRequest[]): Fragment {
               <td><a href="/requests/${item.reference}">${item.reference}</a></td>
               <td>
                 ${item.title} ${item.needsReview ? html` <span class="review">À revoir</span>` : ""}
+                ${
+                  item.reporters > 1
+                    ? html`<div class="muted">Signalé par ${item.reporters} personnes</div>`
+                    : ""
+                }
               </td>
               <td>${typeBadge(item.type)}</td>
               <td>${item.projectKey ?? "—"}</td>
@@ -58,7 +66,7 @@ function requestRows(view: ViewContext, items: ConsoleRequest[]): Fragment {
               <td>${priorityBadge(item.priority)}</td>
               <td>${channelBadge(item.sourceChannel)}</td>
               <td>${formatConfidence(item.confidence)}</td>
-              <td>${view.formatDate(item.updatedAt)}</td>
+              <td>${view.formatDate(item.activeAt)}</td>
             </tr>`,
         )}
       </tbody>
@@ -162,17 +170,80 @@ export function requestListPage(
             : ""
         }
       </div>`,
-    view.staff,
+    view,
     "requests",
   );
 }
 
-export function reviewQueuePage(view: ViewContext, queuePage: ReviewQueuePage): Fragment {
+// What messages sent in too large a number left in the queue, and when the person saw it.
+export interface Gathered {
+  counts: GatheredCounts;
+  seenAt: string;
+}
+
+const plural = (value: number, one: string, many: string) => `${value} ${value > 1 ? many : one}`;
+
+function closeForm(count: number, limit: MessageLimit, seenAt: string): Fragment {
+  const label =
+    count > closedAtOnce
+      ? `Fermer les ${closedAtOnce} premières`
+      : `Fermer ${plural(count, "demande", "demandes")}`;
+  return html`<form method="post" action="/review/close-gathered">
+    <input type="hidden" name="seenAt" value="${seenAt}" />
+    <input type="hidden" name="limit" value="${limit}" />
+    <button type="submit">${label}</button>
+  </form>`;
+}
+
+function gatheredCard({ counts, seenAt }: Gathered): Fragment | string {
+  if (counts.SENDER + counts.SHARED === 0) {
+    return "";
+  }
+  return html`<section class="card">
+    <h2>Messages envoyés en trop grand nombre</h2>
+    <p>L'agent n'a pas lu ces demandes. Elles sont à la fin de la liste.</p>
+    ${
+      counts.SENDER === 0
+        ? ""
+        : html`<p>
+              ${plural(counts.SENDER, "demande vient", "demandes viennent")} de personnes dont
+              l'adresse est prouvée et qui ont écrit trop de messages. Si c'est une attaque, fermez
+              tout d'un coup.
+            </p>
+            ${closeForm(counts.SENDER, "SENDER", seenAt)}`
+    }
+    ${
+      counts.SHARED === 0
+        ? ""
+        : html`<p>
+              ${plural(counts.SHARED, "demande vient", "demandes viennent")} d'une adresse que rien
+              ne prouve, ou d'un moment où la limite commune à plusieurs inconnus était atteinte.
+              <strong>Un vrai client peut être parmi elles</strong> : parcourez la liste avant de
+              fermer.
+            </p>
+            ${closeForm(counts.SHARED, "SHARED", seenAt)}`
+    }
+  </section>`;
+}
+
+export function reviewQueuePage(
+  view: ViewContext,
+  queuePage: ReviewQueuePage,
+  gathered: Gathered,
+  closed: number | undefined,
+): Fragment {
   const queue = queuePage.items;
   const pages = Math.max(Math.ceil(queuePage.total / reviewPageSize), 1);
   return page(
     "À revoir",
     html`<h1>À revoir</h1>
+      ${
+        closed === undefined
+          ? ""
+          : html`<p class="notice" role="status">
+              ${plural(closed, "demande fermée", "demandes fermées")}.
+            </p>`
+      }
       <p class="muted">
         ${queuePage.total} demande${queuePage.total > 1 ? "s" : ""} dont l'agent n'est pas sûr, les
         plus anciennes d'abord. Ouvrez-en une pour la valider ou la corriger.
@@ -216,8 +287,9 @@ export function reviewQueuePage(view: ViewContext, queuePage: ReviewQueuePage): 
               ${queuePage.page < pages ? html`<a href="/review?page=${queuePage.page + 1}">Suivante</a>` : ""}
             </nav>`
           : ""
-      }`,
-    view.staff,
+      }
+      ${gatheredCard(gathered)}`,
+    view,
     "review",
   );
 }

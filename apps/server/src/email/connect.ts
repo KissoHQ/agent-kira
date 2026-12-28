@@ -1,3 +1,5 @@
+import type { Readable } from "node:stream";
+
 import type { MailboxCursor } from "@request-agent/core";
 
 import { ImapFlow, type SearchObject } from "imapflow";
@@ -50,8 +52,37 @@ async function emailsToRead(
   return [...new Set([...unseen, ...arrived])].toSorted((a, b) => a - b);
 }
 
-// Waits between two connection attempts, so a mail server that is down is not flooded.
-const reconnectDelayMs = 10_000;
+// The most of an email that is read. Gmail lets a person attach 25 MB of files, which take a third
+// more once encoded, but most emails take a few kilobytes: beyond this size, the beginning is enough
+// to read the message, and the original stays in the mailbox. It bounds the memory of the server.
+export const maxEmailBytes = 25 * 1024 * 1024;
+
+// The whole email is asked for in parts of this size, to check the signature of one that is cut.
+const wholePartBytes = 1024 * 1024;
+
+// The whole email, read from the mailbox part after part.
+async function openWhole(client: ImapFlow, uid: number): Promise<Readable> {
+  const { content } = await client.download(String(uid), undefined, {
+    uid: true,
+    chunkSize: wholePartBytes,
+  });
+  if (content === undefined) {
+    throw new Error(`Email ${uid} is no longer in the mailbox`);
+  }
+  return content;
+}
+
+// When the mail server got the email. A server may give a date that cannot be read.
+export function receptionDate(internalDate: Date | string | undefined): Date {
+  const date = new Date(internalDate ?? Number.NaN);
+  return Number.isNaN(date.getTime()) ? new Date() : date;
+}
+
+// Wait before reading again the emails that could not be stored.
+const defaultReadRetryDelayMs = 60_000;
+
+// Wait before opening again a lost connection, so a mail server that restarts is not flooded.
+const defaultReconnectDelayMs = 10_000;
 
 // IDLE starts after this inactivity, instead of 15 s by default, so a new email is read about a
 // second after it arrives. The adapter's commands follow each other without pause, so the shorter
@@ -64,15 +95,24 @@ export function imapMailbox(
   settings: MailServerSettings,
   logger: MailLogger,
   cursorStore: CursorStore,
-  // Waits between attempts to open the mailbox; by default from 10 seconds to 5 minutes.
-  retryDelaysMs?: number[],
+  options: {
+    // Told when the mailbox opens, and when its connection is lost.
+    onConnection?: (isConnected: boolean) => void;
+    // Waits between attempts to open the mailbox; by default from 10 seconds to 5 minutes.
+    retryDelaysMs?: number[];
+    maxBytes?: number;
+    readRetryDelayMs?: number;
+    // Wait before opening again a connection that was lost.
+    reconnectDelayMs?: number;
+  } = {},
 ): Mailbox & { close: () => Promise<void> } {
+  const maxBytes = options.maxBytes ?? maxEmailBytes;
   let client: ImapFlow | undefined;
   let closed = false;
+  // Reads the new emails one after the other, whatever triggered the read.
+  let reading = Promise.resolve();
   return {
     watch: async (listener) => {
-      // Reads the new emails one after the other, whatever triggered the read.
-      let reading = Promise.resolve();
       const readNew = (current: ImapFlow) => {
         const read = async () => {
           if (current.mailbox === false) {
@@ -81,12 +121,28 @@ export function imapMailbox(
           const uidValidity = Number(current.mailbox.uidValidity);
           const uids = await emailsToRead(current, await cursorStore.load(), uidValidity);
           for (const uid of uids) {
+            // The next start reads the others.
+            if (closed) {
+              return;
+            }
+            // One byte more tells that an email is larger: some servers only estimate the size they give.
             // oxlint-disable-next-line no-await-in-loop
-            const message = await current.fetchOne(String(uid), { source: true }, { uid: true });
+            const message = await current.fetchOne(
+              String(uid),
+              { internalDate: true, source: { start: 0, maxLength: maxBytes + 1 } },
+              { uid: true },
+            );
             if (message !== false && message.source !== undefined) {
               // Emails are handed over one at a time, in the order of the mailbox.
+              const isCut = message.source.byteLength > maxBytes;
               // oxlint-disable-next-line no-await-in-loop
-              await listener({ uid, source: message.source });
+              await listener({
+                uid,
+                source: message.source.subarray(0, maxBytes),
+                receivedAt: receptionDate(message.internalDate),
+                isCut,
+                ...(isCut && { openWhole: () => openWhole(current, uid) }),
+              });
             }
             // Saved once the email is handed over: after a crash, it is read again, and the
             // adapter recognizes it by its Message-ID.
@@ -94,9 +150,32 @@ export function imapMailbox(
             await cursorStore.save({ uidValidity, lastUid: uid });
           }
         };
-        // A failed read does not stop the next ones: the emails stay unread and are read again.
+        // A failed read does not stop the next ones.
         reading = reading.then(read, read);
         return reading;
+      };
+
+      // Reads the emails that just arrived. An email that cannot be stored, such as while the
+      // database is down, stops the read before the cursor passes it: it is read again until it is
+      // stored, even if a person opened it meanwhile.
+      let isRetryPlanned = false;
+      const readArrived = (current: ImapFlow) => {
+        if (closed || client !== current || !current.usable) {
+          return;
+        }
+        readNew(current).catch((error: unknown) => {
+          logger.error("New emails could not be read, tried again later", error);
+          // One retry reads everything that arrived meanwhile.
+          if (!isRetryPlanned) {
+            isRetryPlanned = true;
+            setTimeout(() => {
+              isRetryPlanned = false;
+              if (client !== undefined) {
+                readArrived(client);
+              }
+            }, options.readRetryDelayMs ?? defaultReadRetryDelayMs);
+          }
+        });
       };
 
       // Opens the mailbox, trying again until it opens or the mailbox is closed: the mail server may
@@ -109,7 +188,7 @@ export function imapMailbox(
         opening = true;
         try {
           await retryUntilDone(connect, {
-            delaysMs: retryDelaysMs,
+            delaysMs: options.retryDelaysMs,
             stopped: () => closed,
             onFailure: (error, attempt) => {
               logger.error(`The mailbox could not be opened, attempt ${attempt}`, error);
@@ -133,29 +212,30 @@ export function imapMailbox(
           logger.error("IMAP connection error", error);
         });
         current.on("exists", () => {
-          readNew(current).catch((error: unknown) => {
-            logger.error("New emails could not be read", error);
-          });
+          readArrived(current);
         });
         current.on("close", () => {
           // Only the connection in use opens a new one: a connection given up below does not.
           if (closed || client !== current) {
             return;
           }
+          options.onConnection?.(false);
           setTimeout(() => {
             void open();
-          }, reconnectDelayMs);
+          }, options.reconnectDelayMs ?? defaultReconnectDelayMs);
         });
         try {
           await current.connect();
           await current.mailboxOpen("INBOX");
           client = current;
+          options.onConnection?.(true);
           await readNew(current);
         } catch (error) {
           // The next attempt opens a new connection: this one is closed first, so failed attempts,
           // such as while the database is down, do not leave connections open on the mail server.
           if (client === current) {
             client = undefined;
+            options.onConnection?.(false);
           }
           current.removeAllListeners("exists");
           current.close();
@@ -170,20 +250,37 @@ export function imapMailbox(
       }
       await client.messageFlagsAdd(String(uid), ["\\Seen"], { uid: true });
     },
+    // Lets the email being read end first.
     close: async () => {
       closed = true;
+      await reading.catch(() => {});
       await client?.logout();
     },
   };
 }
 
+// How long an answer waits for the mail server.
+const smtpTimeoutsMs = {
+  // A server that is down: nothing was sent, so the answer can be tried again later.
+  opening: 60_000,
+  // A server that got the whole email can take 10 minutes to say so (RFC 5321, 4.5.3.2.6). Given up
+  // before, the answer would be sent again, and its person would get it twice.
+  silence: 10 * 60_000,
+};
+
 // Sends the answers over SMTP, threaded under the email they answer.
-export function smtpSender(settings: MailServerSettings): MailSender {
+export function smtpSender(
+  settings: MailServerSettings,
+  timeoutsMs: typeof smtpTimeoutsMs = smtpTimeoutsMs,
+): MailSender {
   const transport = createTransport({
     host: settings.smtpHost,
     port: settings.smtpPort,
     secure: settings.secure,
     auth: { user: settings.user, pass: settings.password },
+    connectionTimeout: timeoutsMs.opening,
+    greetingTimeout: timeoutsMs.opening,
+    socketTimeout: timeoutsMs.silence,
   });
   return {
     send: async (email) => {
@@ -194,6 +291,7 @@ export function smtpSender(settings: MailServerSettings): MailSender {
         text: email.text,
         inReplyTo: email.inReplyTo,
         references: email.references,
+        messageId: email.messageId,
         // Marks the answer as automatic (RFC 3834), so other robots do not answer it back.
         headers: { "Auto-Submitted": "auto-replied" },
       });

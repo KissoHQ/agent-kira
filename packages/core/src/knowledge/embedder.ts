@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { ollamaHeaders } from "../classification/ollama.ts";
+import { patientFetch } from "../classification/patient-fetch.ts";
 import { embeddingDimensions } from "../db/schema.ts";
 import type { EmbeddingModel } from "../env.ts";
 
@@ -45,7 +46,7 @@ function checkVectors(model: string, vectors: number[][], texts: string[]): numb
 
 // Computes vectors with the documented /api/embed endpoint of Ollama.
 export function createOllamaEmbedder(options: OllamaEmbedderOptions): Embedder {
-  const send = options.fetch ?? fetch;
+  const send = options.fetch ?? patientFetch;
   return {
     model: options.model,
     embed: async (texts, kind) => {
@@ -85,7 +86,7 @@ const openAIResponseSchema = z.object({
 // It asks for the number of numbers the database stores: models that can shorten their vectors
 // (text-embedding-3 and later at OpenAI) do, and the check below refuses any other size.
 export function createOpenAIEmbedder(options: OpenAIEmbedderOptions): Embedder {
-  const send = options.fetch ?? fetch;
+  const send = options.fetch ?? patientFetch;
   return {
     model: options.model,
     embed: async (texts, kind) => {

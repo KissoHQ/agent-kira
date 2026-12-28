@@ -1,6 +1,6 @@
 import { type AgentTurnRequest, agentServerUsername } from "@request-agent/core";
 import { classified } from "@request-agent/core/testing";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { createAgentClient } from "./client.ts";
 
@@ -36,6 +36,14 @@ const options = { url: "http://agent:4120/", password: "a-password-of-at-least-3
 
 // An agent that does not answer.
 const down: typeof fetch = () => Promise.reject(new Error("connection refused"));
+
+// An agent that keeps the connection open and says nothing.
+const silent: typeof fetch = (_, init) =>
+  new Promise((_resolve, reject) => {
+    init?.signal?.addEventListener("abort", () => {
+      reject(new Error("given up"));
+    });
+  });
 
 describe("createAgentClient", () => {
   it("sends the turn to the route of the message, with the password of the agent", async () => {
@@ -89,6 +97,28 @@ describe("createAgentClient", () => {
     await expect(
       createAgentClient({ ...options, fetch: refused.send }).end("message/1"),
     ).rejects.toThrow(/HTTP 500/);
+  });
+
+  it("gives up a call that lasts too long, a turn after its time limit and the time to stop it", async () => {
+    const waits: number[] = [];
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      waits.push(ms);
+      const controller = new AbortController();
+      setTimeout(() => {
+        controller.abort();
+      }, 0);
+      return controller.signal;
+    });
+    const client = createAgentClient({ ...options, fetch: silent });
+
+    try {
+      await expect(client.handle(request)).rejects.toThrow("given up");
+      await expect(client.end("message/1")).rejects.toThrow("given up");
+      expect(await client.ready()).toBe(false);
+      expect(waits).toEqual([request.timeoutMs + 90_000, 10_000, 10_000]);
+    } finally {
+      timeout.mockRestore();
+    }
   });
 
   it("tells the agent is not ready when it does not answer or answers an error", async () => {

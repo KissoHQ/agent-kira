@@ -1,4 +1,4 @@
-import type { StaffMember } from "@request-agent/core";
+import type { ModelAlert, ModelUse, StaffMember } from "@request-agent/core";
 import { html } from "hono/html";
 
 // Every value placed in a template with ${} is escaped by Hono, including the text of messages
@@ -8,6 +8,8 @@ export type Fragment = ReturnType<typeof html>;
 export interface ViewContext {
   staff: StaffMember;
   formatDate: (iso: string) => string;
+  // What must be known about the models in use, given to the administrators only.
+  modelAlerts: ModelAlert[];
 }
 
 // Page of the navigation that is open, marked for the screen readers and the stylesheet.
@@ -16,12 +18,57 @@ export type Section = "requests" | "review" | "admin" | "account";
 const current = (section: Section, active: Section | undefined) =>
   section === active ? html`aria-current="page"` : "";
 
+// What stops with a model, and the setting that names it, for someone who is not a developer.
+const endingModelTexts: Record<ModelUse, { effect: string; setting: string; after: string }> = {
+  CHAT: {
+    effect:
+      "Ensuite, KIRA ne pourra plus lire les messages ni y répondre seule : ils seront enregistrés, mais chacun attendra une personne de l'équipe.",
+    setting: "OPENAI_MODEL",
+    after: "",
+  },
+  EMBEDDING: {
+    effect:
+      "Ensuite, KIRA ne pourra plus chercher dans les articles d'aide, et repérera moins bien les demandes en double.",
+    setting: "EMBEDDING_MODEL",
+    after: " Les articles d'aide devront ensuite être importés de nouveau.",
+  },
+};
+
+// The day alone, with no time: the same in every time zone.
+const longDate = new Intl.DateTimeFormat("fr-FR", { dateStyle: "long", timeZone: "UTC" });
+
+function modelNotice(alert: ModelAlert, formatDate: ViewContext["formatDate"]): Fragment {
+  const { use, model } = alert;
+  if (alert.kind === "UNCHECKED") {
+    return html`<div class="warning" role="status">
+      <strong
+        >KIRA ne peut plus vérifier si le modèle d'IA ${model} va s'arrêter, depuis le
+        ${formatDate(alert.since)}.</strong
+      ><br />
+      À faire : demander à la personne qui gère le serveur de regarder la date d'arrêt de ce modèle
+      sur le site du service, et les journaux de KIRA.
+    </div>`;
+  }
+  const { endsOn, daysLeft } = alert;
+  const { effect, setting, after } = endingModelTexts[use];
+  const left = daysLeft === 1 ? "demain" : `dans ${daysLeft} jours`;
+  return html`<div class="warning" role="status">
+    <strong
+      >Le modèle d'IA ${model} s'arrête ${left}, le ${longDate.format(new Date(endsOn))}.</strong
+    >
+    ${effect}<br />
+    À faire avant : demander à la personne qui gère le serveur de choisir un autre modèle (réglage
+    ${setting}).${after}
+  </div>`;
+}
+
 export function page(
   title: string,
   body: Fragment,
-  staff?: StaffMember,
+  view?: ViewContext,
   active?: Section,
 ): Fragment {
+  const staff = view?.staff;
   return html`<!doctype html>
     <html lang="fr">
       <head>
@@ -55,10 +102,22 @@ export function page(
                 </form>
               </header>`
         }
-        <main>${body}</main>
+        <main>
+          ${view?.modelAlerts.map((alert) => modelNotice(alert, view.formatDate)) ?? ""}${body}
+        </main>
       </body>
     </html>`;
 }
+
+// A page for what cannot be shown or done, with a way to go on.
+export const problemPage = (title: string, text: string, view?: ViewContext): Fragment =>
+  page(
+    title,
+    html`<h1>${title}</h1>
+      <p>${text}</p>
+      <p><a href="/">Voir les demandes</a></p>`,
+    view,
+  );
 
 export function options<T extends string>(
   values: readonly T[],

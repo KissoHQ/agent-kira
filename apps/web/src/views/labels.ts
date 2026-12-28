@@ -55,16 +55,28 @@ export const eventLabels: Labels<typeof eventType> = {
   REVIEW_REQUESTED: "Revue demandée",
   REVIEWED: "Revue faite",
   MARKED_DUPLICATE: "Marquée comme doublon",
+  DUPLICATE_REJECTED: "Doublon écarté",
+  MESSAGE_MOVED: "Message déplacé",
 };
 
 const reviewReasonLabels: Record<string, string> = {
-  LOW_CONFIDENCE: "Confiance de l'agent trop faible",
+  LOW_CONFIDENCE: "Message pas assez clair pour l'agent",
   PROJECT_AMBIGUOUS: "Plusieurs projets possibles",
   PROJECT_UNKNOWN: "Projet inconnu",
   UNVERIFIED_SENDER: "Expéditeur non vérifié",
   POSSIBLE_DUPLICATE: "Doublon possible",
+  // Why the agent added a message to a request that already exists.
+  DUPLICATE: "Même problème, écrit par la même personne",
+  FOLLOW_UP: "Suite de cette demande",
   UNHANDLED: "Message non traité par l'agent",
+  TOO_MANY_MESSAGES: "Trop de messages reçus : celui-ci n'est pas passé par l'agent",
+  UNREADABLE: "Message illisible, à ouvrir là où il est arrivé",
   QUESTION_FOR_TEAM: "Question transmise à l'équipe",
+  QUESTION_TO_SENDER: "Précision demandée à l'auteur",
+  CLARIFICATION_LIMIT: "Toujours pas assez précise après les questions de l'agent",
+  CHANGED_BY_AGENT: "Modifiée par l'agent, à la demande de l'auteur",
+  REPLY_AFTER_CLOSING: "Nouveau message alors que la demande était terminée",
+  MOVED_MESSAGE: "Créée à partir d'un message déplacé",
 };
 
 // Reasons are stored as text in the history, so an unknown one is shown as it is.
@@ -79,5 +91,10 @@ export function dateFormatter(timeZone: string): (iso: string) => string {
   return (iso) => format.format(new Date(iso));
 }
 
+const percentage = new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 1 });
+
+// Rounded down: 99.8 % shown as 100 % would look surer than the threshold that sent it to review.
 export const formatConfidence = (confidence: number | null) =>
-  confidence === null ? "—" : `${Math.round(confidence * 100)} %`;
+  confidence === null
+    ? "—"
+    : `${percentage.format(Math.floor(confidence * 1000 + Number.EPSILON * 1000) / 10)} %`;

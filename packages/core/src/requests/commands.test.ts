@@ -1,7 +1,7 @@
-import { asc, eq, inArray, sql } from "drizzle-orm";
+import { asc, count, eq, inArray, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { alice, bruno, classified, storeMessage } from "../../test/fixtures.ts";
+import { alice, bruno, chloeSlackId, classified, storeMessage } from "../../test/fixtures.ts";
 import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
 import { events, messages, requests } from "../db/schema.ts";
 import { seedDatabase } from "../db/seed.ts";
@@ -9,13 +9,19 @@ import type { Classification } from "../classification/classifier.ts";
 import {
   addMessageToRequest,
   createRequest,
+  fileFailedMessage,
+  fileMessageBeyondLimit,
   fileUnhandledMessage,
   forwardToTeam,
   maxClarifications,
   requestClarification,
   updateRequest,
 } from "./commands.ts";
+import type { ClassifiedTurn } from "./classified-turn.ts";
 import type { CreateRequestInput } from "./inputs.ts";
+import { changeRequestStatus } from "./console.ts";
+import { findRequest } from "./queries.ts";
+import { listReviewQueue, markDuplicate, rejectDuplicate, reviewRequest } from "./review.ts";
 import { prepareTurn, type Trust } from "./turn.ts";
 
 const getDatabase = useTestDatabase();
@@ -28,6 +34,7 @@ beforeEach(async () => {
 async function turnFor(
   sender: string,
   options: {
+    channel?: "SLACK" | "EMAIL";
     trust?: Trust;
     thread?: string;
     channelAddress?: string;
@@ -36,6 +43,7 @@ async function turnFor(
   } = {},
 ) {
   const messageId = await storeMessage(getDatabase(), {
+    channel: options.channel,
     sender,
     bodyText: options.text ?? "Les paiements échouent.",
     thread: options.thread,
@@ -283,14 +291,19 @@ describe("updateRequest", () => {
   it("refuses to change the request of a colleague of the same project", async () => {
     const reference = await createdReference(alice, { projectKey: "SHOP" });
 
-    // Chloé works on SHOP too, and can read the request, but did not make it.
-    const result = await updateRequest(
-      getAppDatabase(),
-      await turnFor("chloe.durand@initech.example"),
-      { reference, changes: { priority: "LOW" } },
-    );
+    // On Slack, Chloé works on SHOP too, and can read the request, but did not make it.
+    const change = { reference, changes: { priority: "LOW" as const } };
+    const onSlack = await turnFor(chloeSlackId, { channel: "SLACK" });
+    const byEmail = await turnFor("chloe.durand@initech.example");
 
-    expect(result).toEqual({ ok: false, error: "NOT_REQUESTER" });
+    expect(await updateRequest(getAppDatabase(), onSlack, change)).toEqual({
+      ok: false,
+      error: "NOT_REQUESTER",
+    });
+    expect(await updateRequest(getAppDatabase(), byEmail, change)).toEqual({
+      ok: false,
+      error: "NOT_FOUND",
+    });
   });
 
   it("hides the requests of other organizations", async () => {
@@ -492,9 +505,7 @@ describe("requestClarification", () => {
   it("files the message for review and waits for the sender's answer", async () => {
     const turn = await turnFor(alice);
 
-    const result = await requestClarification(getAppDatabase(), turn, {
-      question: "Ce problème concerne-t-il la boutique (SHOP) ou le CRM ?",
-    });
+    const result = await requestClarification(getAppDatabase(), turn);
 
     expect(result).toMatchObject({
       ok: true,
@@ -504,15 +515,11 @@ describe("requestClarification", () => {
       .select()
       .from(events)
       .where(eq(events.type, "CLARIFICATION_REQUESTED"));
-    expect(asked?.data).toEqual({
-      question: "Ce problème concerne-t-il la boutique (SHOP) ou le CRM ?",
-    });
+    expect(asked).toMatchObject({ actorType: "AGENT", messageId: turn.messageId, data: {} });
   });
 
   it("puts the request back in the queue when its requester answers", async () => {
-    const asked = await requestClarification(getAppDatabase(), await turnFor(alice), {
-      question: "Quel projet ?",
-    });
+    const asked = await requestClarification(getAppDatabase(), await turnFor(alice));
     const reference = asked.ok ? asked.value.reference : "";
 
     const answered = await addMessageToRequest(getAppDatabase(), await turnFor(alice), {
@@ -530,9 +537,7 @@ describe("requestClarification", () => {
   });
 
   it("files the request under the project the requester names in the answer", async () => {
-    const asked = await requestClarification(getAppDatabase(), await turnFor(alice), {
-      question: "Quel projet ?",
-    });
+    const asked = await requestClarification(getAppDatabase(), await turnFor(alice));
     const reference = asked.ok ? asked.value.reference : "";
     const answer = await turnFor(alice, { text: "C'est sur la boutique, le projet SHOP." });
 
@@ -546,10 +551,34 @@ describe("requestClarification", () => {
     ]);
   });
 
+  it("puts it back in the queue with its project, whatever tool the agent chose for the answer", async () => {
+    const answers = [
+      (turn: ClassifiedTurn) => createRequest(getAppDatabase(), turn, {}),
+      (turn: ClassifiedTurn) => forwardToTeam(getAppDatabase(), turn, { question: "Quand ?" }),
+    ];
+    for (const answerWith of answers) {
+      // oxlint-disable-next-line no-await-in-loop -- one request after the other
+      const asked = await requestClarification(getAppDatabase(), await turnFor(alice));
+      const reference = asked.ok ? asked.value.reference : "";
+      // oxlint-disable-next-line no-await-in-loop
+      const turn = await turnFor(alice, {
+        text: "C'est le projet SHOP. Quand sera-ce prêt ?",
+        classification: { type: "FOLLOW_UP" },
+      });
+
+      // oxlint-disable-next-line no-await-in-loop
+      await answerWith({ ...turn, duplicate: { reference, confidence: 0.9 } });
+
+      // oxlint-disable-next-line no-await-in-loop
+      expect(await findRequest(getAppDatabase(), turn, { reference })).toMatchObject({
+        ok: true,
+        value: { request: { reference, status: "NEW", projectKey: "SHOP" }, messageCount: 2 },
+      });
+    }
+  });
+
   it("leaves the project empty when the answer does not name one", async () => {
-    const asked = await requestClarification(getAppDatabase(), await turnFor(alice), {
-      question: "Quel projet ?",
-    });
+    const asked = await requestClarification(getAppDatabase(), await turnFor(alice));
     const reference = asked.ok ? asked.value.reference : "";
 
     const result = await addMessageToRequest(getAppDatabase(), await turnFor(alice), { reference });
@@ -558,11 +587,11 @@ describe("requestClarification", () => {
   });
 
   it("keeps waiting when someone other than the requester adds a message", async () => {
-    // Alice names the project, so Chloé, who also works on it, can reach the request.
+    // Alice names the project, so Chloé, who also works on it, reaches the request on Slack.
     const turn = await turnFor(alice, { thread: "t", text: "Sur le SHOP, un détail manque." });
-    const asked = await requestClarification(getAppDatabase(), turn, { question: "Quel détail ?" });
+    const asked = await requestClarification(getAppDatabase(), turn);
     const reference = asked.ok ? asked.value.reference : "";
-    const chloe = await turnFor("chloe.durand@initech.example", { thread: "t" });
+    const chloe = await turnFor(chloeSlackId, { channel: "SLACK", thread: "t" });
 
     const result = await addMessageToRequest(getAppDatabase(), chloe, { reference });
 
@@ -574,7 +603,7 @@ describe("requestClarification", () => {
 
   it("asks at most a fixed number of times, then leaves the request to a person", async () => {
     const first = await turnFor(alice, { thread: "loop" });
-    await requestClarification(getAppDatabase(), first, { question: "Quel projet ?" });
+    await requestClarification(getAppDatabase(), first);
     const reference = (await getDatabase().select().from(requests))[0]?.number ?? 0;
     for (let attempt = 1; attempt < maxClarifications; attempt += 1) {
       // Each answer is a new message of the same conversation, handled one after the other.
@@ -583,12 +612,12 @@ describe("requestClarification", () => {
       // oxlint-disable-next-line no-await-in-loop
       await addMessageToRequest(getAppDatabase(), answer, { reference: `REQ-${reference}` });
       // oxlint-disable-next-line no-await-in-loop
-      await requestClarification(getAppDatabase(), answer, { question: "Lequel exactement ?" });
+      await requestClarification(getAppDatabase(), answer);
     }
     const last = await turnFor(alice, { thread: "loop" });
     await addMessageToRequest(getAppDatabase(), last, { reference: `REQ-${reference}` });
 
-    const result = await requestClarification(getAppDatabase(), last, { question: "Encore ?" });
+    const result = await requestClarification(getAppDatabase(), last);
 
     expect(result).toEqual({ ok: false, error: "CLARIFICATION_LIMIT" });
     const asked = await getDatabase()
@@ -596,13 +625,15 @@ describe("requestClarification", () => {
       .from(events)
       .where(eq(events.type, "CLARIFICATION_REQUESTED"));
     expect(asked).toHaveLength(maxClarifications);
+    const [item] = (await listReviewQueue(getAppDatabase())).items;
+    expect(item?.reasons).toContain("CLARIFICATION_LIMIT");
   });
 });
 
 describe("requestClarification under concurrency", () => {
   it("never passes the limit when two answers of one request are handled at the same time", async () => {
     const first = await turnFor(alice, { thread: "race" });
-    await requestClarification(getAppDatabase(), first, { question: "Quel projet ?" });
+    await requestClarification(getAppDatabase(), first);
     const [request] = await getDatabase().select().from(requests);
     // Stored one after the other: the fixture numbers the messages.
     const firstAnswer = await turnFor(alice, { thread: "race" });
@@ -617,9 +648,7 @@ describe("requestClarification under concurrency", () => {
     await getDatabase().transaction(async (tx) => {
       await tx.execute(sql`select id from requests where id = ${request?.id} for update`);
       pending = Promise.all(
-        answers.map((answer) =>
-          requestClarification(getAppDatabase(), answer, { question: "Lequel ?" }),
-        ),
+        answers.map((answer) => requestClarification(getAppDatabase(), answer)),
       );
       await waitForBlockedQueries(2);
     });
@@ -633,6 +662,298 @@ describe("requestClarification under concurrency", () => {
       .from(events)
       .where(eq(events.type, "CLARIFICATION_REQUESTED"));
     expect(asked).toHaveLength(maxClarifications);
+  });
+});
+
+const allRequests = () => getDatabase().select().from(requests).orderBy(requests.number);
+
+const requestIdsOf = async (sender: string) => {
+  const rows = await getDatabase()
+    .select({ requestId: messages.requestId })
+    .from(messages)
+    .where(eq(messages.sender, sender));
+  return new Set(rows.map((row) => row.requestId));
+};
+const fileBeyondLimit = async (...args: Parameters<typeof turnFor>) =>
+  fileMessageBeyondLimit(
+    getAppDatabase(),
+    await turnFor(...args),
+    args[1]?.trust ?? "VERIFIED",
+    "SENDER",
+  );
+
+describe("fileMessageBeyondLimit", () => {
+  const eve = "eve@evil.example";
+  it("gathers the messages of one sender in one request, and keeps those of others apart", async () => {
+    await fileBeyondLimit(eve, { trust: "UNVERIFIED", thread: "t-1" });
+    await fileBeyondLimit(eve, { trust: "UNVERIFIED", thread: "t-2" });
+    await fileBeyondLimit(eve, { trust: "UNVERIFIED", thread: "t-3" });
+    await fileBeyondLimit("paul@shop.example", { trust: "UNVERIFIED", thread: "t-4" });
+
+    expect(await getDatabase().select().from(requests)).toHaveLength(2);
+    expect((await requestIdsOf(eve)).size).toBe(1);
+    const added = await getDatabase().select().from(events).where(eq(events.type, "MESSAGE_ADDED"));
+    expect(added).toHaveLength(2);
+  });
+
+  it("never adds a message written under the name of a client to the request of this client", async () => {
+    await fileBeyondLimit(bruno, { thread: "t-1" });
+    await fileBeyondLimit(bruno, { trust: "UNVERIFIED", thread: "t-1" });
+
+    expect((await requestIdsOf(bruno)).size).toBe(2);
+  });
+
+  it("adds a message to the open request of its conversation, which waits for a person again", async () => {
+    const turn = await turnFor(bruno, { thread: "t-1" });
+    const created = await createRequest(getAppDatabase(), turn, {});
+    await fileBeyondLimit(bruno, { thread: "t-1", text: "Voici les détails demandés." });
+
+    expect(created.ok && created.value.request.needsReview).toBe(false);
+    const [request, ...others] = await getDatabase().select().from(requests);
+    expect(others).toEqual([]);
+    expect(request).toMatchObject({ needsReview: true });
+  });
+
+  it("tells once that nobody read the message, on a request that waits for another reason", async () => {
+    const turn = await turnFor(bruno, { thread: "t-1" });
+    await createRequest(getAppDatabase(), turn, {});
+    await forwardToTeam(getAppDatabase(), turn, { question: "C'est pour quand ?" });
+    await fileBeyondLimit(bruno, { thread: "t-1", text: "Toute la production est arrêtée." });
+    await fileBeyondLimit(bruno, { thread: "t-1", text: "Encore." });
+
+    const [item] = (await listReviewQueue(getAppDatabase())).items;
+    expect(item?.reasons).toEqual(["QUESTION_FOR_TEAM", "TOO_MANY_MESSAGES"]);
+    const asked = await getDatabase()
+      .select()
+      .from(events)
+      .where(eq(events.type, "REVIEW_REQUESTED"));
+    expect(asked).toHaveLength(2);
+  });
+
+  it("never adds a forged message to the request of a verified stranger", async () => {
+    await fileBeyondLimit(eve, { thread: "t-1" });
+    await fileBeyondLimit(eve, { trust: "UNVERIFIED", thread: "t-1" });
+    await fileBeyondLimit(eve, { trust: "UNVERIFIED", thread: "t-2" });
+    await fileBeyondLimit(eve, { thread: "t-2" });
+
+    const sizes = await getDatabase()
+      .select({ requestId: messages.requestId, size: count() })
+      .from(messages)
+      .groupBy(messages.requestId);
+    expect(sizes.map(({ size }) => size)).toEqual([2, 2]);
+  });
+
+  it("no longer waits for information once the person answered", async () => {
+    const turn = await turnFor(bruno, { thread: "t-1" });
+    await requestClarification(getAppDatabase(), turn);
+    await fileBeyondLimit(bruno, { thread: "t-1", text: "Firefox." });
+
+    const [request, ...others] = await getDatabase().select().from(requests);
+    expect(others).toEqual([]);
+    expect(request).toMatchObject({ status: "NEW", needsReview: true });
+  });
+
+  it("lets a person close a request that still receives messages", async () => {
+    await fileBeyondLimit(eve, { trust: "UNVERIFIED", thread: "t-1" });
+    const [opened] = await getDatabase().select().from(requests);
+    await fileBeyondLimit(eve, { trust: "UNVERIFIED", thread: "t-2" });
+
+    const [request] = await getDatabase().select().from(requests);
+    expect(request?.updatedAt).toEqual(opened?.updatedAt);
+  });
+
+  it("starts another request once a person decided about the first one", async () => {
+    await createRequest(getAppDatabase(), await turnFor(bruno), {});
+    await fileBeyondLimit(eve, { trust: "UNVERIFIED", thread: "t-1" });
+    const reviewer = { contactId: null };
+    const reference = "REQ-0002";
+    await markDuplicate(getAppDatabase(), reviewer, { reference, duplicateOf: "REQ-0001" });
+    const closing = { reference: "REQ-0001", status: "CLOSED" } as const;
+    await changeRequestStatus(getAppDatabase(), reviewer, closing);
+    await rejectDuplicate(getAppDatabase(), reviewer, { reference });
+    await fileBeyondLimit(eve, { trust: "UNVERIFIED", thread: "t-2" });
+
+    expect(await allRequests()).toMatchObject([
+      { status: "CLOSED" },
+      { status: "NEW", needsReview: false },
+      { status: "NEW", needsReview: true },
+    ]);
+  });
+
+  it("starts another request once a person reviewed the first one", async () => {
+    await fileBeyondLimit(eve, { trust: "UNVERIFIED", thread: "t-1" });
+    await reviewRequest(
+      getAppDatabase(),
+      { contactId: null },
+      { reference: "REQ-0001", changes: {} },
+    );
+    await fileBeyondLimit(eve, { trust: "UNVERIFIED", thread: "t-2" });
+
+    expect((await requestIdsOf(eve)).size).toBe(2);
+  });
+
+  it("starts another request once the first one is closed, or a day later", async () => {
+    await fileBeyondLimit(eve, { trust: "UNVERIFIED", thread: "t-1" });
+    await getDatabase().update(requests).set({ status: "CLOSED" });
+    await fileBeyondLimit(eve, { trust: "UNVERIFIED", thread: "t-2" });
+    await getDatabase()
+      .update(requests)
+      .set({ createdAt: new Date(Date.now() - 25 * 60 * 60 * 1000) });
+    await fileBeyondLimit(eve, { trust: "UNVERIFIED", thread: "t-3" });
+
+    expect((await requestIdsOf(eve)).size).toBe(3);
+  });
+
+  it("changes nothing for a message already filed", async () => {
+    const turn = await turnFor(eve, { trust: "UNVERIFIED" });
+    await fileMessageBeyondLimit(getAppDatabase(), turn, "UNVERIFIED", "SENDER");
+    await fileMessageBeyondLimit(getAppDatabase(), turn, "UNVERIFIED", "SENDER");
+
+    expect(await getDatabase().select().from(requests)).toHaveLength(1);
+    expect(await getDatabase().select().from(events)).toHaveLength(2);
+  });
+});
+
+async function closedRequest(status: "RESOLVED" | "CLOSED") {
+  const created = await createRequest(getAppDatabase(), await turnFor(bruno), {});
+  await getDatabase().update(requests).set({ status });
+  return created.ok ? created.value.request.reference : "";
+}
+
+describe("a message about a request that is over", () => {
+  it.each(["RESOLVED", "CLOSED"] as const)(
+    "puts a %s request back in front of the team",
+    async (status) => {
+      const reference = await closedRequest(status);
+
+      const added = await addMessageToRequest(
+        getAppDatabase(),
+        await turnFor(bruno, { text: "C'est toujours en panne." }),
+        { reference },
+      );
+
+      // A person decides whether it starts again.
+      expect(added).toMatchObject({ ok: true, value: { status, needsReview: true } });
+      const queue = await listReviewQueue(getAppDatabase());
+      expect(queue.items[0]?.reasons).toEqual(["REPLY_AFTER_CLOSING"]);
+    },
+  );
+
+  it("still passes the question of the message to the team, once", async () => {
+    const reference = await closedRequest("CLOSED");
+    const question = "Pourquoi est-ce fermé ?";
+    const turn = await turnFor(bruno, { text: question });
+    await addMessageToRequest(getAppDatabase(), turn, { reference });
+    await forwardToTeam(getAppDatabase(), turn, { question });
+    await forwardToTeam(getAppDatabase(), turn, { question });
+
+    const asked = await getDatabase()
+      .select()
+      .from(events)
+      .where(eq(events.type, "REVIEW_REQUESTED"))
+      .orderBy(events.createdAt);
+    expect(asked.map((event) => event.data)).toEqual([
+      expect.objectContaining({ reason: "REPLY_AFTER_CLOSING" }),
+      expect.objectContaining({ question }),
+    ]);
+  });
+
+  it("stays over when the agent asks its sender a question", async () => {
+    const reference = await closedRequest("RESOLVED");
+    const turn = await turnFor(bruno, { text: "C'est encore en panne." });
+    await addMessageToRequest(getAppDatabase(), turn, { reference });
+
+    const asked = await requestClarification(getAppDatabase(), turn);
+
+    expect(asked).toMatchObject({ ok: true, value: { status: "RESOLVED", needsReview: true } });
+    const [item] = (await listReviewQueue(getAppDatabase())).items;
+    expect(item?.reasons).toEqual(["REPLY_AFTER_CLOSING", "QUESTION_TO_SENDER"]);
+  });
+
+  it("asks nothing for a message about an open request", async () => {
+    await createRequest(getAppDatabase(), await turnFor(bruno), {});
+    const added = await addMessageToRequest(getAppDatabase(), await turnFor(bruno), {
+      reference: "REQ-0001",
+    });
+
+    expect(added).toMatchObject({ ok: true, value: { needsReview: false } });
+  });
+});
+
+// The request of Bruno repeats the one of Alice, which the team works on.
+async function confirmedDuplicate() {
+  await createRequest(getAppDatabase(), await turnFor(alice, { text: "SHOP" }), {
+    projectKey: "SHOP",
+  });
+  await createRequest(getAppDatabase(), await turnFor(bruno), {});
+  const team = { contactId: null };
+  const pair = { reference: "REQ-0002", duplicateOf: "REQ-0001" };
+  await markDuplicate(getAppDatabase(), team, pair);
+  const started = { reference: "REQ-0001", status: "IN_PROGRESS" } as const;
+  await changeRequestStatus(getAppDatabase(), team, started);
+}
+
+const about = (text: string) => turnFor(alice, { text });
+
+describe("a message in a confirmed duplicate", () => {
+  it("changes nothing in its original, whose sender would see it", async () => {
+    await confirmedDuplicate();
+    const [before] = await allRequests();
+
+    await addMessageToRequest(getAppDatabase(), await turnFor(bruno), { reference: "REQ-0002" });
+
+    const [original, repeated] = await allRequests();
+    expect(original).toEqual(before);
+    expect(repeated?.status).toBe("IN_PROGRESS");
+  });
+
+  it("is not changed by a question asked to the sender of its original, nor by the answer", async () => {
+    await confirmedDuplicate();
+    const question = await about("Ça échoue toujours.");
+    await addMessageToRequest(getAppDatabase(), question, { reference: "REQ-0001" });
+    await requestClarification(getAppDatabase(), question);
+    expect((await allRequests()).map((row) => row.status)).toEqual([
+      "WAITING_FOR_INFO",
+      "IN_PROGRESS",
+    ]);
+
+    await addMessageToRequest(getAppDatabase(), await about("Firefox."), { reference: "REQ-0001" });
+
+    expect((await allRequests()).map((row) => row.status)).toEqual(["NEW", "IN_PROGRESS"]);
+  });
+
+  it("asks for a person when the answer comes once its original is over", async () => {
+    await confirmedDuplicate();
+    // The team closed the original while the agent waited for the answer.
+    await getDatabase().update(requests).set({ status: "RESOLVED" }).where(eq(requests.number, 1));
+    await getDatabase()
+      .update(requests)
+      .set({ status: "WAITING_FOR_INFO" })
+      .where(eq(requests.number, 2));
+
+    await addMessageToRequest(getAppDatabase(), await turnFor(bruno), { reference: "REQ-0002" });
+
+    expect((await allRequests())[1]).toMatchObject({ status: "RESOLVED", needsReview: true });
+    const [item] = (await listReviewQueue(getAppDatabase())).items;
+    expect(item?.reasons).toEqual(["REPLY_AFTER_CLOSING"]);
+  });
+
+  it("follows the original again once its own sender answered a question", async () => {
+    await confirmedDuplicate();
+    const turn = await turnFor(bruno);
+    await getDatabase()
+      .update(messages)
+      .set({ requestId: sql`(select id from requests where number = 2)` })
+      .where(eq(messages.id, turn.messageId));
+    await requestClarification(getAppDatabase(), turn);
+    expect((await allRequests()).map((row) => row.status)).toEqual([
+      "IN_PROGRESS",
+      "WAITING_FOR_INFO",
+    ]);
+
+    await addMessageToRequest(getAppDatabase(), await turnFor(bruno), { reference: "REQ-0002" });
+
+    expect((await allRequests()).map((row) => row.status)).toEqual(["IN_PROGRESS", "IN_PROGRESS"]);
   });
 });
 
@@ -660,5 +981,60 @@ describe("fileUnhandledMessage", () => {
     expect(await fileUnhandledMessage(getAppDatabase(), filed)).toBeUndefined();
     expect(await fileUnhandledMessage(getAppDatabase(), thanks)).toBeUndefined();
     expect(await getDatabase().select().from(requests)).toHaveLength(1);
+  });
+});
+
+describe("fileFailedMessage", () => {
+  it("files for a person a message that no attempt filed", async () => {
+    const turn = await turnFor(bruno);
+
+    const request = await fileFailedMessage(getAppDatabase(), turn);
+
+    expect(request).toMatchObject({ projectKey: "PORTAL", needsReview: true, status: "NEW" });
+    const [classifiedEvent] = await getDatabase()
+      .select()
+      .from(events)
+      .where(eq(events.type, "CLASSIFIED"));
+    expect(classifiedEvent?.data).toMatchObject({ reviewReasons: ["UNHANDLED"] });
+  });
+
+  it("makes the request an attempt already filed wait for a person, without a second one", async () => {
+    const turn = await turnFor(bruno);
+    await createRequest(getAppDatabase(), turn, {});
+
+    const request = await fileFailedMessage(getAppDatabase(), turn);
+
+    expect(request).toMatchObject({ reference: "REQ-0001", needsReview: true, status: "NEW" });
+    expect(await getDatabase().select().from(requests)).toHaveLength(1);
+    const asked = await getDatabase()
+      .select()
+      .from(events)
+      .where(eq(events.type, "REVIEW_REQUESTED"));
+    expect(asked).toMatchObject([
+      { actorType: "SYSTEM", messageId: turn.messageId, data: { reason: "UNHANDLED" } },
+    ]);
+  });
+
+  it("no longer waits for the answer to a question that was never sent", async () => {
+    const turn = await turnFor(bruno);
+    await requestClarification(getAppDatabase(), turn);
+
+    const request = await fileFailedMessage(getAppDatabase(), turn);
+
+    expect(request).toMatchObject({ needsReview: true, status: "NEW" });
+  });
+
+  it("still waits for the answer to a question an earlier message of the request got", async () => {
+    const first = await turnFor(bruno);
+    await requestClarification(getAppDatabase(), first);
+    const second = await turnFor(alice);
+    await getDatabase()
+      .update(messages)
+      .set({ requestId: sql`(select id from requests)` })
+      .where(eq(messages.id, second.messageId));
+
+    const request = await fileFailedMessage(getAppDatabase(), second);
+
+    expect(request).toMatchObject({ needsReview: true, status: "WAITING_FOR_INFO" });
   });
 });

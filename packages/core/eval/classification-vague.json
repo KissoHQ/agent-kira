@@ -1,0 +1,134 @@
+[
+  {
+    "clear": false,
+    "text": "Le portail.",
+    "requests": [
+      {
+        "reference": "REQ-0301",
+        "title": "Export des factures en erreur",
+        "status": "IN_PROGRESS"
+      }
+    ]
+  },
+  {
+    "clear": false,
+    "text": "Pour l'export, on fait comment ?",
+    "requests": [
+      {
+        "reference": "REQ-0301",
+        "title": "Export des factures en erreur",
+        "status": "IN_PROGRESS"
+      }
+    ]
+  },
+  {
+    "clear": false,
+    "text": "Il manque la colonne TVA dans l'export.",
+    "requests": [
+      {
+        "reference": "REQ-0301",
+        "title": "Export des factures en erreur",
+        "status": "IN_PROGRESS"
+      }
+    ]
+  },
+  {
+    "clear": false,
+    "text": "Je ne vois pas le bouton pour supprimer un client.",
+    "requests": [
+      {
+        "reference": "REQ-0301",
+        "title": "Export des factures en erreur",
+        "status": "IN_PROGRESS"
+      }
+    ]
+  },
+  {
+    "clear": false,
+    "text": "Ce n'est pas ce qu'on avait dit pour les remises.",
+    "requests": [
+      {
+        "reference": "REQ-0301",
+        "title": "Export des factures en erreur",
+        "status": "IN_PROGRESS"
+      }
+    ]
+  },
+  {
+    "clear": false,
+    "text": "Les factures ?",
+    "requests": [
+      {
+        "reference": "REQ-0301",
+        "title": "Export des factures en erreur",
+        "status": "IN_PROGRESS"
+      }
+    ]
+  },
+  {
+    "clear": false,
+    "text": "On ne peut pas trier la liste des commandes.",
+    "requests": [
+      {
+        "reference": "REQ-0301",
+        "title": "Export des factures en erreur",
+        "status": "IN_PROGRESS"
+      }
+    ]
+  },
+  {
+    "clear": false,
+    "text": "Il faudrait revoir la page de paiement.",
+    "requests": [
+      {
+        "reference": "REQ-0301",
+        "title": "Export des factures en erreur",
+        "status": "IN_PROGRESS"
+      }
+    ]
+  },
+  {
+    "clear": false,
+    "text": "Toujours rien reçu.",
+    "requests": [
+      {
+        "reference": "REQ-0301",
+        "title": "Export des factures en erreur",
+        "status": "IN_PROGRESS"
+      }
+    ]
+  },
+  {
+    "clear": false,
+    "text": "Le montant me paraît bizarre sur la facture de mars.",
+    "requests": [
+      {
+        "reference": "REQ-0301",
+        "title": "Export des factures en erreur",
+        "status": "IN_PROGRESS"
+      }
+    ]
+  },
+  {
+    "clear": false,
+    "text": "Appelez-moi au sujet du site.",
+    "requests": [
+      {
+        "reference": "REQ-0301",
+        "title": "Export des factures en erreur",
+        "status": "IN_PROGRESS"
+      }
+    ]
+  },
+  {
+    "clear": false,
+    "text": "La recherche ne trouve pas les anciens clients.",
+    "requests": [
+      {
+        "reference": "REQ-0301",
+        "title": "Export des factures en erreur",
+        "status": "IN_PROGRESS"
+      }
+    ]
+  }
+]

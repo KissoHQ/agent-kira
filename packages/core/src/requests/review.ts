@@ -1,9 +1,27 @@
-import { and, asc, count, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, count, eq, inArray, isNull, not, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
 import type { Database, Transaction } from "../db/client.ts";
-import { events, projects, requests } from "../db/schema.ts";
-import { parseReference } from "./reference.ts";
+import { events, messages, projects, requests } from "../db/schema.ts";
+import { cutText } from "../messages/inbox.ts";
+import { descriptionLength } from "./commands.ts";
+import { formatReference, parseReference } from "./reference.ts";
+import {
+  isBeyondLimit,
+  isBeyondOwnLimit,
+  type MessageLimit,
+  reviewReasonsFor,
+  waitsForMoreThanDuplicate,
+} from "./review-reasons.ts";
+import {
+  type Author,
+  changeStatus,
+  followStatus,
+  isOpen,
+  lockRequests,
+  type RequestRow,
+} from "./status.ts";
 import {
   fail,
   type RequestView,
@@ -19,7 +37,7 @@ export interface Reviewer {
   contactId: string | null;
 }
 
-type RequestRow = typeof requests.$inferSelect;
+type MessageRow = typeof messages.$inferSelect;
 
 const reference = z.string().regex(/^REQ-\d{1,9}$/i);
 
@@ -45,10 +63,25 @@ export const reviewRequestInput = z.object({
 export const markDuplicateInput = z.object({
   reference,
   duplicateOf: reference,
-  // As for a review: a request that changed since the page was opened is not closed.
+  // As for a review: a request that changed since the page was opened is left as it is.
   version: z.iso.datetime().optional(),
 });
 
+export const rejectDuplicateInput = z.object({
+  reference,
+  version: z.iso.datetime().optional(),
+});
+
+export const moveMessageInput = z.object({
+  reference,
+  messageId: z.uuid(),
+  // Null to make a new request of the message.
+  to: reference.nullable(),
+  version: z.iso.datetime().optional(),
+});
+
+export type RejectDuplicateInput = z.infer<typeof rejectDuplicateInput>;
+export type MoveMessageInput = z.infer<typeof moveMessageInput>;
 export type ReviewRequestInput = z.infer<typeof reviewRequestInput>;
 export type MarkDuplicateInput = z.infer<typeof markDuplicateInput>;
 
@@ -56,19 +89,6 @@ export interface ReviewItem {
   request: RequestView;
   // Why the request waits for a person, as recorded when it was classified.
   reasons: string[];
-}
-
-async function lockRequest(tx: Transaction, value: string): Promise<RequestRow | undefined> {
-  const requestNumber = parseReference(value);
-  if (requestNumber === undefined) {
-    return undefined;
-  }
-  const [row] = await tx
-    .select()
-    .from(requests)
-    .where(eq(requests.number, requestNumber))
-    .for("update");
-  return row;
 }
 
 async function view(tx: Database | Transaction, requestId: string): Promise<RequestView> {
@@ -89,12 +109,19 @@ export interface ReviewQueuePage {
   page: number;
 }
 
-// Requests waiting for a person, oldest first, a page at a time, with the reasons of the review.
+// Requests waiting for a person, oldest first, a page at a time, with the reasons of the review. Those
+// beyond a limit come last, and those of people who wrote too much themselves after the others: a flood
+// hides nobody.
 export async function listReviewQueue(db: Database, page = 1): Promise<ReviewQueuePage> {
   const waiting = eq(requests.needsReview, true);
   const [rows, [counted]] = await Promise.all([
     selectRequestViews(db, waiting)
-      .orderBy(asc(requests.createdAt), asc(requests.number))
+      .orderBy(
+        asc(isBeyondLimit),
+        asc(sql`${isBeyondLimit} and ${isBeyondOwnLimit}`),
+        asc(requests.createdAt),
+        asc(requests.number),
+      )
       .limit(reviewPageSize)
       .offset((page - 1) * reviewPageSize),
     db.select({ value: count() }).from(requests).where(waiting),
@@ -110,71 +137,21 @@ export async function listReviewQueue(db: Database, page = 1): Promise<ReviewQue
   };
 }
 
-const classifiedData = z
-  .object({ reviewReasons: z.array(z.string()).default([]) })
-  .catch({ reviewReasons: [] });
-
-// Why each request was sent to a person: the reasons recorded by its latest classification, and a
-// question the agent passed to the team since the last review. Two queries for all the requests.
-async function reviewReasonsFor(
-  db: Database,
-  requestIds: string[],
-): Promise<Map<string, string[]>> {
-  if (requestIds.length === 0) {
-    return new Map();
-  }
-  const [classified, latest] = await Promise.all([
-    db
-      .selectDistinctOn([events.requestId], { requestId: events.requestId, data: events.data })
-      .from(events)
-      .where(and(inArray(events.requestId, requestIds), eq(events.type, "CLASSIFIED")))
-      .orderBy(events.requestId, desc(events.createdAt), desc(events.id)),
-    db
-      .selectDistinctOn([events.requestId], { requestId: events.requestId, type: events.type })
-      .from(events)
-      .where(
-        and(
-          inArray(events.requestId, requestIds),
-          inArray(events.type, ["REVIEW_REQUESTED", "REVIEWED"]),
-        ),
-      )
-      .orderBy(events.requestId, desc(events.createdAt), desc(events.id)),
-  ]);
-  return new Map(
-    requestIds.map((id) => {
-      const reasons = classifiedData.parse(
-        classified.find((row) => row.requestId === id)?.data ?? {},
-      ).reviewReasons;
-      const forwarded = latest.find((row) => row.requestId === id)?.type === "REVIEW_REQUESTED";
-      return [
-        id,
-        forwarded && !reasons.includes("QUESTION_FOR_TEAM")
-          ? [...reasons, "QUESTION_FOR_TEAM"]
-          : reasons,
-      ];
-    }),
-  );
-}
-
-export async function reviewReasonsOf(db: Database, requestId: string): Promise<string[]> {
-  return (await reviewReasonsFor(db, [requestId])).get(requestId) ?? [];
-}
-
 // A person checked the request: it leaves the queue, with the corrections they made, recorded in
 // its history.
 export function reviewRequest(
   db: Database,
   reviewer: Reviewer,
   input: ReviewRequestInput,
-): Promise<Result<RequestView, "NOT_FOUND" | "PROJECT_NOT_FOUND" | "CHANGED">> {
+): Promise<
+  Result<RequestView, "NOT_FOUND" | "PROJECT_NOT_FOUND" | "CHANGED" | "FOLLOWS_ORIGINAL">
+> {
   return db.transaction(async (tx) => {
-    const request = await lockRequest(tx, input.reference);
-    if (request === undefined) {
-      return fail("NOT_FOUND");
+    const locked = await lockForPerson(tx, input.reference, input.version);
+    if (!locked.ok) {
+      return locked;
     }
-    if (input.version !== undefined && request.updatedAt.getTime() !== Date.parse(input.version)) {
-      return fail("CHANGED");
-    }
+    const request = locked.value;
     const values: Partial<RequestRow> = { needsReview: false };
     const changes: Record<string, { from: unknown; to: unknown }> = {};
     const { type, priority, projectKey, status } = input.changes;
@@ -202,53 +179,49 @@ export function reviewRequest(
         changes.projectKey = { from: (await view(tx, request.id)).projectKey, to: projectKey };
       }
     }
-    if (status !== undefined && status !== request.status) {
-      values.status = status;
+    const isMoved = status !== undefined && status !== request.status;
+    if (isMoved && request.duplicateConfirmed) {
+      return fail("FOLLOWS_ORIGINAL");
     }
     await tx.update(requests).set(values).where(eq(requests.id, request.id));
-    const actor = {
-      requestId: request.id,
-      actorType: "HUMAN" as const,
-      actorContactId: reviewer.contactId,
-    };
-    if (values.status !== undefined) {
-      await tx.insert(events).values({
-        ...actor,
-        type: "STATUS_CHANGED",
-        data: { from: request.status, to: values.status },
-      });
+    const author = byPerson(reviewer);
+    if (isMoved) {
+      await changeStatus(tx, request, status, author);
     }
-    await tx.insert(events).values({ ...actor, type: "REVIEWED", data: { changes } });
+    await tx
+      .insert(events)
+      .values({ ...author, requestId: request.id, type: "REVIEWED", data: { changes } });
     return succeed(await view(tx, request.id));
   });
 }
 
-// Locks two requests in one statement, in the order of their numbers, so two people marking them
-// against each other at the same time wait for one another instead of blocking each other.
-async function lockPair(
+// The request a person acts on, locked with its duplicates, unless it changed since they opened it.
+async function lockForPerson(
   tx: Transaction,
-  first: string,
-  second: string,
-): Promise<[RequestRow | undefined, RequestRow | undefined]> {
-  const firstNumber = parseReference(first);
-  const secondNumber = parseReference(second);
-  const numbers = [firstNumber, secondNumber].filter((value) => value !== undefined);
-  if (numbers.length === 0) {
-    return [undefined, undefined];
+  value: string,
+  version: string | undefined,
+): Promise<Result<RequestRow, "NOT_FOUND" | "CHANGED">> {
+  const number = parseReference(value);
+  const locked = number === undefined ? [] : await lockRequests(tx, [number]);
+  const request = locked.find((row) => row.number === number);
+  if (request === undefined) {
+    return fail("NOT_FOUND");
   }
-  const rows = await tx
-    .select()
-    .from(requests)
-    .where(inArray(requests.number, numbers))
-    .orderBy(asc(requests.number))
-    .for("update");
-  const find = (value: number | undefined) => rows.find((row) => row.number === value);
-  return [find(firstNumber), find(secondNumber)];
+  return version !== undefined && request.updatedAt.getTime() !== Date.parse(version)
+    ? fail("CHANGED")
+    : succeed(request);
 }
 
-// A person found that the request repeats another one: it is closed and points to the original.
-// Every duplicate points straight to an original that is not itself a duplicate: the requests that
-// pointed to this one now point to its original, so no chain and no loop can form.
+const byPerson = (reviewer: Reviewer): Author => ({
+  actorType: "HUMAN",
+  actorContactId: reviewer.contactId,
+});
+
+// A person found that the request repeats another one. It stays, with its own reference and its own
+// sender, and follows the status of the original, which the team works on. It does not take its
+// project: the people of this project would then read a request of someone they do not know. Every
+// confirmed duplicate points straight to an original that is not itself one: the requests that pointed
+// to this one now point to its original, so no chain and no loop can form.
 export function markDuplicate(
   db: Database,
   reviewer: Reviewer,
@@ -257,7 +230,14 @@ export function markDuplicate(
   Result<RequestView, "NOT_FOUND" | "SAME_REQUEST" | "ORIGINAL_IS_DUPLICATE" | "CHANGED">
 > {
   return db.transaction(async (tx) => {
-    const [request, original] = await lockPair(tx, input.reference, input.duplicateOf);
+    const numbers = [parseReference(input.reference), parseReference(input.duplicateOf)];
+    const locked = await lockRequests(
+      tx,
+      numbers.filter((number) => number !== undefined),
+    );
+    const [request, original] = numbers.map((number) =>
+      locked.find((row) => row.number === number),
+    );
     if (request === undefined || original === undefined) {
       return fail("NOT_FOUND");
     }
@@ -267,41 +247,325 @@ export function markDuplicate(
     if (input.version !== undefined && request.updatedAt.getTime() !== Date.parse(input.version)) {
       return fail("CHANGED");
     }
-    if (original.duplicateOfRequestId !== null) {
+    if (original.duplicateConfirmed) {
       return fail("ORIGINAL_IS_DUPLICATE");
+    }
+    const author = byPerson(reviewer);
+    if (original.duplicateOfRequestId === request.id) {
+      const needsReview =
+        original.needsReview && (await waitsForMoreThanDuplicate(tx, original.id));
+      await tx
+        .update(requests)
+        .set({ duplicateOfRequestId: null, needsReview })
+        .where(eq(requests.id, original.id));
+    }
+    const followers = locked.filter(
+      (row) => row.duplicateOfRequestId === request.id && row.id !== original.id,
+    );
+    const confirmed = [request, ...followers.filter((row) => row.duplicateConfirmed)];
+    if (followers.length > 0) {
+      await tx
+        .update(requests)
+        .set({ duplicateOfRequestId: original.id })
+        .where(
+          inArray(
+            requests.id,
+            followers.map((row) => row.id),
+          ),
+        );
     }
     await tx
       .update(requests)
-      .set({ duplicateOfRequestId: original.id, status: "CLOSED", needsReview: false })
+      .set({
+        duplicateOfRequestId: original.id,
+        duplicateConfirmed: true,
+        needsReview: false,
+      })
       .where(eq(requests.id, request.id));
-    const repointed = await tx
-      .update(requests)
-      .set({ duplicateOfRequestId: original.id })
-      .where(eq(requests.duplicateOfRequestId, request.id))
-      .returning({ id: requests.id });
-    const originalReference = (await view(tx, original.id)).reference;
-    const byReviewer = { actorType: "HUMAN" as const, actorContactId: reviewer.contactId };
+    const duplicateOf = formatReference(original.number);
+    const changes = { duplicateOf: { from: formatReference(request.number), to: duplicateOf } };
     await tx.insert(events).values([
-      {
-        ...byReviewer,
-        requestId: request.id,
-        type: "MARKED_DUPLICATE",
-        data: { duplicateOf: originalReference },
-      },
-      {
-        ...byReviewer,
-        requestId: request.id,
-        type: "STATUS_CHANGED",
-        data: { from: request.status, to: "CLOSED" },
-      },
-      ...repointed.map((row) => ({
-        actorType: byReviewer.actorType,
-        actorContactId: byReviewer.actorContactId,
-        requestId: row.id,
-        type: "MARKED_DUPLICATE" as const,
-        data: { duplicateOf: originalReference },
-      })),
+      { ...author, requestId: request.id, type: "MARKED_DUPLICATE", data: { duplicateOf } },
+      // Nobody checked the others: they still wait for what they waited for, such as an answer to a
+      // question, or to be confirmed.
+      ...followers.map(({ id }) =>
+        Object.assign({ requestId: id, type: "UPDATED" as const, data: { changes } }, author),
+      ),
     ]);
+    // The duplicates of this request follow the original themselves from now on.
+    await followStatus(tx, original, confirmed, author);
     return succeed(await view(tx, request.id));
+  });
+}
+
+// A person found that the request is about another problem, even after someone confirmed the
+// duplicate. A request that was over only because its original was starts again.
+export function rejectDuplicate(
+  db: Database,
+  reviewer: Reviewer,
+  input: RejectDuplicateInput,
+): Promise<Result<RequestView, "NOT_FOUND" | "NOT_A_DUPLICATE" | "CHANGED">> {
+  return db.transaction(async (tx) => {
+    const locked = await lockForPerson(tx, input.reference, input.version);
+    if (!locked.ok) {
+      return locked;
+    }
+    const request = locked.value;
+    if (request.duplicateOfRequestId === null) {
+      return fail("NOT_A_DUPLICATE");
+    }
+    const needsReview = request.needsReview && (await waitsForMoreThanDuplicate(tx, request.id));
+    const { reference: duplicateOf } = await view(tx, request.duplicateOfRequestId);
+    await tx
+      .update(requests)
+      .set({
+        duplicateOfRequestId: null,
+        duplicateConfirmed: false,
+        needsReview,
+      })
+      .where(eq(requests.id, request.id));
+    const author = byPerson(reviewer);
+    await tx.insert(events).values({
+      ...author,
+      requestId: request.id,
+      type: "DUPLICATE_REJECTED",
+      data: { duplicateOf },
+    });
+    if (request.duplicateConfirmed && !isOpen(request.status)) {
+      await changeStatus(tx, request, "NEW", author);
+    }
+    return succeed(await view(tx, request.id));
+  });
+}
+
+const movedTitleLength = 80;
+
+// Whether the author of a message already writes in a request: they made it, or another message of
+// theirs is in it, such as one of a colleague on Slack.
+async function writesIn(tx: Transaction, message: MessageRow, request: RequestRow) {
+  if (message.authorContactId !== null && message.authorContactId === request.requesterContactId) {
+    return true;
+  }
+  const others = await tx.$count(
+    messages,
+    and(
+      eq(messages.requestId, request.id),
+      eq(messages.direction, "INBOUND"),
+      message.authorContactId === null
+        ? and(eq(messages.sender, message.sender), isNull(messages.authorContactId))
+        : eq(messages.authorContactId, message.authorContactId),
+    ),
+  );
+  return others > 0;
+}
+
+// The request that a person makes of a message filed in the wrong one. It waits for them: only the
+// text of the message is known.
+async function requestFromMessage(
+  tx: Transaction,
+  message: MessageRow,
+  source: RequestRow,
+  author: Author,
+): Promise<RequestRow> {
+  const text = (message.subject ?? message.bodyText).trim();
+  const title = cutText(text, movedTitleLength) || "Message déplacé";
+  const [created] = await tx
+    .insert(requests)
+    .values({
+      projectId: source.projectId,
+      requesterContactId: message.authorContactId,
+      type: "OTHER",
+      title,
+      description: cutText(message.bodyText, descriptionLength),
+      sourceChannel: message.channel,
+      needsReview: true,
+    })
+    .returning();
+  if (created === undefined) {
+    throw new Error("The request was not created");
+  }
+  const origin = { ...author, requestId: created.id, messageId: message.id };
+  await tx.insert(events).values([
+    { ...origin, type: "CREATED", data: { title } },
+    { ...origin, type: "REVIEW_REQUESTED", data: { reason: "MOVED_MESSAGE" } },
+  ]);
+  return created;
+}
+
+// A person takes a message out of a request it is not about, to another request of the same sender
+// or to a new one. The messages of two people are never mixed. Someone must look again at a request
+// that was over and gets a message. Returns the request it is now in.
+export function moveMessage(
+  db: Database,
+  reviewer: Reviewer,
+  input: MoveMessageInput,
+): Promise<
+  Result<
+    RequestView,
+    | "NOT_FOUND"
+    | "CHANGED"
+    | "MESSAGE_NOT_FOUND"
+    | "TARGET_NOT_FOUND"
+    | "ONLY_MESSAGE"
+    | "OTHER_PERSON"
+  >
+> {
+  return db.transaction(async (tx) => {
+    // The message before the requests, as everywhere, so two actions cannot block each other.
+    const [message] = await tx
+      .select()
+      .from(messages)
+      .where(and(eq(messages.id, input.messageId), eq(messages.direction, "INBOUND")))
+      .for("update");
+    const numbers = [parseReference(input.reference), parseReference(input.to ?? "")];
+    const locked = await lockRequests(
+      tx,
+      numbers.filter((number) => number !== undefined),
+    );
+    const [source, target] = numbers.map((number) => locked.find((row) => row.number === number));
+    if (source === undefined) {
+      return fail("NOT_FOUND");
+    }
+    if (input.version !== undefined && source.updatedAt.getTime() !== Date.parse(input.version)) {
+      return fail("CHANGED");
+    }
+    if (message === undefined || message.requestId !== source.id) {
+      return fail("MESSAGE_NOT_FOUND");
+    }
+    if (input.to !== null && (target === undefined || target.id === source.id)) {
+      return fail("TARGET_NOT_FOUND");
+    }
+    const received = and(eq(messages.requestId, source.id), eq(messages.direction, "INBOUND"));
+    if ((await tx.$count(messages, received)) === 1) {
+      return fail("ONLY_MESSAGE");
+    }
+    if (target !== undefined && !(await writesIn(tx, message, target))) {
+      return fail("OTHER_PERSON");
+    }
+    const author = byPerson(reviewer);
+    const into = target ?? (await requestFromMessage(tx, message, source, author));
+    await tx.update(messages).set({ requestId: into.id }).where(eq(messages.id, message.id));
+    await tx
+      .update(requests)
+      .set({ updatedAt: new Date() })
+      .where(inArray(requests.id, [source.id, into.id]));
+    await tx.insert(events).values({
+      ...author,
+      requestId: source.id,
+      messageId: message.id,
+      type: "MESSAGE_MOVED",
+      data: { to: formatReference(into.number) },
+    });
+    if (target !== undefined) {
+      await tx.insert(events).values({
+        ...author,
+        requestId: target.id,
+        messageId: message.id,
+        type: "MESSAGE_ADDED",
+        data: { from: formatReference(source.number) },
+      });
+      if (!isOpen(target.status)) {
+        await tx.update(requests).set({ needsReview: true }).where(eq(requests.id, target.id));
+        await tx.insert(events).values({
+          ...author,
+          requestId: target.id,
+          messageId: message.id,
+          type: "REVIEW_REQUESTED",
+          data: { reason: "REPLY_AFTER_CLOSING" },
+        });
+      }
+    }
+    return succeed(await view(tx, into.id));
+  });
+}
+
+// Requests closed at once, so one action never holds the database for long.
+export const closedAtOnce = 1000;
+
+// The requests that only gather messages beyond a limit and wait for a person, without anything new
+// since a moment. One linked to another request is left to the person: closing it would leave the
+// other behind, or not follow it.
+function gatheredBefore(seenAt: Date, limit: MessageLimit) {
+  const other = alias(requests, "other");
+  return and(
+    requests.needsReview,
+    eq(requests.status, "NEW"),
+    isBeyondLimit,
+    limit === "SENDER" ? isBeyondOwnLimit : not(isBeyondOwnLimit),
+    isNull(requests.duplicateOfRequestId),
+    sql`not exists (select from ${requests} ${other} where ${other.duplicateOfRequestId} = ${requests.id})`,
+    sql`not exists (
+      select from ${events}
+      where ${events.requestId} = ${requests.id} and ${events.createdAt} > ${seenAt.toISOString()}
+    )`,
+  );
+}
+
+export type GatheredCounts = Record<MessageLimit, number>;
+
+export async function countGathered(db: Database, seenAt: Date): Promise<GatheredCounts> {
+  const [own, shared] = await Promise.all([
+    db.$count(requests, gatheredBefore(seenAt, "SENDER")),
+    db.$count(requests, gatheredBefore(seenAt, "SHARED")),
+  ]);
+  return { SENDER: own, SHARED: shared };
+}
+
+// After a flood, a person closes at once the requests it left at the end of the review queue: those
+// of the senders proved to have written too much, or all the others, among whom may be people who did
+// nothing wrong. Those that changed since the person opened the queue
+// stay. Returns how many were closed.
+export function closeGathered(
+  db: Database,
+  reviewer: Reviewer,
+  seenAt: Date,
+  limit: MessageLimit,
+): Promise<number> {
+  return db.transaction(async (tx) => {
+    const locked = await tx
+      .select({ id: requests.id })
+      .from(requests)
+      .where(gatheredBefore(seenAt, limit))
+      .orderBy(asc(requests.number))
+      .limit(closedAtOnce)
+      .for("update");
+    // Read again once locked: a message may have been added while this one waited.
+    const rows = await tx
+      .select({ id: requests.id, status: requests.status })
+      .from(requests)
+      .where(
+        and(
+          gatheredBefore(seenAt, limit),
+          inArray(
+            requests.id,
+            locked.map((row) => row.id),
+          ),
+        ),
+      );
+    if (rows.length === 0) {
+      return 0;
+    }
+    const author = byPerson(reviewer);
+    await tx
+      .update(requests)
+      .set({ status: "CLOSED", needsReview: false })
+      .where(
+        inArray(
+          requests.id,
+          rows.map((row) => row.id),
+        ),
+      );
+    await tx.insert(events).values(
+      rows.flatMap(({ id, status }) => [
+        {
+          ...author,
+          requestId: id,
+          type: "STATUS_CHANGED" as const,
+          data: { from: status, to: "CLOSED" },
+        },
+        { ...author, requestId: id, type: "REVIEWED" as const, data: { changes: {} } },
+      ]),
+    );
+    return rows.length;
   });
 }

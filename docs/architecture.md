@@ -82,7 +82,7 @@ sequenceDiagram
     C->>A: new message
     A->>K: store it once, with its conversation (storeInboundMessage)
     A->>C: acknowledge (👀 on Slack, seen flag on email)
-    A->>H: handle it, through the serial queue
+    A->>H: handle it, in the turn of its sender
     H->>K: identify the sender and the project by fixed rules (prepareTurn)
     H->>M: classify: type, priority, title, summary, confidence
     H->>K: find open requests that may repeat it
@@ -93,20 +93,20 @@ sequenceDiagram
     G->>H: answer and what each tool did
     H->>G: rejected answer: write it again, once
     H->>G: end the session of the message
+    H->>K: mark the message as handled, and keep its answer
     H->>A: answer, checked by the code
-    A->>K: mark the message as handled
     A->>C: answer in the thread
-    A->>K: store the answer, tied to the message it answers
+    A->>K: mark the answer as sent, and store it, tied to the message it answers
 ```
 
-1. **Storing.** The adapter stores the message before anything else, with its original payload, so it is never lost and can always be traced back to its source. A message already stored, such as an event Slack sends twice, is ignored.
-2. **Trust.** The adapter tells whether the channel verified the sender: Socket Mode for Slack, a DMARC result from the receiving mail server for email. The model never decides it.
+1. **Storing.** The adapter stores the message before anything else, with its original payload, so it is never lost and can always be traced back to its source. A message already stored, such as an event Slack sends twice, is ignored, except for the files that only the second one names.
+2. **Trust.** The adapter tells whether the channel verified the sender: Socket Mode for Slack, a DMARC result from the receiving mail server and the signature of the company of the sender (DKIM) for email. The model never decides it.
 3. **Fixed rules.** The sender is matched to a contact, and the project is found, in this order, from a channel dedicated to a project, a project key in the message, or the only project of the sender. Several possible projects make it ambiguous, and the agent may not pick one.
 4. **Classification.** A separate call to the model gives the type, priority, title and summary, with a confidence read from its token probabilities. Thanks and advertisements stop here.
-5. **Duplicates.** Open requests of the same project that share words or spelling with the message are given to the model, which names the one about the same problem, or none.
-6. **Agent.** The server sends the message to the agent, wrapped as untrusted text, with the information computed above and the verified sender. The agent builds its tools for this sender only, acts on the message, looks up what the answer needs, and writes the answer, in 8 steps at most and within a time limit ([limits of a run](agent.md#limits-of-a-run)). It returns its answer and what each tool did.
+5. **Duplicates.** Open requests of the sender that share words or spelling with the message are given to the model, which names the one about the same problem, or none. Once a request is filed, it is compared the same way, and by meaning, with those of everyone: a link is made for the team only.
+6. **Agent.** A sender who wrote too much skips the steps 4 to 6: their message goes to a person as it is ([decision 007](decisions/007-duplicates-and-reliability.md#messages-given-to-the-model)). Otherwise, the server sends the message to the agent, wrapped as untrusted text, with the information computed above and the verified sender. The agent builds its tools for this sender only, acts on the message, looks up what the answer needs, and writes the answer, in 8 steps at most and within a time limit ([limits of a run](agent.md#limits-of-a-run)). It returns its answer and what each tool did.
 7. **Answer.** The server checks the answer of the agent before it is sent. A rejected answer is written again once, in the same session of the agent, with the reasons. When no answer passes the check, the server writes it from what the tools did ([decision 009](decisions/009-agent-answers.md)). Then it ends the session of the message, and eve deletes what it stored about it.
-8. **Safety net.** A message the agent left unhandled is filed for a person. A failure is retried after 1 and 5 minutes, then filed for a person. At startup, each adapter handles again the messages stored but not handled.
+8. **Safety net.** A message the agent left unhandled is filed for a person. A failure is retried after 1 and 5 minutes, then given to a person, and the sender gets the reference of the request. At startup, each channel takes up again the messages stored but not handled, and the answers not sent.
 
 The steps 3 to 7 are detailed in [`agent.md`](agent.md), the protections in [decision 003](decisions/003-agent-tools-security.md), and the duplicates and retries in [decision 007](decisions/007-duplicates-and-reliability.md).
 
@@ -114,12 +114,12 @@ The steps 3 to 7 are detailed in [`agent.md`](agent.md), the protections in [dec
 
 Every request keeps its provenance and its full history: the messages it comes from, on which channel and from whom, its classification with the model and its confidence, and every change, made by the agent, the system or a named person. The history can only grow: the database refuses to change or delete an event. The tables are described in [`data-model.md`](data-model.md).
 
-The programs connect with two restricted database roles, never as the owner. The web interface uses `request_agent_app`: it reads, adds and updates rows, and deletes only the links between projects, people and channels, which the administration pages remove. The server and the agent, which read messages written outside the company, use `request_agent_server`: it gets only the tables and columns their work needs, and nothing on the accounts of the team. Neither can change the schema or rewrite the history. Only the owner, used by the migrations and the maintenance commands, deletes the rest.
+The programs connect with three restricted database roles, never as the owner. The web interface uses `request_agent_app`: it reads, adds and updates rows, and deletes only the links between projects, people and channels, which the administration pages remove. The server and the agent, which read messages written outside the company, use `request_agent_server`: it gets only the tables and columns their work needs, and nothing on the accounts of the team. The daily purge uses `request_agent_purge`: it finds and deletes what is too old, and can read neither the messages nor the people. None can change the schema or rewrite the history. Only the owner, used by the migrations and the maintenance commands, deletes the rest.
 
 ## Observability
 
 - **History of each request:** every decision of the agent is an event with its details, such as the classification, the model, the version of its instructions, the confidence and the reasons of a review. The web interface shows it.
-- **Logs:** the server writes one line per event on its standard output: the connection of each adapter, every failure with its message, and each run of the agent that a limit cut. Tool inputs and message texts are not logged. The agent writes the failures of its tools on its own output.
+- **Logs:** the server writes one line per event on its standard output: the connection of each adapter, every failure with its message, and each run of the agent that a limit cut. Tool inputs and message texts are not logged: every error goes through `describeError` (`packages/core/src/describe-error.ts`), which leaves out the values of a failed query, the answers of the model it quotes and the email addresses, and bounds its length. Messages are named by their ID in the database. The agent writes the failures of its tools on its own output, described the same way, which is also all the model learns about them. The web interface adds where the code failed to an unexpected error, without its text.
 - **Measures:** `pnpm eval:classification` and `pnpm eval:duplicates` measure the model on labeled messages, so a change of model or instructions can be compared. `pnpm eval:agent` measures the agent with the real model and computes its limits.
 
 ## Adding a channel
@@ -129,9 +129,9 @@ A new channel, such as Microsoft Teams, is a new adapter in `apps/server`. The a
 1. Add the channel to the `channel` enumeration in `packages/core/src/db/schema.ts`, and generate the migration with `pnpm db:generate`.
 2. Store each message received with `storeInboundMessage`, giving its conversation (thread) and its unique external ID, so a message delivered twice is stored once.
 3. Decide whether the channel verified the sender, from what the channel itself proves, never from the content of the message.
-4. Handle each stored message through `handleReliably` with the shared `handle` of `createChannelHandler`, one message at a time, so a failure is retried and then filed for a person.
-5. Send the answer, then store it with `storeOutboundMessage`, with `inReplyTo` set to the external ID of the message it answers.
-6. At startup, handle again the messages returned by `listUnhandledMessages` for the channel.
+4. Create the inbox of the channel with `createInbox` (`apps/server/src/inbox.ts`), telling it how to read a stored message, who wrote it, and how to send its answer, then give it each stored message with `accept`. The inbox does the rest: people the company knows are handled apart from strangers, a failure is retried and then filed for a person, and what a restart interrupted is taken up again.
+5. Give, with the function that sends the answer, the one that stores it with `storeOutboundMessage`, with `inReplyTo` set to the external ID of the message it answers. The answer is then sent once, even when the database is down just after.
+6. When storing a message fails, let the channel give it again: do not acknowledge it.
 7. Start in `apps/server/src/main.ts` only when its configuration is present, like Slack and Email.
 
 The Slack adapter (`apps/server/src/slack/`), the Email adapter (`apps/server/src/email/`) and the web widget (`apps/server/src/widget/`, [decision 011](decisions/011-web-widget.md)) follow these steps, and their tests show how to test an adapter with a fake channel. The widget was added this way, without changing the agent: its answer is stored in the conversation, which the browser reads.

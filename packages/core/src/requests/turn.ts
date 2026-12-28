@@ -4,12 +4,22 @@ import type { Database } from "../db/client.ts";
 import { contacts, messages, projectChannels, projectContacts, projects } from "../db/schema.ts";
 
 // Set by the channel adapter: VERIFIED only when the channel proved who sent the message, such as a
-// valid Slack signature or an email that passed DMARC. The language model never sets it.
+// valid Slack signature or an email signed by the company of its sender. The language model never sets it.
 export type Trust = "VERIFIED" | "UNVERIFIED";
+
+// Which existing requests a contact reaches, by the channel they write from:
+// - PROJECTS, on Slack, the workspace of the team: the requests of the projects they work on, and
+//   the requests they made;
+// - OWN, by email: the requests they made, never those of a colleague;
+// - OWN_ON_SITE, in the widget: the requests they made about the project of the site they are on.
+export const reaches = ["PROJECTS", "OWN", "OWN_ON_SITE"] as const;
+export type Reach = (typeof reaches)[number];
 
 // Who the agent acts for while it handles one message. Only a verified, known contact has rights.
 export type Actor =
-  { kind: "contact"; contactId: string; projectIds: string[] } | { kind: "anonymous" };
+  // In the widget, the projects are only the one of the site, whatever else the contact works on.
+  | { kind: "contact"; contactId: string; projectIds: string[]; reach: Reach }
+  | { kind: "anonymous" };
 
 export type ProjectIdentification =
   | { status: "identified"; projectId: string; source: "CHANNEL" | "MENTION" | "CONTACT" }
@@ -34,11 +44,17 @@ export interface TurnInput {
 
 type Channel = (typeof messages.$inferSelect)["channel"];
 
+const reachOf: Record<Channel, Reach> = {
+  SLACK: "PROJECTS",
+  EMAIL: "OWN",
+  WIDGET: "OWN_ON_SITE",
+};
+
 async function resolveActor(
   db: Database,
   channel: Channel,
   sender: string,
-  trust: Trust,
+  { trust, channelAddress }: TurnInput,
 ): Promise<Actor> {
   if (trust !== "VERIFIED") {
     return { kind: "anonymous" };
@@ -57,14 +73,17 @@ async function resolveActor(
   }
   // An archived project is no longer one the contact works on: nothing new is filed under it.
   const links = await db
-    .select({ projectId: projectContacts.projectId })
+    .select({ projectId: projectContacts.projectId, key: projects.key })
     .from(projectContacts)
     .innerJoin(projects, eq(projects.id, projectContacts.projectId))
     .where(and(eq(projectContacts.contactId, contact.id), isNull(projects.archivedAt)));
   return {
     kind: "contact",
     contactId: contact.id,
-    projectIds: links.map((link) => link.projectId),
+    projectIds: links
+      .filter(({ key }) => channel !== "WIDGET" || key === channelAddress)
+      .map((link) => link.projectId),
+    reach: reachOf[channel],
   };
 }
 
@@ -89,6 +108,29 @@ async function findDedicatedProject(
       ),
     );
   return link?.projectId;
+}
+
+// The project each address of a channel is dedicated to, those of archived projects left out.
+export async function projectsByAddress(
+  db: Database,
+  channel: Channel,
+): Promise<Map<string, string>> {
+  const rows = await db
+    .select({ address: projectChannels.externalId, projectId: projectChannels.projectId })
+    .from(projectChannels)
+    .innerJoin(projects, eq(projects.id, projectChannels.projectId))
+    .where(and(eq(projectChannels.channel, channel), isNull(projects.archivedAt)));
+  return new Map(rows.map(({ address, projectId }) => [address, projectId]));
+}
+
+// Every address of a channel that is dedicated to a project, such as a forwarded email address, even
+// once the project is archived: the emails still arrive there.
+export async function dedicatedAddresses(db: Database, channel: Channel): Promise<string[]> {
+  const rows = await db
+    .select({ address: projectChannels.externalId })
+    .from(projectChannels)
+    .where(eq(projectChannels.channel, channel));
+  return rows.map(({ address }) => address);
 }
 
 // Project keys of the contact's projects written in the message, such as "SHOP" or "shop".
@@ -155,7 +197,7 @@ export async function prepareTurn(db: Database, input: TurnInput): Promise<Turn>
   if (message === undefined) {
     throw new Error(`Message ${input.messageId} must be stored before the agent handles it`);
   }
-  const actor = await resolveActor(db, message.channel, message.sender, input.trust);
+  const actor = await resolveActor(db, message.channel, message.sender, input);
   // Only a verified contact is recorded as the author, so a forged sender address claims nothing.
   if (actor.kind === "contact") {
     await db

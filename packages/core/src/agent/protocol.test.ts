@@ -4,7 +4,7 @@ import { classified } from "../../test/fixtures.ts";
 import { agentTurnReplySchema, agentTurnRequestSchema, agentTurnResultSchema } from "./protocol.ts";
 
 const turn = classified({
-  actor: { kind: "contact", contactId: "contact-1", projectIds: ["project-1"] },
+  actor: { kind: "contact", contactId: "contact-1", projectIds: ["project-1"], reach: "PROJECTS" },
   messageId: "message-1",
   project: { status: "identified", projectId: "project-1", source: "CONTACT" },
 });

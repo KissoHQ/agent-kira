@@ -7,7 +7,7 @@ import { addMessageToRequest, createRequest } from "../requests/commands.ts";
 import { prepareTurn } from "../requests/turn.ts";
 import {
   conversationOrigin,
-  conversationSenderDomains,
+  conversationSenders,
   hasWrittenIn,
   readConversation,
 } from "./conversation.ts";
@@ -125,8 +125,8 @@ describe("conversationOrigin", () => {
   });
 });
 
-describe("conversationSenderDomains", () => {
-  it("gives the domains of the people who wrote, once each, and nothing for an unknown one", async () => {
+describe("conversationSenders", () => {
+  it("gives the people who wrote, once each, and nothing for an unknown one", async () => {
     await storeInboundMessage(getAppDatabase(), widgetMessage("c5", "Bonjour"));
     await storeInboundMessage(getAppDatabase(), {
       ...widgetMessage("c5", "Moi aussi"),
@@ -137,26 +137,26 @@ describe("conversationSenderDomains", () => {
       sender: "agent",
     });
 
-    expect(await conversationSenderDomains(getAppDatabase(), "WIDGET", "c5")).toEqual([
-      "globex.example",
-    ]);
-    expect(await conversationSenderDomains(getAppDatabase(), "WIDGET", "none")).toBeUndefined();
+    const senders = await conversationSenders(getAppDatabase(), "WIDGET", "c5");
+    expect(senders?.toSorted()).toEqual([bruno, "chloe.durand@globex.example"]);
+    expect(await conversationSenders(getAppDatabase(), "WIDGET", "none")).toBeUndefined();
   });
 });
 
 describe("hasWrittenIn", () => {
   it("tells whether a sender already wrote in the conversation", async () => {
+    const later = new Date(Date.now() + 60_000);
     await storeInboundMessage(getAppDatabase(), widgetMessage("c6", "Bonjour"));
     await storeOutboundMessage(getAppDatabase(), {
       ...widgetMessage("c6", "Réponse"),
       sender: "agent",
     });
 
-    expect(await hasWrittenIn(getAppDatabase(), "WIDGET", "c6", bruno)).toBe(true);
-    expect(await hasWrittenIn(getAppDatabase(), "WIDGET", "c6", "agent")).toBe(false);
-    expect(await hasWrittenIn(getAppDatabase(), "WIDGET", "c6", "other@globex.example")).toBe(
-      false,
-    );
-    expect(await hasWrittenIn(getAppDatabase(), "WIDGET", "none", bruno)).toBe(false);
+    expect(await hasWrittenIn(getAppDatabase(), "WIDGET", "c6", bruno, later)).toBe(true);
+    expect(await hasWrittenIn(getAppDatabase(), "WIDGET", "c6", "agent", later)).toBe(false);
+    expect(
+      await hasWrittenIn(getAppDatabase(), "WIDGET", "c6", "other@globex.example", later),
+    ).toBe(false);
+    expect(await hasWrittenIn(getAppDatabase(), "WIDGET", "none", bruno, later)).toBe(false);
   });
 });

@@ -58,7 +58,7 @@ const signature = createHmac("sha256", process.env.PORTAL_WIDGET_SECRET)
   .digest("hex");
 ```
 
-The agent then recognizes the person as a verified contact, with their organization and projects, as for an email that passed DMARC. The person is unverified, and their message filed for a review, when:
+The agent then recognizes the person as a verified contact, as for an email whose sender is verified. In the widget, the agent knows only the project of the site: it answers about the requests that this person made for that project, and with the help articles of that project. The person is unverified, and their message filed for a review, when:
 
 - the signature is missing, wrong or expired;
 - it was made with the secret of another project, so an application cannot vouch for the people of another client;
@@ -79,27 +79,31 @@ The widget signs every message again with the attributes of the page, replies in
 
 The script uses these routes of the widget server. They need no session, and only answer the browsers of `WIDGET_ALLOWED_ORIGINS`.
 
-| Route                                        | Role                                                                                                                                                                            |
-| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /widget/widget.js`                      | The script of the widget                                                                                                                                                        |
-| `POST /widget/messages`                      | A new message, as `multipart/form-data`: `kind`, `text`, `email`, optional `expires`, `signature`, `project` and `files`. Answers `202` with the conversation token             |
-| `GET /widget/conversations/:token`           | The messages, the answers of the agent, the requests created with their status as a sentence (`status`) and as a code (`statusCode`), and whether a message waits for the agent |
-| `POST /widget/conversations/:token/messages` | A reply: `text`, optional `files`, and the `email`, `expires` and `signature` of the person signed in. It keeps the person of the conversation                                  |
+| Route                                | Role                                                                                                                                                                            |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /widget/widget.js`              | The script of the widget                                                                                                                                                        |
+| `POST /widget/messages`              | A new message, as `multipart/form-data`: `kind`, `text`, `email`, optional `id`, `expires`, `signature`, `project` and `files`. Answers `202` with the conversation token       |
+| `GET /widget/conversation`           | The messages, the answers of the agent, the requests created with their status as a sentence (`status`) and as a code (`statusCode`), and whether a message waits for the agent |
+| `POST /widget/conversation/messages` | A reply: `text`, optional `id` and `files`, and the `email`, `expires` and `signature` of the person signed in. It keeps the person of the conversation                         |
 
-The token is the only key to a conversation: the widget keeps it in the storage of the browser. A conversation without a message for 90 days is closed to its token: the routes answer `404`, and its requests stay in the web interface of the team.
+`id` is a secret of 64 hexadecimal digits that the browser draws for each message. When the connection is lost before the answer, the widget sends the same message with the same `id`: the server recognizes it, keeps one message and gives the same token.
+
+The token is the only key to a conversation: the widget keeps it in the storage of the browser, and sends it in the `X-Widget-Conversation` header, never in an address, which the logs of a proxy keep. A conversation without a message for 90 days is closed to its token: the routes answer `404`, and its requests stay in the web interface of the team. The former addresses, `/widget/conversations/<token>` and `/widget/conversations/<token>/messages`, still answer the pages that were open during the update: the next version removes them.
 
 ## Limits of use
 
-The routes are public, so each network address gets a share of the server. An IPv6 client is counted by its `/64` network, which one person usually holds whole, and an IPv4 address written as IPv6 as the IPv4 address:
+The routes are public, so each sender gets a share of the server. A person signed in is counted by their email, since a whole company can share one address, and has places that strangers never take: the script sends their signed identity in the `X-Widget-Identity` header, checked before the message is read. Anyone else is counted by their network address. An IPv6 client is counted by its `/64` network, which one person usually holds whole, and an IPv4 address written as IPv6 as the IPv4 address:
 
-| Limit                                         | Value                                                                                                      | Answer beyond it                                                |
-| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| Messages sent by one address                  | 10 every 10 minutes                                                                                        | `429`, with `Retry-After`                                       |
-| Messages of one address waiting for the agent | 3                                                                                                          | `429`: "Vos messages précédents sont en cours de traitement…"   |
-| Messages waiting for the agent, in total      | 20                                                                                                         | `503`: "Le service reçoit beaucoup de demandes…"                |
-| Messages read in their files at the same time | 4, then 50 waiting                                                                                         | `503`                                                           |
-| Reads of conversations by one address         | 300 every 5 minutes (one every second)                                                                     | `429`, with `Retry-After`                                       |
-| Space taken by the files                      | `WIDGET_ATTACHMENTS_QUOTA_MB`, files deleted after `ATTACHMENT_RETENTION_DAYS` (40) or by an administrator | `503`: "Les fichiers ne peuvent pas être reçus pour le moment…" |
+| Limit                                         | Value                                                                                                                             | Answer beyond it                                                |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| Messages sent by one sender                   | 10 every 10 minutes                                                                                                               | `429`, with `Retry-After`                                       |
+| Messages of one sender waiting for the agent  | 3                                                                                                                                 | `429`: "Vos messages précédents sont en cours de traitement…"   |
+| Messages waiting for the agent, in total      | 100 of people signed in, 100 of strangers                                                                                         | `503`: "Le service reçoit beaucoup de demandes…"                |
+| Size of a message with its files              | 3 files of 5 MB. The script refuses a larger file when it is chosen, and the server reads the announced size before anything else | `413`: "Les fichiers sont trop volumineux…"                     |
+| Messages with files received at the same time | 4 of people signed in, 4 of strangers, then 50 waiting for each. A message without files does not wait for them                   | `503`                                                           |
+| Time to send a message                        | 10 seconds, and 1 more for each 64 KB                                                                                             | `408`: "L'envoi a été interrompu…"                              |
+| Reads of conversations by one address         | 1,500 every 5 minutes (25 open conversations)                                                                                     | `429`, with `Retry-After`                                       |
+| Space taken by the files                      | `WIDGET_ATTACHMENTS_QUOTA_MB`, files deleted `ATTACHMENT_RETENTION_DAYS` (7) after their request is over, or by an administrator  | `503`: "Les fichiers ne peuvent pas être reçus pour le moment…" |
 
 These counts are kept in memory: the server runs as one process.
 

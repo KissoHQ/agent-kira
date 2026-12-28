@@ -18,6 +18,7 @@ erDiagram
     messages ||--o{ attachments : carries
     requests ||--o{ events : "history of"
     requests |o--o{ requests : "duplicate of"
+    requests ||--o| request_embeddings : "compared by"
     projects ||--o{ knowledge_articles : "documented by"
     contacts ||--o| staff_accounts : "signs in with"
     staff_accounts ||--o{ staff_sessions : opens
@@ -104,19 +105,26 @@ A message received or sent, on any channel.
 | `sender`            | Sender as given by the channel: email address or Slack user ID                                                      |
 | `subject`           | Email subject                                                                                                       |
 | `body_text`         | Text of the message                                                                                                 |
-| `raw`               | Original payload received from the channel, to always be able to go back to the source                              |
+| `raw`               | Original payload received from the channel, to always be able to go back to the source, up to 25 MB for an email    |
+| `is_cut`            | Whether only the beginning of the message was read, because of its size                                             |
 | `in_reply_to`       | External ID of the message it answers: the email Message-ID, or the Slack message an answer of the agent replies to |
 | `sent_at`           | When the author sent it                                                                                             |
 | `received_at`       | When the system received it                                                                                         |
 | `handled_at`        | When the system finished with an inbound message. Empty while it waits to be handled, so a restart handles it again |
-| `handling_attempts` | Failed attempts to handle the message                                                                               |
+| `handling_attempts` | Attempts to handle the message, counted when they start                                                             |
 | `pending_reply`     | The answer to an inbound message, kept from the moment it is handled until the channel has sent it                  |
 
 A message is stored only once for a given channel and external ID, so an email processed twice does not create a second request.
 
 ### `attachments`
 
-Files attached to a message: `filename`, `content_type`, `size_bytes`, and `storage_ref`, the name of the stored file in `ATTACHMENTS_DIR`, empty when only the metadata is kept. The widget stores the files it receives, under random names; email attachments are only described. A stored file is deleted by the daily purge `ATTACHMENT_RETENTION_DAYS` after it was received, 40 days by default, or earlier by an administrator: its row stays, with an empty `storage_ref`.
+Files attached to a message: `filename`, `content_type`, `size_bytes`, and `storage_ref`, the name of the stored file in `ATTACHMENTS_DIR`, empty when only the metadata is kept. The widget stores the files it receives, under random names; email attachments are only described. A stored file is deleted by the daily purge `ATTACHMENT_RETENTION_DAYS` after its request was resolved or closed, 7 days by default, or after it was received when its message belongs to no request. An administrator can delete it earlier: its row stays, with an empty `storage_ref`.
+
+### `files_to_delete`
+
+The files to delete from `ATTACHMENTS_DIR`: `storage_ref`, their name there. A file is listed in the same transaction that forgets it, whether at the end of its retention, by an administrator or with the data of a person, and leaves the list once it is gone from the folder. The purge tries those that are left each time it runs.
+
+It is not linked to the other tables.
 
 ### `requests`
 
@@ -134,24 +142,36 @@ A structured request.
 | `source_channel`                  | Channel of the first message                                                                                 |
 | `confidence`                      | Confidence of the agent in its classification, from 0 to 1                                                   |
 | `needs_review`                    | The request waits for a human validation                                                                     |
-| `duplicate_of_request_id`         | Original request, when this one is a duplicate                                                               |
+| `duplicate_of_request_id`         | Request about the same problem, when there is one. Seen by the team only                                     |
+| `duplicate_confirmed`             | A person confirmed the duplicate: it follows the status of the other request                                 |
 | `search`                          | Computed by the database from the title, summary and description, for text search                            |
 
 The `search` column uses the French configuration of PostgreSQL, so a search for "paiements" also finds "paiement". A word found in the title ranks above a word found in the summary, which ranks above the description.
+
+### `request_embeddings`
+
+The meaning of a request, to find the ones about the same problem ([decision 007](decisions/007-duplicates-and-reliability.md#finding-duplicates)). Only the server reads it.
+
+| Column            | Description                                                                  |
+| ----------------- | ---------------------------------------------------------------------------- |
+| `request_id`      | The request. Its row goes with it, and with the erasure of its sender        |
+| `embedding_model` | Model that computed the vector. Another model computes it again              |
+| `text_hash`       | Hash of the title and summary, so a change of them computes the vector again |
+| `embedding`       | Vector of 1024 numbers (pgvector)                                            |
 
 ### `events`
 
 The history of each request.
 
-| Column             | Description                                                                                                                                            |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `request_id`       | Request concerned                                                                                                                                      |
-| `type`             | `CREATED`, `CLASSIFIED`, `UPDATED`, `STATUS_CHANGED`, `MESSAGE_ADDED`, `CLARIFICATION_REQUESTED`, `REVIEW_REQUESTED`, `REVIEWED` or `MARKED_DUPLICATE` |
-| `actor_type`       | Who acted: `AGENT`, `HUMAN` or `SYSTEM`                                                                                                                |
-| `actor_contact_id` | The person, when a human acted                                                                                                                         |
-| `channel`          | Channel the action came from                                                                                                                           |
-| `message_id`       | Message that caused the event                                                                                                                          |
-| `data`             | Details: changed values, classification, confidence, reason, or the question the agent passed to the team (`REVIEW_REQUESTED`)                         |
+| Column             | Description                                                                                                                                                                                   |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `request_id`       | Request concerned                                                                                                                                                                             |
+| `type`             | `CREATED`, `CLASSIFIED`, `UPDATED`, `STATUS_CHANGED`, `MESSAGE_ADDED`, `CLARIFICATION_REQUESTED`, `REVIEW_REQUESTED`, `REVIEWED`, `MARKED_DUPLICATE`, `DUPLICATE_REJECTED` or `MESSAGE_MOVED` |
+| `actor_type`       | Who acted: `AGENT`, `HUMAN` or `SYSTEM`                                                                                                                                                       |
+| `actor_contact_id` | The person, when a human acted                                                                                                                                                                |
+| `channel`          | Channel the action came from                                                                                                                                                                  |
+| `message_id`       | Message that caused the event                                                                                                                                                                 |
+| `data`             | Details: changed values, classification, confidence, reason, or why a person must look, with the question passed to them (`REVIEW_REQUESTED`)                                                 |
 
 Events can only be added. A database trigger rejects any update or deletion, so the history cannot be rewritten. The one exception is `pnpm contact:erase`, run as the owner of the database: it removes the texts of a person from `data` (a title, a question, changed texts), in a transaction that sets `request_agent.erasing`. The roles of the application have no right to update events at all.
 
@@ -159,12 +179,13 @@ Events can only be added. A database trigger rejects any update or deletion, so 
 
 The account of a member of the team on the web interface. It belongs to a contact, so the history names the person who reviewed or changed a request.
 
-| Column          | Description                                                                                                        |
-| --------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `contact_id`    | The contact of the person. One account per contact                                                                 |
-| `password_hash` | Argon2id hash of the password, with its parameters and salt                                                        |
-| `role`          | `ADMIN`, who manages the clients, projects, contacts, channels and accounts, or `MEMBER`, who handles the requests |
-| `disabled_at`   | When the account was disabled. It can then no longer be signed in, and its sessions end                            |
+| Column                | Description                                                                                                                                                             |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `contact_id`          | The contact of the person. One account per contact                                                                                                                      |
+| `password_hash`       | Argon2id hash of the password, with its parameters and salt                                                                                                             |
+| `password_changed_at` | When the password was last set. The browsers that signed in before are no longer known ([decision 008](decisions/008-web-interface.md#a-stranger-who-fails-on-purpose)) |
+| `role`                | `ADMIN`, who manages the clients, projects, contacts, channels and accounts, or `MEMBER`, who handles the requests                                                      |
+| `disabled_at`         | When the account was disabled. It can then no longer be signed in, and its sessions end                                                                                 |
 
 The first administrator is created with `pnpm staff:add --role admin`. The other accounts are managed by an administrator in the web interface. A new password, given by the command or by an administrator, ends every session of the person; it never enables a disabled account again. At least one enabled administrator always remains.
 
@@ -180,7 +201,7 @@ A signed-in session of the web interface.
 | `revoked_at`   | When the person signed out, or when all their sessions were ended       |
 | `last_seen_at` | Last use of the session. A session not used for 1 hour ends             |
 
-The web interface never deletes a row: a session that signed out is marked as revoked. The daily purge (`pnpm db:purge`), run as the owner, deletes the sessions that ended more than 30 days ago.
+The web interface never deletes a row: a session that signed out is marked as revoked. The daily purge (`pnpm db:purge`, or the service `purge` on the server), which has a role of its own, deletes the sessions that ended more than 30 days ago.
 
 ### `mailbox_cursors`
 
@@ -191,6 +212,29 @@ How far the agent has read an IMAP mailbox, so it finds the new emails even when
 | `mailbox`      | The account, server and folder, such as `imap://agent@example.com@imap.example.com/INBOX` |
 | `uid_validity` | UIDVALIDITY of the folder when the cursor was saved                                       |
 | `last_uid`     | UID of the last email handed over to the agent                                            |
+
+It is not linked to the other tables.
+
+### `slack_cursors`
+
+Until when every message sent to the agent on Slack was received, so the server finds those sent while it was off. Only the server reads and writes it.
+
+| Column           | Description                                      |
+| ---------------- | ------------------------------------------------ |
+| `workspace`      | ID of the Slack workspace, such as `T0123456789` |
+| `received_until` | Nothing written before this time is missing      |
+
+It is not linked to the other tables.
+
+### `model_ends`
+
+The day the service that runs a model in use will stop it. The server asks the service each day, and only the server writes it; the web interface tells the administrators ([Web interface](../README.md#web-interface)).
+
+| Column    | Description                                                                          |
+| --------- | ------------------------------------------------------------------------------------ |
+| `use`     | `CHAT`, the model that writes and classifies, or `EMBEDDING`, the one of the vectors |
+| `model`   | Name of the model in the settings. Another model starts without a known end          |
+| `ends_on` | Day of the end, or null when the service announced none, as for a model of Ollama    |
 
 It is not linked to the other tables.
 
@@ -206,7 +250,7 @@ A help article of a project. The agent answers questions on how to use a product
 | `embedding_model` | Model that computed the vector. A search only compares vectors of its own model                                                     |
 | `embedding`       | Vector of 1024 numbers (pgvector), with an HNSW index for the cosine distance                                                       |
 
-Articles are added and updated with `pnpm kb:import`.
+Articles are added and updated with `pnpm kb:import`, and removed with `pnpm kb:remove`, which connects as the owner: the application roles cannot delete them.
 
 ## Conventions
 

@@ -2,6 +2,7 @@ import { and, eq, sql } from "drizzle-orm";
 
 import type { Database } from "../db/client.ts";
 import { attachments, conversations, messages } from "../db/schema.ts";
+import { storableText } from "./storable.ts";
 
 type Channel = (typeof messages.$inferSelect)["channel"];
 
@@ -17,6 +18,8 @@ export interface ChannelMessage {
   bodyText: string;
   // Original payload, kept to always be able to go back to the source.
   raw: unknown;
+  // Only the beginning of the message was read, because of its size.
+  isCut?: boolean;
   sentAt: Date;
   inReplyTo?: string | null;
   // Files attached to the message, with where the channel stored the file itself, if it did.
@@ -30,23 +33,29 @@ export interface ChannelMessage {
 
 // Texts written outside the system are cut to these lengths when stored, so every later step
 // (classification, duplicate search, the model, the web interface) reads a text of bounded size.
-// The original payload stays whole in `raw`.
+// The original payload stays in `raw`, whole but for the emails cut by their size when read.
 export const maxBodyTextLength = 10_000;
 export const maxSubjectLength = 500;
-const cutMark = " […]";
+export const cutMark = " […]";
+
+// The sender of an email that could not be read. Its text gives the address it says it comes from.
+export const unreadableSender = "expéditeur inconnu";
+
+const characters = new Intl.Segmenter();
+// More than any flag or family of emojis. A letter under thousands of accents, written to disturb, is
+// cut like the rest.
+const longestCharacter = 64;
 
 // The text, or its beginning followed by a mark when it is longer than the limit.
 export function cutText(text: string, maxLength: number): string {
   if (text.length <= maxLength) {
     return text;
   }
-  let end = maxLength - cutMark.length;
-  // An emoji takes two UTF-16 units: the cut must not separate them.
-  const last = text.charCodeAt(end - 1);
-  if (last >= 0xd800 && last <= 0xdbff) {
-    end -= 1;
-  }
-  return `${text.slice(0, end)}${cutMark}`;
+  const end = maxLength - cutMark.length;
+  // What a reader sees as one character can take many: a flag, a family of emojis, a letter and its
+  // accent. The cut comes before the one it would separate.
+  const start = characters.segment(text.slice(0, maxLength)).containing(end)?.index ?? end;
+  return `${text.slice(0, end - start > longestCharacter ? end : start).toWellFormed()}${cutMark}`;
 }
 
 export interface StoredMessage {
@@ -60,8 +69,9 @@ async function storeMessage(
   message: ChannelMessage,
   direction: "INBOUND" | "OUTBOUND",
 ): Promise<StoredMessage> {
-  const subject = message.subject == null ? null : cutText(message.subject, maxSubjectLength);
-  const bodyText = cutText(message.bodyText, maxBodyTextLength);
+  const subject =
+    message.subject == null ? null : storableText(cutText(message.subject, maxSubjectLength));
+  const bodyText = storableText(cutText(message.bodyText, maxBodyTextLength));
   return db.transaction(async (tx) => {
     // The no-op update makes the row come back when the conversation already exists.
     const [conversation] = await tx
@@ -90,34 +100,54 @@ async function storeMessage(
         subject,
         bodyText,
         raw: message.raw ?? {},
+        isCut: message.isCut ?? false,
         inReplyTo: message.inReplyTo ?? null,
         sentAt: message.sentAt,
       })
       .onConflictDoNothing({ target: [messages.channel, messages.externalId] })
       .returning({ id: messages.id });
+    const files = message.attachments ?? [];
+    async function storeFiles(messageId: string): Promise<void> {
+      await tx.insert(attachments).values(
+        files.map((file) => ({
+          messageId,
+          filename: storableText(file.filename),
+          contentType: storableText(file.contentType),
+          sizeBytes: file.sizeBytes,
+          storageRef: file.storageRef ?? null,
+        })),
+      );
+    }
     if (inserted !== undefined) {
-      const files = message.attachments ?? [];
       if (files.length > 0) {
-        await tx.insert(attachments).values(
-          files.map((file) => ({
-            messageId: inserted.id,
-            filename: file.filename,
-            contentType: file.contentType,
-            sizeBytes: file.sizeBytes,
-            storageRef: file.storageRef ?? null,
-          })),
-        );
+        await storeFiles(inserted.id);
       }
       return { messageId: inserted.id, isNew: true };
     }
-    const [existing] = await tx
-      .select({ id: messages.id })
+    // Slack sends a mention twice, and does not document that both name its files. It proves who sends
+    // both; on another channel, the second could be of someone else.
+    const canAddFiles = files.length > 0 && message.channel === "SLACK";
+    const found = tx
+      .select({ id: messages.id, sender: messages.sender })
       .from(messages)
       .where(
         and(eq(messages.channel, message.channel), eq(messages.externalId, message.externalId)),
       );
+    // Locked, so an erasure at the same time leaves no file behind.
+    const [existing] = await (canAddFiles ? found.for("update") : found);
     if (existing === undefined) {
       throw new Error("The message was neither inserted nor found");
+    }
+    // An erased message, which lost its sender, gets none back.
+    if (canAddFiles && existing.sender === message.sender) {
+      const [known] = await tx
+        .select({ id: attachments.id })
+        .from(attachments)
+        .where(eq(attachments.messageId, existing.id))
+        .limit(1);
+      if (known === undefined) {
+        await storeFiles(existing.id);
+      }
     }
     return { messageId: existing.id, isNew: false };
   });

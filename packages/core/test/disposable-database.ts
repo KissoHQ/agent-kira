@@ -3,7 +3,7 @@ import { Client } from "pg";
 import { configureRole } from "../src/db/app-role.ts";
 import { connectDatabase } from "../src/db/client.ts";
 import { migrateDatabase } from "../src/db/migrate.ts";
-import { appRole, serverRole } from "../src/env.ts";
+import { appRole, purgeRole, serverRole } from "../src/env.ts";
 
 // The tests and the measures empty or drop their database, so they only run on one whose name
 // marks it as disposable.
@@ -66,12 +66,14 @@ export async function prepareDatabase(
   databaseUrl: string,
   appDatabaseUrl: string,
   serverDatabaseUrl: string,
+  purgeDatabaseUrl: string,
 ): Promise<void> {
   const { db, close } = connectDatabase(databaseUrl);
   try {
     await migrateDatabase(db);
     await configureRole(db, appRole, appDatabaseUrl);
     await configureRole(db, serverRole, serverDatabaseUrl);
+    await configureRole(db, purgeRole, purgeDatabaseUrl);
   } finally {
     await close();
   }

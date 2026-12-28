@@ -15,27 +15,28 @@ allowBuilds:
 
 catalog:
   "@ai-sdk/openai-compatible": 3.0.93
-  "@hono/node-server": 2.1.8
-  "@slack/socket-mode": 3.1.0
-  "@slack/web-api": 8.2.0
-  "@types/node": 26.6.5
+  "@hono/node-server": 2.2.0
+  "@slack/socket-mode": 3.2.1
+  "@slack/web-api": 8.10.0
+  "@types/node": 26.6.12
   "@types/pg": 8.23.1
   # The version the tests of eve 1.5.0 run with; eve needs at least 7.0.172.
   ai: 7.0.177
   drizzle-kit: 0.31.11
   drizzle-orm: 0.45.4
-  email-reply-parser: 2.3.9
+  email-reply-parser: 3.0.1
   eve: 1.5.0
-  hono: 4.13.18
-  imapflow: 2.9.1
-  nodemailer: 10.2.1
+  hono: 4.13.28
+  imapflow: 2.15.2
+  mailauth: 8.2.4
+  nodemailer: 11.3.0
   ollama-ai-provider-v2: 4.1.0
-  oxlint: 1.89.0
-  oxlint-tsgolint: 7.0.2005
+  oxlint: 1.99.0
+  oxlint-tsgolint: 7.1.2000
   pg: 8.23.1
-  postal-mime: 4.1.4
-  prettier: 3.9.10
-  typescript: 7.0.2
+  postal-mime: 4.3.0
+  prettier: 3.10.3
+  typescript: 7.1.2
   vitest: 4.1.12
   zod: 4.6.7
 
@@ -46,3 +47,7 @@ overrides:
   # vitest and eve accept any vite 8. Versions before 8.3.7 are flagged by GHSA-p4f5-76q4-ffq7; 8.3.8
   # keeps the rolldown 1.2 they were tested with.
   "vite@<8.3.7": 8.3.8
+
+# Installed less than a day after its release, for its security fix (GHSA-w88m-fc5q-62jj).
+minimumReleaseAgeExclude:
+  - mailauth@8.2.4

@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 
-import { and, eq, gt, isNull, lt, ne } from "drizzle-orm";
+import { and, eq, gt, gte, isNull, lt, ne } from "drizzle-orm";
 
 import type { Database, Transaction } from "../db/client.ts";
 import { contacts, staffAccounts, staffSessions } from "../db/schema.ts";
@@ -14,10 +14,48 @@ export const sessionDurationMs = 8 * 60 * 60 * 1000;
 export const sessionIdleMs = 60 * 60 * 1000;
 // The last use of a session is written at most this often, not on every request.
 const lastSeenPrecisionMs = 60 * 1000;
+// How long the daily purge keeps a session that ended.
+export const endedSessionRetentionMs = 30 * 24 * 60 * 60 * 1000;
+// A browser stays known to an account this long after its last sign-in: its session is still there.
+export const deviceLifetimeMs = endedSessionRetentionMs;
 // 256 random bits, far more than the 64 bits OWASP asks for.
 const tokenBytes = 32;
 
 const hashToken = (token: string) => createHash("sha256").update(token).digest("hex");
+
+// What a browser keeps to show, later, that it signed in: the stored hash of the token, which does not
+// open the session.
+export const deviceOf = (token: string) => hashToken(token);
+const deviceFormat = /^[0-9a-f]{64}$/;
+
+// Whether someone signed in to the account of this email from this browser lately. The session may
+// have ended since: it only tells the browser from the one of a stranger. A new password forgets the
+// browsers, which may be those of someone who knew the old one, and so does disabling the account.
+export async function isKnownDevice(
+  db: Database,
+  email: string,
+  device: string,
+  now = new Date(),
+): Promise<boolean> {
+  if (!deviceFormat.test(device)) {
+    return false;
+  }
+  const [session] = await db
+    .select({ id: staffSessions.id })
+    .from(staffSessions)
+    .innerJoin(staffAccounts, eq(staffAccounts.contactId, staffSessions.contactId))
+    .innerJoin(contacts, eq(contacts.id, staffSessions.contactId))
+    .where(
+      and(
+        isNull(staffAccounts.disabledAt),
+        gte(staffSessions.createdAt, staffAccounts.passwordChangedAt),
+        eq(staffSessions.tokenHash, device),
+        eq(contacts.email, email.trim().toLowerCase()),
+        gt(staffSessions.createdAt, new Date(now.getTime() - deviceLifetimeMs)),
+      ),
+    );
+  return session !== undefined;
+}
 
 // Opens a session and returns the token for the cookie. Only its hash is stored.
 export async function openSession(

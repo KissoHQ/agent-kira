@@ -6,11 +6,14 @@ import {
   addMessageToRequest,
   attachments,
   createRequest,
+  fileMessageBeyondLimit,
   fileUnhandledMessage,
   forwardToTeam,
   getRequestRecord,
+  linkSimilarRequest,
   messages,
   prepareTurn,
+  recordMessages,
   requests,
   saveStaffAccount,
   unclassifiedTurn,
@@ -21,13 +24,15 @@ import {
   classified,
   seedDatabase,
   storeMessage,
+  testEmbedder,
   useAppTestDatabase,
   useTestDatabase,
 } from "@request-agent/core/testing";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { createWebApp } from "./app.ts";
-import { addressLimits, emailLimits } from "./sign-in-limiter.ts";
+import { maxRunningChecks, maxWaitingChecks } from "./password-checks.ts";
+import { accountLimits, addressLimits, knownBrowsersLimits } from "./sign-in-limiter.ts";
 
 const getDatabase = useTestDatabase();
 const getAppDatabase = useAppTestDatabase();
@@ -80,23 +85,42 @@ async function signIn(): Promise<string> {
   return cookie;
 }
 
-async function portalRequest(text: string): Promise<string> {
+// The browser of Dana signed in once, then signed out.
+async function browserOfDana(): Promise<string> {
+  const response = await post("/login", { email, password });
+  const cookies = response.headers.getSetCookie();
+  const session = cookies.find((cookie) => cookie.startsWith("__Host-session="));
+  const device = cookies.find((cookie) => cookie.startsWith("__Host-device="));
+  await post("/logout", {}, { cookie: session?.split(";")[0] ?? "" });
+  expect(device).toMatch(
+    /^__Host-device=[0-9a-f]{64}; Max-Age=2592000; Path=\/; HttpOnly; Secure; SameSite=Lax$/,
+  );
+  return device?.split(";")[0] ?? "";
+}
+const signInWithCookie = async (cookie: string, given = password, account = email) =>
+  (await post("/login", { email: account, password: given }, { cookie })).status;
+async function failAsStranger(times: number): Promise<void> {
+  for (let failure = 0; failure < times; failure += 1) {
+    // oxlint-disable-next-line no-await-in-loop
+    await post("/login", { email, password: "wrong password" });
+  }
+}
+
+async function fileForBruno(text: string) {
   const messageId = await storeMessage(getDatabase(), { sender: bruno, bodyText: text });
   const turn = await prepareTurn(getAppDatabase(), {
     messageId,
     trust: "VERIFIED",
     channelAddress: null,
   });
-  const result = await createRequest(
-    getAppDatabase(),
-    classified(turn, { title: "Erreur 500 sur le portail" }, text),
-    {},
-  );
+  const ofBruno = classified(turn, { title: "Erreur 500 sur le portail" }, text);
+  const result = await createRequest(getAppDatabase(), ofBruno, {});
   if (!result.ok) {
     throw new Error(result.error);
   }
-  return result.value.request.reference;
+  return { turn: ofBruno, reference: result.value.request.reference };
 }
+const portalRequest = async (text: string) => (await fileForBruno(text)).reference;
 
 // Alice works on two projects, so a message she did not tie to one waits for a review.
 async function requestToReview(): Promise<string> {
@@ -200,7 +224,7 @@ describe("sign-in", () => {
   });
 
   it("refuses even the right password after too many failures", async () => {
-    for (let failure = 0; failure < emailLimits.maxAttempts; failure += 1) {
+    for (let failure = 0; failure < accountLimits.maxAttempts; failure += 1) {
       // oxlint-disable-next-line no-await-in-loop
       await post("/login", { email, password: "wrong password" });
     }
@@ -213,14 +237,95 @@ describe("sign-in", () => {
     expect(await response.text()).toContain("Réessayez dans 15 minutes.");
   });
 
+  describe("while a stranger fails on purpose", () => {
+    it("lets in the browser that already signed in, and keeps the stranger out", async () => {
+      const cookie = await browserOfDana();
+      await failAsStranger(accountLimits.maxAttempts);
+
+      expect(await signInWithCookie(cookie)).toBe(303);
+      expect(await signInWithCookie("")).toBe(429);
+    });
+
+    it("lets it in even when the stranger shares its network address", async () => {
+      const cookie = await browserOfDana();
+      for (let index = 0; index < addressLimits.maxAttempts; index += 1) {
+        // oxlint-disable-next-line no-await-in-loop
+        await post("/login", { email: `user-${index}@team.example`, password: "guess" });
+      }
+
+      expect(await signInWithCookie(cookie)).toBe(303);
+      expect(await signInWithCookie("")).toBe(429);
+    });
+
+    it("gives nothing to the browser of someone else, nor to an invented one", async () => {
+      const cookie = await browserOfDana();
+      const eli = "eli@team.example";
+      await saveStaffAccount(getAppDatabase(), { email: eli, name: "Eli", password });
+      for (let failure = 0; failure < accountLimits.maxAttempts; failure += 1) {
+        // oxlint-disable-next-line no-await-in-loop
+        await post("/login", { email: eli, password: "wrong password" });
+      }
+
+      expect(await signInWithCookie(cookie, password, eli)).toBe(429);
+      expect(await signInWithCookie(`__Host-device=${"0".repeat(64)}`, password, eli)).toBe(429);
+    });
+
+    it("gives the known browser a few attempts too", async () => {
+      const cookie = await browserOfDana();
+      for (let failure = 0; failure < accountLimits.maxAttempts; failure += 1) {
+        // oxlint-disable-next-line no-await-in-loop
+        expect(await signInWithCookie(cookie, "wrong password")).toBe(401);
+      }
+
+      expect(await signInWithCookie(cookie)).toBe(429);
+    });
+  });
+
+  it("stops a member who signs in again and again, which would keep the team out", async () => {
+    let cookie = "";
+    for (let count = 0; count < knownBrowsersLimits.maxAttempts + 1; count += 1) {
+      // oxlint-disable-next-line no-await-in-loop
+      const response = await post("/login", { email, password }, { cookie });
+      const device = response.headers.getSetCookie().find((set) => set.startsWith("__Host-device"));
+      cookie = device?.split(";")[0] ?? cookie;
+    }
+
+    expect(await signInWithCookie(cookie)).toBe(429);
+  });
+
+  it("does not count an attempt whose password could not be checked", async () => {
+    // More at once than the queue of checks takes, each from an account and an address of its own.
+    const emails = Array.from(
+      { length: maxRunningChecks + maxWaitingChecks + 10 },
+      (_, index) => `user-${index}@team.example`,
+    );
+    const answers = await Promise.all(
+      emails.map(async (user, index) =>
+        signInWith({ email: user, password: "guess" }, `203.0.113.${index}`),
+      ),
+    );
+    const refused = emails[answers.findIndex(({ status }) => status === 503)];
+    const again = [];
+    for (let attempt = 0; attempt < accountLimits.maxAttempts; attempt += 1) {
+      again.push(
+        // oxlint-disable-next-line no-await-in-loop
+        (await signInWith({ email: refused ?? "", password: "guess" }, "198.51.100.4")).status,
+      );
+    }
+
+    expect(again).toEqual([401, 401, 401, 401, 401]);
+  });
+
   it("checks only the allowed number of passwords when many attempts arrive at once", async () => {
     const responses = await Promise.all(
       Array.from({ length: 20 }, () => post("/login", { email, password: "wrong password" })),
     );
 
     const statuses = responses.map((response) => response.status);
-    expect(statuses.filter((status) => status === 401)).toHaveLength(emailLimits.maxAttempts);
-    expect(statuses.filter((status) => status === 429)).toHaveLength(20 - emailLimits.maxAttempts);
+    expect(statuses.filter((status) => status === 401)).toHaveLength(accountLimits.maxAttempts);
+    expect(statuses.filter((status) => status === 429)).toHaveLength(
+      20 - accountLimits.maxAttempts,
+    );
   });
 
   it("limits one network address trying a few passwords on many accounts", async () => {
@@ -346,6 +451,7 @@ describe("sign-in", () => {
     const response = await post("/login", { email, password: "x".repeat(100_000) });
 
     expect(response.status).toBe(413);
+    expect(await response.text()).toContain("Formulaire trop long");
     expect(response.headers.get("set-cookie")).toBe(null);
   });
 
@@ -392,6 +498,7 @@ describe("sign-in", () => {
     );
 
     expect(response.status).toBe(403);
+    expect(await response.text()).toContain("<h1>Formulaire refusé</h1>");
     expect((await record(reference)).status).toBe("NEW");
   });
 
@@ -520,10 +627,59 @@ describe("pages", () => {
     expect(body).toContain(`<aside class="detail-side">`);
   });
 
+  it("tells the team when an email was too large to be read whole", async () => {
+    const cookie = await signIn();
+    const reference = await portalRequest("Le portail plante.");
+    const page = async () =>
+      (await app.request(`/requests/${reference}`, { headers: { cookie } })).text();
+
+    expect(await page()).not.toContain("E-mail trop volumineux");
+    await getDatabase().update(messages).set({ isCut: true });
+    expect(await page()).toContain("E-mail trop volumineux : seul son début a été lu.");
+  });
+
+  it("shows the messages of a request a page at a time, with links to the others", async () => {
+    const reference = await portalRequest("Premier message");
+    const [first] = await getDatabase().select().from(messages);
+    await getDatabase()
+      .insert(messages)
+      .values(
+        Array.from({ length: recordMessages }, (_, index) => ({
+          conversationId: first?.conversationId ?? "",
+          requestId: first?.requestId ?? null,
+          channel: "EMAIL" as const,
+          direction: "INBOUND" as const,
+          sender: bruno,
+          raw: {},
+          externalId: `more-${index}`,
+          bodyText: `Suite ${index}`,
+          sentAt: new Date(Date.UTC(2026, 11, 1) + index),
+        })),
+      );
+    const cookie = await signIn();
+    const read = async (query: string) =>
+      (await app.request(`/requests/${reference}${query}`, { headers: { cookie } })).text();
+
+    const latest = await read("");
+    const oldest = await read("?page=2");
+
+    expect(latest).toContain(`Suite ${recordMessages - 1}`);
+    expect(latest).not.toContain("<pre>Premier message</pre>");
+    expect(latest).toContain(`<a href="/requests/${reference}?page=2">Plus anciens</a>`);
+    expect(oldest).toContain("<pre>Premier message</pre>");
+    expect(oldest).toContain(`<a href="/requests/${reference}?page=1">Plus récents</a>`);
+    expect(await read("?page=abc")).toBe(latest);
+  });
+
   it("answers not found for an unknown request", async () => {
     const cookie = await signIn();
 
-    expect((await app.request("/requests/REQ-9999", { headers: { cookie } })).status).toBe(404);
+    const unknown = await app.request("/requests/REQ-9999", { headers: { cookie } });
+    expect(unknown.status).toBe(404);
+    // In French, with the navigation, so the person can go on.
+    const page = await unknown.text();
+    expect(page).toContain("<h1>Demande introuvable</h1>");
+    expect(page).toContain('<a href="/review"');
     expect((await app.request("/requests/nothing", { headers: { cookie } })).status).toBe(404);
   });
 
@@ -583,6 +739,45 @@ describe("pages", () => {
     expect(await (await app.request("/health")).text()).toBe("ok");
   });
 });
+
+const open = async (path: string, cookie: string) =>
+  (await app.request(path, { headers: { cookie } })).text();
+
+// Another message of Bruno in the request.
+async function addMessage(reference: string, bodyText: string): Promise<string> {
+  const messageId = await storeMessage(getDatabase(), { sender: bruno, bodyText });
+  const turn = await prepareTurn(getAppDatabase(), {
+    messageId,
+    trust: "VERIFIED",
+    channelAddress: null,
+  });
+  await addMessageToRequest(getAppDatabase(), classified(turn), { reference });
+  return messageId;
+}
+
+// A request of Bruno that the comparison found close to another one.
+async function possibleDuplicate(original: string): Promise<string> {
+  const { turn, reference } = await fileForBruno("Le bouton du portail ne marche plus.");
+  await linkSimilarRequest(getDatabase(), turn, {
+    judge: () => Promise.resolve({ reference: original, confidence: 0.9 }),
+    embedder: testEmbedder,
+    onEmbedderError: (error) => {
+      throw error;
+    },
+  });
+  return reference;
+}
+
+const flood = async (sender: string, limit: "SENDER" | "SHARED") => {
+  const messageId = await storeMessage(getDatabase(), { sender, bodyText: "Encore." });
+  const turn = await prepareTurn(getAppDatabase(), {
+    messageId,
+    trust: "VERIFIED",
+    channelAddress: null,
+  });
+  const message = await unclassifiedTurn(getAppDatabase(), turn);
+  await fileMessageBeyondLimit(getAppDatabase(), message, "VERIFIED", limit);
+};
 
 describe("actions", () => {
   it("validates a request with corrections, recorded as done by the person", async () => {
@@ -664,10 +859,148 @@ describe("actions", () => {
     );
 
     expect(response.status).toBe(303);
-    expect(await record(repeated)).toMatchObject({ status: "CLOSED", duplicateOf: original });
+    // It keeps its reference and stays open as long as its original.
+    expect(await record(repeated)).toMatchObject({
+      status: "NEW",
+      duplicateOf: original,
+      duplicateConfirmed: true,
+    });
+    const [ofRepeated, ofOriginal, list] = await Promise.all([
+      open(`/requests/${repeated}?done=duplicate`, cookie),
+      open(`/requests/${original}`, cookie),
+      open("/", cookie),
+    ]);
+    expect(ofRepeated).toContain("Demande marquée comme doublon : elle suit la demande");
+    expect(ofRepeated).not.toContain('name="status"');
+    expect(ofOriginal).toContain("Signalé aussi dans");
+    expect(ofOriginal).toMatch(new RegExp(`>${repeated}</a> · Bruno Leroy`));
+    expect(list).not.toContain(repeated);
   });
 
-  it("refuses to close as a duplicate a request that changed since the page was opened", async () => {
+  it("asks a person whether a possible duplicate is one, and tells how many reported it", async () => {
+    const cookie = await signIn();
+    const original = await requestToReview();
+    const repeated = await possibleDuplicate(original);
+
+    const asked = await open(`/requests/${repeated}`, cookie);
+    const ofOriginal = await open(`/requests/${original}`, cookie);
+    const fields = {
+      version: /name="version" value="([^"]+)"/.exec(asked)?.[1] ?? "",
+      duplicateOf: /name="duplicateOf" value="([^"]+)"/.exec(asked)?.[1] ?? "",
+    };
+    const response = await post(`/requests/${repeated}/duplicate`, fields, { cookie });
+
+    // The question comes before the form that validates the request.
+    expect(asked.indexOf("C'est un doublon")).toBeGreaterThan(0);
+    expect(asked.indexOf("C'est un doublon")).toBeLessThan(asked.indexOf("Valider la demande"));
+    expect(asked).toContain("Ce n'est pas un doublon");
+    expect(ofOriginal).toContain("(à confirmer)");
+    expect(response.status).toBe(303);
+    expect((await record(repeated)).duplicateConfirmed).toBe(true);
+    expect(await open("/", cookie)).toContain("Signalé par 2 personnes");
+  });
+
+  it("separates a request from the one it does not repeat", async () => {
+    const cookie = await signIn();
+    const original = await requestToReview();
+    const repeated = await possibleDuplicate(original);
+
+    const response = await post(`/requests/${repeated}/not-duplicate`, {}, { cookie });
+
+    expect(response.headers.get("location")).toBe(`/requests/${repeated}?done=notDuplicate`);
+    expect(await record(repeated)).toMatchObject({ duplicateOf: null, needsReview: false });
+    expect(await open(`/requests/${repeated}`, cookie)).toContain("Doublon écarté");
+    const again = await post(`/requests/${repeated}/not-duplicate`, {}, { cookie });
+    expect(again.status).toBe(400);
+    expect(await again.text()).toContain("Cette demande n&#39;est pas un doublon.");
+    const unknown = await post("/requests/REQ-9999/not-duplicate", {}, { cookie });
+    expect(unknown.status).toBe(404);
+  });
+
+  it("refuses to give a confirmed duplicate a status of its own", async () => {
+    const cookie = await signIn();
+    const original = await requestToReview();
+    const repeated = await possibleDuplicate(original);
+    await post(`/requests/${repeated}/duplicate`, { duplicateOf: original }, { cookie });
+
+    const refused = await Promise.all(
+      ["status", "review"].map((action) =>
+        post(`/requests/${repeated}/${action}`, { status: "RESOLVED" }, { cookie }),
+      ),
+    );
+
+    expect(refused.map((response) => response.status)).toEqual([400, 400]);
+    expect(await refused[0]?.text()).toContain("elle suit le statut de la demande");
+    expect((await record(repeated)).status).toBe("NEW");
+  });
+
+  it("moves a message filed in the wrong request to a new one", async () => {
+    const cookie = await signIn();
+    const reference = await portalRequest("Le portail plante.");
+    expect(await open(`/requests/${reference}`, cookie)).not.toContain("Déplacer ce message");
+    const misplaced = await addMessage(reference, "Et la facture de mai est fausse.");
+    const page = await open(`/requests/${reference}`, cookie);
+
+    const response = await post(
+      `/requests/${reference}/messages/${misplaced}/move`,
+      { to: "", version: /name="version" value="([^"]+)"/.exec(page)?.[1] ?? "" },
+      { cookie },
+    );
+
+    expect(page).toContain(`action="/requests/${reference}/messages/${misplaced}/move"`);
+    expect(response.headers.get("location")).toBe("/requests/REQ-0002?done=moved");
+    expect((await record("REQ-0002")).messages).toMatchObject([{ id: misplaced }]);
+    expect(await open("/review", cookie)).toContain("Créée à partir d&#39;un message déplacé");
+    expect(await open(`/requests/${reference}`, cookie)).toContain("vers : REQ-0002");
+  });
+
+  it("says why a message cannot be moved", async () => {
+    const cookie = await signIn();
+    const reference = await portalRequest("Le portail plante.");
+    const [only] = (await record(reference)).messages;
+    const ofAlice = await requestToReview();
+    const move = async (message: string, to: string, version?: string) => {
+      const path = `/requests/${reference}/messages/${message}/move`;
+      const response = await post(path, version === undefined ? { to } : { to, version }, {
+        cookie,
+      });
+      return `${response.status} ${await response.text()}`;
+    };
+
+    expect(await move(only?.id ?? "", "")).toMatch(/^400 .*seul message reçu/s);
+    const second = await addMessage(reference, "Encore.");
+    expect(await move(second, ofAlice)).toMatch(/^400 .*celle d&#39;une autre personne/s);
+    expect(await move(second, "REQ-9999")).toMatch(/^400 .*destination introuvable/s);
+    expect(await move(second, "42")).toMatch(/^400 .*Référence invalide/s);
+    expect(await move(second, "", new Date(0).toISOString())).toMatch(/^409 /);
+    expect((await record(reference)).messages).toHaveLength(2);
+  });
+
+  it("closes at once what a flood left in the queue, apart from those who did nothing wrong", async () => {
+    const cookie = await signIn();
+    const kept = await requestToReview();
+    await flood("eve@evil.example", "SENDER");
+    await flood("paul@shop.example", "SHARED");
+    const queue = await open("/review", cookie);
+    const seenAt = /name="seenAt" value="([^"]+)"/.exec(queue)?.[1] ?? "";
+    const close = (form: Record<string, string>) =>
+      post("/review/close-gathered", form, { cookie });
+
+    expect(queue).toContain("1 demande vient de personnes");
+    expect(queue).toContain("Un vrai client peut être");
+    const response = await close({ seenAt, limit: "SENDER" });
+
+    expect(response.headers.get("location")).toBe("/review?closed=1");
+    const after = await open("/review?closed=1", cookie);
+    expect(after).toContain("1 demande fermée.");
+    expect(after).toContain(kept);
+    expect(after).not.toContain('value="SENDER"');
+    expect(after).toContain('value="SHARED"');
+    expect((await close({ seenAt })).status).toBe(400);
+    expect((await close({ limit: "SENDER" })).status).toBe(400);
+  });
+
+  it("refuses to mark as a duplicate a request that changed since the page was opened", async () => {
     const cookie = await signIn();
     const original = await portalRequest("Le portail plante.");
     const repeated = await portalRequest("Le portail plante encore.");
@@ -680,7 +1013,7 @@ describe("actions", () => {
 
     expect(response.status).toBe(409);
     expect(await response.text()).toContain("La demande a changé pendant que vous la consultiez");
-    expect((await record(repeated)).status).toBe("NEW");
+    expect((await record(repeated)).duplicateOf).toBeNull();
   });
 
   it("refuses to mark a request as its own duplicate or of an unknown one", async () => {
@@ -704,7 +1037,7 @@ describe("actions", () => {
     );
 
     expect([itself.status, unknown.status, malformed.status]).toEqual([400, 400, 400]);
-    expect((await record(reference)).status).toBe("NEW");
+    expect((await record(reference)).duplicateOf).toBeNull();
   });
 
   it("refuses an original that is itself a duplicate, and says which to choose", async () => {
@@ -721,7 +1054,7 @@ describe("actions", () => {
 
     expect(response.status).toBe(400);
     expect(await response.text()).toContain("elle-même un doublon : indiquez la demande");
-    expect((await record(original)).status).toBe("NEW");
+    expect((await record(original)).duplicateOf).toBeNull();
   });
 
   it("changes the status of a request", async () => {
@@ -742,6 +1075,12 @@ describe("actions", () => {
       actorName: "Dana Support",
       data: { from: "NEW", to: "IN_PROGRESS" },
     });
+    const page = await (
+      await app.request(`/requests/${reference}`, { headers: { cookie } })
+    ).text();
+    expect(page).toContain("Nouvelle → En cours");
+    expect(page).toContain("type : Bug");
+    expect(page).toContain("priorité : Haute");
   });
 
   it("refuses an unknown status", async () => {
@@ -799,6 +1138,7 @@ describe("attachments", () => {
     const response = await app.request(`/attachments/${files.stored}`, { headers: { cookie } });
 
     expect(response.status).toBe(500);
+    expect(await response.text()).toContain("Une erreur s&#39;est produite");
     expect(errors).toHaveLength(1);
   });
 

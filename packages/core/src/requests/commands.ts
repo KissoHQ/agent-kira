@@ -1,33 +1,42 @@
-import { and, count, eq } from "drizzle-orm";
+import { and, count, desc, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 
 import type { Database, Transaction } from "../db/client.ts";
 import { events, messages, projects, requests } from "../db/schema.ts";
+import { cutText } from "../messages/inbox.ts";
 import { visibleRequests, worksOnProject } from "./access.ts";
 import {
   type ClassifiedTurn,
+  followedReference,
+  isFollowUpType,
   isNotARequest,
   type ReviewReason,
   reviewReasons,
 } from "./classified-turn.ts";
-import { openStatuses } from "./duplicates.ts";
 import type {
   CreateRequestInput,
   ForwardToTeamInput,
-  RequestClarificationInput,
   RequestReferenceInput,
   UpdateRequestInput,
 } from "./inputs.ts";
 import { findConversationRequestId } from "./queries.ts";
 import { parseReference } from "./reference.ts";
-import { assignableProjectIds, type Turn } from "./turn.ts";
 import {
-  fail,
-  type RequestView,
-  type Result,
-  selectRequestViews,
-  succeed,
-  toRequestView,
-} from "./views.ts";
+  isBeyondLimit,
+  type MessageLimit,
+  reviewReasonsOf,
+  toSenderViews,
+} from "./review-reasons.ts";
+import {
+  changeOwnStatus,
+  followedStatus,
+  isOpen,
+  openStatuses,
+  type RequestRow,
+  type RequestStatus,
+} from "./status.ts";
+import { assignableProjectIds, type Trust, type Turn } from "./turn.ts";
+import { fail, type RequestView, type Result, selectRequestViews, succeed } from "./views.ts";
 
 // Locks the message being handled, so two attempts to handle it cannot both file a request. A
 // message closed meanwhile, such as one erased at the request of its sender while the agent read
@@ -39,6 +48,8 @@ async function lockTurnMessage(tx: Transaction, turn: Turn) {
       channel: messages.channel,
       requestId: messages.requestId,
       handledAt: messages.handledAt,
+      sender: messages.sender,
+      conversationId: messages.conversationId,
     })
     .from(messages)
     .where(eq(messages.id, turn.messageId))
@@ -61,11 +72,12 @@ async function findProjectId(tx: Transaction, key: string): Promise<string | und
 }
 
 async function loadView(tx: Transaction, requestId: string): Promise<RequestView> {
-  const [row] = await selectRequestViews(tx, eq(requests.id, requestId));
-  if (row === undefined) {
+  const rows = await selectRequestViews(tx, eq(requests.id, requestId));
+  const [view] = await toSenderViews(tx, rows);
+  if (view === undefined) {
     throw new Error(`Request ${requestId} disappeared during the transaction`);
   }
-  return toRequestView(row);
+  return view;
 }
 
 // Finds a request the actor may reach, by reference, and locks it for the update that follows.
@@ -83,7 +95,7 @@ async function lockVisibleRequest(tx: Transaction, turn: Turn, reference: string
 }
 
 // Longest description stored, matching what the request operations accept.
-const descriptionLength = 10_000;
+export const descriptionLength = 10_000;
 
 // How many times the agent may ask the sender for details on one request. After that, a person
 // takes over, so the agent cannot keep a sender in a loop of questions.
@@ -98,10 +110,35 @@ export interface CreatedRequest {
 }
 
 type TurnMessage = Awaited<ReturnType<typeof lockTurnMessage>>;
-type RequestStatus = (typeof requests.$inferSelect)["status"];
+const isRequester = (turn: Turn, request: RequestRow): boolean =>
+  turn.actor.kind === "contact" && turn.actor.contactId === request.requesterContactId;
 
-const isOpen = (status: RequestStatus): boolean =>
-  (openStatuses as readonly RequestStatus[]).includes(status);
+// Files the message in an existing request. The request moves up in the lists sorted by last
+// activity. When it was closed, a person must look at it again: the sender came back about something
+// the team thought was over.
+async function joinRequest(
+  tx: Transaction,
+  message: TurnMessage,
+  request: RequestRow,
+  data: Record<string, unknown> = {},
+): Promise<void> {
+  const cameBack = !isOpen(request.status);
+  await tx.update(messages).set({ requestId: request.id }).where(eq(messages.id, message.id));
+  await tx
+    .update(requests)
+    .set({ updatedAt: new Date(), ...(cameBack ? { needsReview: true } : {}) })
+    .where(eq(requests.id, request.id));
+  const origin = { requestId: request.id, channel: message.channel, messageId: message.id };
+  await tx.insert(events).values({ ...origin, type: "MESSAGE_ADDED", actorType: "AGENT", data });
+  if (cameBack) {
+    await tx.insert(events).values({
+      ...origin,
+      type: "REVIEW_REQUESTED",
+      actorType: "SYSTEM",
+      data: { reason: "REPLY_AFTER_CLOSING" },
+    });
+  }
+}
 
 // The project a new request is filed under: the one asked for, when the sender may use it, or the
 // one identified by the rules.
@@ -127,10 +164,15 @@ async function insertRequest(
   message: TurnMessage,
   projectId: string | null,
   status: RequestStatus,
-  extraReasons: ReviewReason[] = [],
-  duplicateOf?: string,
+  extra: {
+    reasons?: ReviewReason[];
+    duplicateOf?: string | undefined;
+    trust?: Trust;
+    limit?: MessageLimit;
+  } = {},
 ): Promise<string> {
   const { classification } = turn;
+  const { reasons: extraReasons = [], duplicateOf, trust, limit } = extra;
   const reasons = [...reviewReasons(turn, projectId), ...extraReasons];
   const [request] = await tx
     .insert(requests)
@@ -144,7 +186,7 @@ async function insertRequest(
       summary: classification.summary || null,
       // The message itself describes the request best: rewriting it would cost time and could
       // change its meaning, so the description keeps the sender's words.
-      description: turn.messageText.slice(0, descriptionLength),
+      description: cutText(turn.messageText, descriptionLength),
       sourceChannel: message.channel,
       confidence: classification.confidence,
       needsReview: reasons.length > 0 || status === "WAITING_FOR_INFO",
@@ -175,6 +217,8 @@ async function insertRequest(
         reviewReasons: reasons,
         model: classification.model,
         promptVersion: classification.promptVersion,
+        ...(trust === undefined ? {} : { trust }),
+        ...(limit === undefined ? {} : { limit }),
       },
     },
   ]);
@@ -198,6 +242,37 @@ export function createRequest(
     if (isNotARequest(turn)) {
       return fail("NOT_A_REQUEST");
     }
+    const candidate =
+      turn.duplicate === null
+        ? undefined
+        : await lockVisibleRequest(tx, turn, turn.duplicate.reference);
+    // The candidate was open when the model compared it. If a person closed it since, the message
+    // is about a problem that came back: it gets a request of its own. A follow-up stays with the
+    // request it names, even closed: a person then looks at it again. When the model is not sure, it
+    // gets its own request, linked to the one it named, for a person to decide.
+    const continues = isFollowUpType(turn.classification.type);
+    const duplicateOf =
+      candidate !== undefined &&
+      (isOpen(candidate.status) || continues) &&
+      isRequester(turn, candidate)
+        ? candidate
+        : undefined;
+    // Someone who writes again about the same problem gets their message in their own request.
+    if (
+      turn.duplicate !== null &&
+      duplicateOf !== undefined &&
+      turn.duplicate.confidence >= turn.reviewThreshold
+    ) {
+      await addToRequest(tx, turn, message, duplicateOf, {
+        reason: continues ? "FOLLOW_UP" : "DUPLICATE",
+        confidence: turn.duplicate.confidence,
+      });
+      return succeed({
+        request: await loadView(tx, duplicateOf.id),
+        created: false,
+        duplicate: true,
+      });
+    }
     // A verified sender can say which project they mean: the agent must ask instead of guessing.
     if (turn.actor.kind === "contact" && turn.project.status === "ambiguous") {
       return fail("PROJECT_AMBIGUOUS");
@@ -206,50 +281,12 @@ export function createRequest(
     if (!project.ok) {
       return project;
     }
-    const candidate =
-      turn.duplicate === null
-        ? undefined
-        : await lockVisibleRequest(tx, turn, turn.duplicate.reference);
-    // The candidate was open when the model compared it. If a person closed it since, the message
-    // is about a problem that came back: it gets a request of its own.
-    const duplicateOf = candidate !== undefined && isOpen(candidate.status) ? candidate : undefined;
-    // A confident duplicate gets the message instead of a second request about the same problem.
-    if (
-      turn.duplicate !== null &&
-      duplicateOf !== undefined &&
-      turn.duplicate.confidence >= turn.reviewThreshold
-    ) {
-      await tx
-        .update(messages)
-        .set({ requestId: duplicateOf.id })
-        .where(eq(messages.id, message.id));
-      await tx
-        .update(requests)
-        .set({ updatedAt: new Date() })
-        .where(eq(requests.id, duplicateOf.id));
-      await tx.insert(events).values({
-        requestId: duplicateOf.id,
-        type: "MESSAGE_ADDED",
-        actorType: "AGENT",
-        channel: message.channel,
-        messageId: message.id,
-        data: { reason: "DUPLICATE", confidence: turn.duplicate.confidence },
-      });
-      return succeed({
-        request: await loadView(tx, duplicateOf.id),
-        created: false,
-        duplicate: true,
-      });
-    }
-    const requestId = await insertRequest(
-      tx,
-      turn,
-      message,
-      project.value,
-      "NEW",
-      [],
-      duplicateOf?.id,
-    );
+    const requestId = await insertRequest(tx, turn, message, project.value, "NEW", {
+      // A person may have confirmed meanwhile that the candidate repeats another request.
+      duplicateOf: duplicateOf?.duplicateConfirmed
+        ? (duplicateOf.duplicateOfRequestId ?? undefined)
+        : duplicateOf?.id,
+    });
     return succeed({ request: await loadView(tx, requestId), created: true, duplicate: false });
   });
 }
@@ -259,6 +296,7 @@ export function createRequest(
 export function fileUnhandledMessage(
   db: Database,
   turn: ClassifiedTurn,
+  reason: "UNHANDLED" | "UNREADABLE" = "UNHANDLED",
 ): Promise<RequestView | undefined> {
   return db.transaction(async (tx) => {
     const message = await lockTurnMessage(tx, turn);
@@ -266,36 +304,227 @@ export function fileUnhandledMessage(
       return undefined;
     }
     const project = turn.project.status === "identified" ? turn.project.projectId : null;
-    const requestId = await insertRequest(tx, turn, message, project, "NEW", ["UNHANDLED"]);
+    const requestId = await insertRequest(tx, turn, message, project, "NEW", { reasons: [reason] });
     return loadView(tx, requestId);
   });
 }
 
-async function setStatus(
-  tx: Transaction,
-  requestId: string,
-  from: RequestStatus,
-  to: RequestStatus,
-  message: TurnMessage,
+// Someone who writes too much has their messages beyond the limit gathered for this long.
+const gatheringMs = 24 * 60 * 60 * 1000;
+
+const wasSentWith = (trust: Trust) => sql`exists (
+  select from ${events}
+  where ${events.requestId} = ${requests.id} and ${events.type} = 'CLASSIFIED'
+    and ${events.data} @> ${JSON.stringify({ trust })}::jsonb
+)`;
+
+// The open request of the same sender that a message beyond the limit joins: the one of its
+// conversation, or the one that gathers their messages of the day beyond the limit. An email may be
+// written under the name of someone else: it only joins those that were not verified either.
+async function requestToJoin(tx: Transaction, turn: Turn, message: TurnMessage, trust: Trust) {
+  const isProved = turn.actor.kind === "contact" || message.channel !== "EMAIL";
+  const [request] = await tx
+    .select({
+      id: requests.id,
+      status: requests.status,
+      needsReview: requests.needsReview,
+      isBeyondLimit,
+    })
+    .from(requests)
+    .innerJoin(messages, eq(messages.requestId, requests.id))
+    .where(
+      and(
+        eq(messages.channel, message.channel),
+        eq(messages.sender, message.sender),
+        turn.actor.kind === "contact"
+          ? eq(requests.requesterContactId, turn.actor.contactId)
+          : isNull(requests.requesterContactId),
+        inArray(requests.status, [...openStatuses]),
+        or(
+          isProved ? eq(messages.conversationId, message.conversationId) : undefined,
+          and(
+            gt(requests.createdAt, new Date(Date.now() - gatheringMs)),
+            isBeyondLimit,
+            wasSentWith(trust),
+          ),
+        ),
+      ),
+    )
+    .orderBy(desc(eq(messages.conversationId, message.conversationId)), desc(messages.receivedAt))
+    .limit(1)
+    .for("update", { of: requests });
+  return request;
+}
+
+// Files a message beyond the limit of its sender for a person, without the model. Those of one sender
+// are gathered in one request, so a flood does not hide the requests of everyone else.
+export function fileMessageBeyondLimit(
+  db: Database,
+  turn: ClassifiedTurn,
+  trust: Trust,
+  limit: MessageLimit,
 ): Promise<void> {
-  await tx.update(requests).set({ status: to }).where(eq(requests.id, requestId));
-  // The status changes by a fixed rule of the system, never by a choice of the model.
-  await tx.insert(events).values({
-    requestId,
-    type: "STATUS_CHANGED",
-    actorType: "SYSTEM",
-    channel: message.channel,
-    messageId: message.id,
-    data: { from, to },
+  return db.transaction(async (tx) => {
+    const message = await lockTurnMessage(tx, turn);
+    if (message.requestId !== null) {
+      return;
+    }
+    const joined = await requestToJoin(tx, turn, message, trust);
+    if (joined === undefined) {
+      const project = turn.project.status === "identified" ? turn.project.projectId : null;
+      await insertRequest(tx, turn, message, project, "NEW", {
+        reasons: ["TOO_MANY_MESSAGES"],
+        trust,
+        limit,
+      });
+      return;
+    }
+    const origin = {
+      requestId: joined.id,
+      actorType: "SYSTEM" as const,
+      channel: message.channel,
+      messageId: message.id,
+      data: { reason: "TOO_MANY_MESSAGES", limit },
+    };
+    await tx.update(messages).set({ requestId: joined.id }).where(eq(messages.id, message.id));
+    await tx.insert(events).values({ ...origin, type: "MESSAGE_ADDED" });
+    // The sender answered, as when the agent adds the message.
+    if (joined.status === "WAITING_FOR_INFO") {
+      await stopWaiting(tx, joined.id, message);
+    }
+    // Nothing else changes on a request that gathers a flood and waits for a person already: they
+    // could never close one that changes at each message.
+    if (joined.isBeyondLimit && joined.needsReview) {
+      return;
+    }
+    // A request that waits for another reason tells this one too: nobody read the message.
+    const reasons = joined.needsReview ? await reviewReasonsOf(tx, joined.id) : [];
+    await tx
+      .update(requests)
+      .set({ needsReview: true, updatedAt: new Date() })
+      .where(eq(requests.id, joined.id));
+    if (!reasons.includes("TOO_MANY_MESSAGES")) {
+      await tx.insert(events).values({ ...origin, type: "REVIEW_REQUESTED" });
+    }
   });
 }
 
+// Gives to a person a message whose handling failed for good, and returns its request, which its
+// sender is told about. The failure can come after the message was filed, such as when the model
+// stops before it writes its answer: that request then waits for a person too.
+export function fileFailedMessage(db: Database, turn: ClassifiedTurn): Promise<RequestView> {
+  return db.transaction(async (tx) => {
+    const message = await lockTurnMessage(tx, turn);
+    if (message.requestId === null) {
+      const project = turn.project.status === "identified" ? turn.project.projectId : null;
+      const requestId = await insertRequest(tx, turn, message, project, "NEW", {
+        reasons: ["UNHANDLED"],
+      });
+      return loadView(tx, requestId);
+    }
+    const requestId = message.requestId;
+    const [request] = await tx
+      .update(requests)
+      .set({ needsReview: true })
+      .where(eq(requests.id, requestId))
+      .returning({ status: requests.status });
+    // A question asked by the failed handling never reached the sender: nobody will answer it.
+    const [asked] = await tx
+      .select({ value: count() })
+      .from(events)
+      .where(and(eq(events.messageId, message.id), eq(events.type, "CLARIFICATION_REQUESTED")));
+    if (request?.status === "WAITING_FOR_INFO" && (asked?.value ?? 0) > 0) {
+      await stopWaiting(tx, requestId, message);
+    }
+    await tx.insert(events).values({
+      requestId,
+      type: "REVIEW_REQUESTED",
+      actorType: "SYSTEM",
+      channel: message.channel,
+      messageId: message.id,
+      data: { reason: "UNHANDLED" },
+    });
+    return loadView(tx, requestId);
+  });
+}
+
+// The status changes by a fixed rule of the system, never by a choice of the model.
+function setStatus(
+  tx: Transaction,
+  request: { id: string; status: RequestStatus },
+  to: RequestStatus,
+  message: TurnMessage,
+): Promise<void> {
+  return changeOwnStatus(tx, request, to, {
+    actorType: "SYSTEM",
+    channel: message.channel,
+    messageId: message.id,
+  });
+}
+
+// The sender of a request that waited for them answered: it waits for the team again, or follows
+// its original again when it is a confirmed duplicate. Returns its new status.
+async function stopWaiting(
+  tx: Transaction,
+  requestId: string,
+  message: TurnMessage,
+): Promise<RequestStatus> {
+  const original = alias(requests, "original");
+  const [followed] = await tx
+    .select({ status: original.status })
+    .from(requests)
+    .innerJoin(original, eq(original.id, requests.duplicateOfRequestId))
+    .where(and(eq(requests.id, requestId), requests.duplicateConfirmed));
+  const to = followed === undefined ? "NEW" : followedStatus(followed.status, "NEW");
+  await setStatus(tx, { id: requestId, status: "WAITING_FOR_INFO" }, to, message);
+  return to;
+}
+
+// Files the message in an existing request, whatever tool the agent chose for it. When it comes from the
+// person who made the request, it answers what the request waited for.
+async function addToRequest(
+  tx: Transaction,
+  turn: Turn,
+  message: TurnMessage,
+  request: RequestRow,
+  data: Record<string, unknown> = {},
+): Promise<void> {
+  if (!isRequester(turn, request)) {
+    await joinRequest(tx, message, request, data);
+    return;
+  }
+  const status =
+    request.status === "WAITING_FOR_INFO"
+      ? await stopWaiting(tx, request.id, message)
+      : request.status;
+  // When they name the project of a request filed without one, such as in the answer to a question, the
+  // request gets it, by the same rules that identify a new request's.
+  const named = turn.project.status === "identified" ? turn.project.projectId : undefined;
+  if (
+    request.projectId === null &&
+    named !== undefined &&
+    assignableProjectIds(turn).includes(named)
+  ) {
+    await tx.update(requests).set({ projectId: named }).where(eq(requests.id, request.id));
+    const { projectKey } = await loadView(tx, request.id);
+    await tx.insert(events).values({
+      requestId: request.id,
+      type: "UPDATED",
+      actorType: "SYSTEM",
+      channel: message.channel,
+      messageId: message.id,
+      data: { changes: { projectKey: { from: null, to: projectKey } } },
+    });
+  }
+  await joinRequest(tx, message, { ...request, status }, data);
+}
+
 // Records that the agent asks the sender for details: on the request of the message, or on a new
-// request filed for it. The request waits for the answer, and for a person if no answer comes.
+// request filed for it. The request waits for the answer, and for a person if no answer comes. One
+// that is over stays so: a person decides whether it starts again, not a question of the model.
 export function requestClarification(
   db: Database,
   turn: ClassifiedTurn,
-  input: RequestClarificationInput,
 ): Promise<Result<RequestView, "CLARIFICATION_LIMIT">> {
   return db.transaction(async (tx) => {
     const message = await lockTurnMessage(tx, turn);
@@ -316,10 +545,18 @@ export function requestClarification(
         .where(and(eq(events.requestId, requestId), eq(events.type, "CLARIFICATION_REQUESTED")));
       if ((asked?.value ?? 0) >= maxClarifications) {
         await tx.update(requests).set({ needsReview: true }).where(eq(requests.id, requestId));
+        await tx.insert(events).values({
+          requestId,
+          type: "REVIEW_REQUESTED",
+          actorType: "SYSTEM",
+          channel: message.channel,
+          messageId: message.id,
+          data: { reason: "CLARIFICATION_LIMIT" },
+        });
         return fail("CLARIFICATION_LIMIT");
       }
-      if (request !== undefined && request.status !== "WAITING_FOR_INFO") {
-        await setStatus(tx, requestId, request.status, "WAITING_FOR_INFO", message);
+      if (request !== undefined && isOpen(request.status)) {
+        await setStatus(tx, { id: requestId, status: request.status }, "WAITING_FOR_INFO", message);
       }
       await tx.update(requests).set({ needsReview: true }).where(eq(requests.id, requestId));
     }
@@ -329,7 +566,7 @@ export function requestClarification(
       actorType: "AGENT",
       channel: message.channel,
       messageId: message.id,
-      data: { question: input.question },
+      // Not the question: code may still replace it. The conversation keeps the one that was sent.
     });
     return succeed(await loadView(tx, requestId));
   });
@@ -343,36 +580,37 @@ const followUpTypes = new Set<ClassifiedTurn["classification"]["type"]>([
 ]);
 
 // The request a message without one belongs to, for the question it passes to the team: the
-// request it names, the request of its conversation when it follows up on it, or else a new
-// request filed for it. Undefined when it names a request the sender cannot reach.
+// request it names, the request of its conversation or the one the classifier found when it follows up
+// on it, or else a new request filed for it. Undefined when it names a request the sender cannot reach.
 async function requestForQuestion(
   tx: Transaction,
   turn: ClassifiedTurn,
   message: TurnMessage,
   reference: string | undefined,
 ): Promise<string | undefined> {
-  let existingId: string | undefined;
+  let existing: RequestRow | undefined;
   if (reference !== undefined) {
-    existingId = (await lockVisibleRequest(tx, turn, reference))?.id;
-    if (existingId === undefined) {
+    existing = await lockVisibleRequest(tx, turn, reference);
+    if (existing === undefined) {
       return undefined;
     }
   } else if (followUpTypes.has(turn.classification.type)) {
-    existingId = await findConversationRequestId(tx, turn);
+    const id = await findConversationRequestId(tx, turn);
+    [existing] =
+      id === undefined
+        ? []
+        : await tx.select().from(requests).where(eq(requests.id, id)).for("update");
+    const followed = followedReference(turn);
+    if (existing === undefined && followed !== undefined) {
+      existing = await lockVisibleRequest(tx, turn, followed);
+    }
   }
-  if (existingId === undefined) {
+  if (existing === undefined) {
     const project = turn.project.status === "identified" ? turn.project.projectId : null;
-    return insertRequest(tx, turn, message, project, "NEW", ["QUESTION_FOR_TEAM"]);
+    return insertRequest(tx, turn, message, project, "NEW", { reasons: ["QUESTION_FOR_TEAM"] });
   }
-  await tx.update(messages).set({ requestId: existingId }).where(eq(messages.id, message.id));
-  await tx.insert(events).values({
-    requestId: existingId,
-    type: "MESSAGE_ADDED",
-    actorType: "AGENT",
-    channel: message.channel,
-    messageId: message.id,
-  });
-  return existingId;
+  await addToRequest(tx, turn, message, existing);
+  return existing.id;
 }
 
 // Passes a question or a wish of the sender that the agent cannot answer to the team: on the
@@ -394,7 +632,13 @@ export function forwardToTeam(
     const [forwarded] = await tx
       .select({ value: count() })
       .from(events)
-      .where(and(eq(events.messageId, message.id), eq(events.type, "REVIEW_REQUESTED")));
+      .where(
+        and(
+          eq(events.messageId, message.id),
+          eq(events.type, "REVIEW_REQUESTED"),
+          sql`${events.data} ? 'question'`,
+        ),
+      );
     if ((forwarded?.value ?? 0) > 0) {
       return succeed(await loadView(tx, requestId));
     }
@@ -411,7 +655,6 @@ export function forwardToTeam(
   });
 }
 
-type RequestRow = typeof requests.$inferSelect;
 type EditableField = "type" | "priority" | "title" | "summary" | "description";
 const editableFields: EditableField[] = ["type", "priority", "title", "summary", "description"];
 
@@ -432,7 +675,7 @@ export function updateRequest(
     }
     // A sender changes only the requests they made: a colleague of the same project, or text that
     // another person wrote and the model read, cannot rewrite theirs.
-    if (turn.actor.kind !== "contact" || request.requesterContactId !== turn.actor.contactId) {
+    if (!isRequester(turn, request)) {
       return fail("NOT_REQUESTER");
     }
 
@@ -498,42 +741,7 @@ export function addMessageToRequest(
       return fail("MESSAGE_ALREADY_LINKED");
     }
 
-    await tx.update(messages).set({ requestId: request.id }).where(eq(messages.id, message.id));
-    // Touching the request moves it up in the lists sorted by last activity.
-    await tx.update(requests).set({ updatedAt: new Date() }).where(eq(requests.id, request.id));
-    // The answer of the requester to a clarification puts the request back in the queue.
-    const isRequester =
-      turn.actor.kind === "contact" && turn.actor.contactId === request.requesterContactId;
-    if (request.status === "WAITING_FOR_INFO" && isRequester) {
-      await setStatus(tx, request.id, "WAITING_FOR_INFO", "NEW", message);
-    }
-    // When the requester names the project of a request filed without one, such as in the answer
-    // to a clarification, the request gets it, by the same rules that identify a new request's.
-    const named = turn.project.status === "identified" ? turn.project.projectId : undefined;
-    if (
-      isRequester &&
-      request.projectId === null &&
-      named !== undefined &&
-      assignableProjectIds(turn).includes(named)
-    ) {
-      await tx.update(requests).set({ projectId: named }).where(eq(requests.id, request.id));
-      const projectKey = (await loadView(tx, request.id)).projectKey;
-      await tx.insert(events).values({
-        requestId: request.id,
-        type: "UPDATED",
-        actorType: "SYSTEM",
-        channel: message.channel,
-        messageId: message.id,
-        data: { changes: { projectKey: { from: null, to: projectKey } } },
-      });
-    }
-    await tx.insert(events).values({
-      requestId: request.id,
-      type: "MESSAGE_ADDED",
-      actorType: "AGENT",
-      channel: message.channel,
-      messageId: message.id,
-    });
+    await addToRequest(tx, turn, message, request);
     return succeed(await loadView(tx, request.id));
   });
 }

@@ -21,6 +21,7 @@
     "email-reply-parser": "catalog:",
     "hono": "catalog:",
     "imapflow": "catalog:",
+    "mailauth": "catalog:",
     "nodemailer": "catalog:",
     "postal-mime": "catalog:",
     "zod": "catalog:"

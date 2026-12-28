@@ -3,7 +3,12 @@ import { fileURLToPath } from "node:url";
 
 import type { TestProject } from "vitest/node";
 
-import { loadAppDatabaseEnv, loadServerDatabaseEnv, loadTestDatabaseEnv } from "../src/env.ts";
+import {
+  loadAppDatabaseEnv,
+  loadPurgeDatabaseEnv,
+  loadServerDatabaseEnv,
+  loadTestDatabaseEnv,
+} from "../src/env.ts";
 import {
   asRole,
   createDatabaseIfMissing,
@@ -20,6 +25,7 @@ export default async function setup(project: TestProject): Promise<void> {
   const { TEST_DATABASE_URL } = loadTestDatabaseEnv();
   const { APP_DATABASE_URL } = loadAppDatabaseEnv();
   const { SERVER_DATABASE_URL } = loadServerDatabaseEnv();
+  const { PURGE_DATABASE_URL } = loadPurgeDatabaseEnv();
   // The tests empty every table, so they only run on a database whose name marks it as disposable.
   try {
     disposableDatabaseName(TEST_DATABASE_URL);
@@ -37,8 +43,14 @@ export default async function setup(project: TestProject): Promise<void> {
     });
   }
 
-  await prepareDatabase(TEST_DATABASE_URL, APP_DATABASE_URL, SERVER_DATABASE_URL);
+  await prepareDatabase(
+    TEST_DATABASE_URL,
+    APP_DATABASE_URL,
+    SERVER_DATABASE_URL,
+    PURGE_DATABASE_URL,
+  );
   project.provide("testDatabaseUrl", TEST_DATABASE_URL);
   project.provide("testAppDatabaseUrl", asRole(TEST_DATABASE_URL, APP_DATABASE_URL));
   project.provide("testServerDatabaseUrl", asRole(TEST_DATABASE_URL, SERVER_DATABASE_URL));
+  project.provide("testPurgeDatabaseUrl", asRole(TEST_DATABASE_URL, PURGE_DATABASE_URL));
 }

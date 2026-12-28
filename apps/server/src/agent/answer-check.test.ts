@@ -11,6 +11,7 @@ const context: AnswerContext = {
   knownReferences: new Set([6]),
   forwarded: false,
   inProgress: false,
+  linkSources: [],
 };
 
 describe("answerProblems", () => {
@@ -32,6 +33,18 @@ describe("answerProblems", () => {
     expect(answerProblems("Voir REQ-6 et REQ-0042.", context)).toEqual([
       expect.stringContaining("REQ-0042"),
     ]);
+  });
+
+  it("refuses a link that none of its sources gives", () => {
+    const answer = "La marche à suivre est sur https://aide.example/compte.";
+
+    expect(answerProblems(answer, context)).toEqual([
+      expect.stringContaining("aide.example/compte"),
+    ]);
+    expect(answerProblems(answer, { ...context, linkSources: [answer] })).toEqual([]);
+    // Its words are not those of the answer: this one looks like the name of a tool.
+    const link = "Voir https://aide.example/mon_compte.";
+    expect(answerProblems(link, { ...context, linkSources: [link] })).toEqual([]);
   });
 
   it("refuses codes, tool names and the words of the instructions", () => {
@@ -76,6 +89,17 @@ describe("answerProblems", () => {
       "Ils vont corriger le bouton.",
       "Un développeur vous recontactera.",
       "L’équipe technique va examiner ce dysfonctionnement.",
+      "Le problème sera corrigé.",
+      "Il sera bientôt résolu, puis fermé.",
+      "Les boutons seront modifiés",
+      "La demande sera corrige\u0301e.",
+      "Vous serez\u00A0informé dès qu'elle avance.",
+      "Le problème sera réglé demain.",
+      "Votre demande sera étudiée.",
+      "Elle sera prise en charge.",
+      "Vous recevrez une réponse.",
+      "Une personne vous rappellera.",
+      "Nous\nallons corriger cela.",
     ]) {
       expect(answerProblems(answer, context)).toHaveLength(1);
     }
@@ -85,6 +109,8 @@ describe("answerProblems", () => {
     for (const answer of [
       "Je n'ai pas cette information : votre question est transmise à l'équipe.",
       "Je passe votre demande à l'équipe.",
+      "Votre message est transféré à une personne.",
+      "Votre message est relayé.",
     ]) {
       expect(answerProblems(answer, context)).toHaveLength(1);
       expect(answerProblems(answer, { ...context, forwarded: true })).toEqual([]);
@@ -117,6 +143,9 @@ describe("answerProblems", () => {
       "Le système n'enregistre ni date prévue ni personne en charge pour cette demande.",
       "Elle a été classée en priorité haute automatiquement, à sa création.",
       "Votre requête REQ-0006 a été notée.",
+      "Une demande qui paraît proche existe : REQ-0006.",
+      "Le problème a été corrigé.",
+      "Vous recevrez un lien par e-mail, et vous aurez besoin de votre mot de passe.",
     ]) {
       expect(answerProblems(answer, context)).toEqual([]);
     }
@@ -128,6 +157,19 @@ describe("toPlainText", () => {
     expect(toPlainText("## Statut\n- **REQ-0006** : `nouvelle`\n__fin__")).toBe(
       "Statut\n- REQ-0006 : nouvelle\nfin",
     );
+  });
+
+  it("removes a mark around a word, which would hide it from the check, and no other", () => {
+    expect(toPlainText("Le problème sera *corrigé*, puis _fermé_.")).toBe(
+      "Le problème sera corrigé, puis fermé.",
+    );
+    for (const text of [
+      "2 * 3 * 4",
+      "https://aide.example/_a_/mon_compte_client",
+      "* un\n* deux",
+    ]) {
+      expect(toPlainText(text)).toBe(text);
+    }
   });
 
   it("removes the marks of other people's text that the model copied", () => {

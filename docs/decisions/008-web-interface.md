@@ -30,9 +30,25 @@ An account belongs to a contact (`staff_accounts`), so the history names the per
 
 - Passwords have at least 15 characters (NIST SP 800-63B, for a password used alone). They are stored as Argon2id hashes with the minimum OWASP parameters (19 MiB, 2 passes, 1 lane), computed by Node.js itself (`crypto.argon2`, added in Node.js 24.7). No dependency is added.
 - An unknown email and a wrong password get the same answer, in the same time, so the answer does not tell which emails have an account.
-- After 5 failures for an email, signing in with it is refused for 15 minutes.
+- After 5 failures for an email, signing in with it is refused for 15 minutes, except from the browsers that already signed in to this account (see below).
 - A session is a 256-bit random token (OWASP asks for at least 64 bits of entropy) in a cookie that is `HttpOnly`, `Secure` and `SameSite=Lax`. Only its SHA-256 hash is stored, so a copy of the database does not give access. A session ends after 8 hours, the upper bound OWASP gives for a full-day office application, or when the person signs out. The application role cannot delete rows, so signing out marks the session as revoked.
 - A disabled account cannot sign in, and its open sessions stop working.
+- The last administrator cannot be disabled or become a member, from the pages or with `pnpm staff:add`: nobody could manage the accounts any more.
+
+### A stranger who fails on purpose
+
+A limit for each account stops guessing, but anyone who knows the email of an administrator could fail 5 times every 15 minutes and keep them out.
+
+| Option                                                                  | Assessment                                                                                                                                             |
+| ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Count by account and network address together                           | A stranger with many addresses gets as many attempts as they want: OWASP asks to count by account                                                      |
+| A CAPTCHA after a few failures                                          | An outside service that sees the team sign in, and OWASP calls it a complement only                                                                    |
+| Remember a known browser with a signed cookie                           | One more secret to create, keep and replace                                                                                                            |
+| **Remember a known browser with a cookie checked against its sessions** | **Chosen.** The protocol of the OWASP device cookies, without a new secret or table: the database already keeps each session for a month after its end |
+
+A browser that signs in keeps the hash of its session token for 30 days, in a cookie of its own (`__Host-device`, `HttpOnly`, `Secure`). It opens nothing: it only shows that this browser signed in to this account. Such a browser has 5 attempts of its own in 15 minutes, whatever strangers do, even from its network address, and all the known browsers of an account sign in at most 30 times in 15 minutes. A new password forgets them, since one may be the browser of someone who knew the old one. A disabled account has no known browser; when it is enabled again, its browsers are known again, until a new password. All the other browsers share the 5 attempts of the account. The password that a signed-in person gives again to confirm an action is counted apart too, so strangers cannot stop them from acting.
+
+During such an attack, a person who signs in from a new browser, from one unused for 30 days, or for the first time after a new password, still waits. A browser remembers the last account that signed in only: on a shared computer, the others wait too.
 
 Browsers keep `Secure` cookies over HTTPS. Over plain HTTP, Chrome and Firefox keep them on `localhost` only, and Safari never does (MDN): checked with Chrome 155 on `http://127.0.0.1`. Locally, the interface is therefore used with Chrome or Firefox. It listens on this machine only by default, and must only be opened to the network behind HTTPS.
 
@@ -48,8 +64,10 @@ Browsers keep `Secure` cookies over HTTPS. Over plain HTTP, Chrome and Firefox k
 - The list of requests, a page of 50 at a time, with a search and filters by project, status, type, source and review. As in the search box of a website, the results follow what is typed, a quarter of a second after the last key, and each filter applies as soon as it is chosen: only the results are replaced, so the search field keeps what is being typed. Without JavaScript, a button applies them.
 - The search finds each word typed in the reference, title, summary, description or requester, even as a part of a word, whatever its accents and case: "paie" finds "Paiement", "echec" finds "échec", and "0013" finds REQ-0013. It also finds French words in other forms, such as "factures" for "facture". The requests whose words match best come first, then the titles closest to the search.
 - The review queue, oldest first, with the reasons of each review.
-- The page of a request: its fields, the requester and their organization, the confidence of the agent, a possible duplicate, the messages with their attachments and the answers of the agent, and the full history, with the person behind each human action.
-- Three actions, each recorded in the history as done by the signed-in person: validate a request with corrections (type, priority, project, status), change its status, mark it as a duplicate of another request.
+- The page of a request: its fields, the requester and their organization, the confidence of the agent, the other requests about the same problem, the messages with their attachments and the answers of the agent, and the full history, with the person behind each human action. The messages are shown 50 at a time, the latest first, since a flood can gather thousands of them in one request.
+- The actions on a request, each recorded in the history as done by the signed-in person: validate it with corrections (type, priority, project, status), change its status, say that it is a duplicate of another request or that it is not one, and move a message filed in the wrong request. The status of a confirmed duplicate is changed on its original.
+- One line in the list for a problem that several people reported, with their number. The confirmed duplicates are found by a search, or from the page of the original.
+- At the end of the review queue, two buttons that close the requests that only gather messages beyond a limit ([decision 007](007-duplicates-and-reliability.md#messages-given-to-the-model)), up to 1000 at once: those of the senders whose address is proved and who wrote too much, and all the others, with a warning. Those that changed since the page was opened stay.
 
 Members of the team see every request: the access rule of decision 003 protects the requests from senders, not from the team.
 
@@ -58,7 +76,7 @@ To show the answers of the agent, which are stored in the conversation, a reques
 ## Consequences
 
 - One more process to start, `pnpm web`, next to the agent server.
-- The sign-in limit is kept in memory: a restart clears it, and it tracks at most 10,000 emails, dropping the oldest. It is enough for one process. Several processes would need a shared store.
+- The sign-in limit is kept in memory: a restart clears it, and it tracks at most 10,000 emails, dropping the oldest that is not locked. It is enough for one process. Several processes would need a shared store.
 - Slack answers sent before this change are not tied to their message, and are not shown on the request page.
 - The workspace tests now run one package after the other, since the server and the interface share the test database.
 
@@ -66,6 +84,6 @@ To show the answers of the agent, which are stored in the conversation, a reques
 
 - [Hono `html` helper](https://hono.dev/docs/helpers/html), [CSRF middleware](https://hono.dev/docs/middleware/builtin/csrf), [Secure Headers middleware](https://hono.dev/docs/middleware/builtin/secure-headers), [Cookie helper](https://hono.dev/docs/helpers/cookie)
 - [Node.js 26 `crypto.argon2`](https://nodejs.org/docs/latest-v26.x/api/crypto.html#cryptoargon2algorithm-parameters-callback)
-- [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html), [Session Management Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html), [Authentication Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html), [Cross-Site Request Forgery Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html)
+- [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html), [Session Management Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html), [Authentication Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html), [Slow Down Online Guessing Attacks with Device Cookies](https://owasp.org/www-community/Slow_Down_Online_Guessing_Attacks_with_Device_Cookies), [Cross-Site Request Forgery Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html)
 - [NIST SP 800-63B-4, section 3.1.1.2, password length](https://pages.nist.gov/800-63-4/sp800-63b.html)
 - [MDN, Using HTTP cookies: `Secure` and localhost](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Cookies)

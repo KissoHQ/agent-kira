@@ -81,7 +81,6 @@ export const searchRequestsInput = z.object({
 });
 
 export type CreateRequestInput = z.infer<typeof createRequestInput>;
-export type RequestClarificationInput = z.infer<typeof requestClarificationInput>;
 export type ForwardToTeamInput = z.infer<typeof forwardToTeamInput>;
 export type UpdateRequestInput = z.infer<typeof updateRequestInput>;
 export type RequestReferenceInput = z.infer<typeof requestReferenceInput>;

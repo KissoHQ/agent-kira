@@ -2,6 +2,7 @@ export {
   connectDatabase,
   type Database,
   type DatabaseConnection,
+  isRefusedData,
   pingDatabase,
   type Transaction,
 } from "./db/client.ts";
@@ -12,6 +13,7 @@ export {
   type Classification,
   type ClassificationInput,
   type Classifier,
+  type ClassifierAnswer,
 } from "./classification/classifier.ts";
 export {
   createDuplicateJudge,
@@ -19,13 +21,20 @@ export {
   type DuplicateJudge,
   type DuplicateJudgement,
 } from "./classification/duplicate-judge.ts";
-export { type ChatModelOptions, type ModelProvider } from "./classification/model.ts";
-export { defaultOpenAIBaseUrl } from "./classification/openai.ts";
+export {
+  type ChatModelOptions,
+  contextTokensOf,
+  type ModelProvider,
+} from "./classification/model.ts";
+export { replaceLinks, unknownLinks, withoutContacts } from "./links.ts";
+export { defaultOpenAIBaseUrl, reasoningEffortOf, storageOf } from "./classification/openai.ts";
 export { requestPriorityDefinitions, requestTypeDefinitions } from "./classification/taxonomy.ts";
 export {
   agentPassword,
+  parseEnv,
   timeoutSeconds,
   loadAppDatabaseEnv,
+  loadPurgeDatabaseEnv,
   loadServerDatabaseEnv,
   loadChatModel,
   loadClassifierEnv,
@@ -33,6 +42,9 @@ export {
   ollamaBaseUrl,
   loadDatabaseEnv,
   loadEmbeddingModel,
+  defaultTimeZone,
+  originOnly,
+  timeZone,
   type AppDatabaseEnv,
   type ChatModel,
   type ClassifierEnv,
@@ -43,6 +55,7 @@ export {
   articleInput,
   knowledgeResultCount,
   saveArticle,
+  knowledgeLengthOf,
   searchKnowledge,
   type ArticleInput,
   type KnowledgeHit,
@@ -58,8 +71,11 @@ export {
 export {
   classifyTurn,
   conversationContext,
+  followedReference,
+  isFollowUpType,
   isNotARequest,
   reviewReasons,
+  textlessTurn,
   unclassifiedTurn,
   type ClassifiedTurn,
   type PossibleDuplicate,
@@ -68,6 +84,8 @@ export {
 export {
   addMessageToRequest,
   createRequest,
+  fileFailedMessage,
+  fileMessageBeyondLimit,
   fileUnhandledMessage,
   forwardToTeam,
   maxClarifications,
@@ -93,6 +111,8 @@ export {
 } from "./requests/queries.ts";
 export { formatReference, parseReference } from "./requests/reference.ts";
 export {
+  dedicatedAddresses,
+  projectsByAddress,
   prepareTurn,
   type Actor,
   type ProjectIdentification,
@@ -100,9 +120,13 @@ export {
   type Turn,
   type TurnInput,
 } from "./requests/turn.ts";
+export type { MessageLimit } from "./requests/review-reasons.ts";
 export type { RequestView, Result } from "./requests/views.ts";
 export { wrapUntrusted } from "./untrusted.ts";
+export { patientFetch } from "./classification/patient-fetch.ts";
 export {
+  cutText,
+  unreadableSender,
   conversationOfMessage,
   storeInboundMessage,
   storeOutboundMessage,
@@ -111,20 +135,24 @@ export {
 } from "./messages/inbox.ts";
 export {
   conversationOrigin,
-  conversationSenderDomains,
+  conversationSenders,
   hasWrittenIn,
   readConversation,
   type ConversationThread,
 } from "./messages/conversation.ts";
 export {
+  countAttempt,
+  forgetAttempt,
+  emailSourceOf,
   handledAtOf,
   listPendingReplies,
   listUnhandledMessages,
   markHandled,
   markReplySent,
+  type MessageToResume,
+  messageToResume,
   type PendingReply,
   maxHandlingAttempts,
-  recordFailedAttempt,
   requestReferenceOf,
   type UnhandledMessage,
 } from "./messages/handling.ts";
@@ -133,16 +161,33 @@ export {
   type MailboxCursor,
   saveMailboxCursor,
 } from "./messages/mailbox-cursor.ts";
-export { assessDuplicate, findDuplicateCandidates } from "./requests/duplicates.ts";
+export {
+  getSlackCursor,
+  isKnownSlackMember,
+  listSlackThreads,
+  saveSlackCursor,
+  type SlackThread,
+} from "./messages/slack-cursor.ts";
+export { assessDuplicate, linkSimilarRequest } from "./requests/duplicates.ts";
 export {
   listReviewQueue,
   reviewPageSize,
   type ReviewQueuePage,
+  closeGathered,
+  closedAtOnce,
+  countGathered,
+  type GatheredCounts,
   markDuplicate,
   markDuplicateInput,
+  moveMessage,
+  moveMessageInput,
+  rejectDuplicate,
+  rejectDuplicateInput,
   reviewRequest,
   reviewRequestInput,
   type MarkDuplicateInput,
+  type MoveMessageInput,
+  type RejectDuplicateInput,
   type ReviewItem,
   type Reviewer,
   type ReviewRequestInput,
@@ -152,6 +197,8 @@ export {
   changeStatusInput,
   consolePageSize,
   getRequestRecord,
+  recordEvents,
+  recordMessages,
   getStoredAttachment,
   listProjects,
   listRequests,
@@ -183,14 +230,18 @@ export {
 export {
   closeSession,
   closeSessionsOf,
+  deviceLifetimeMs,
+  deviceOf,
   findSession,
+  isKnownDevice,
   openSession,
   sessionDurationMs,
   sessionIdleMs,
 } from "./staff/sessions.ts";
-export { worksOnProjectByEmail } from "./contacts/membership.ts";
+export { isContactEmail, worksOnProjectByEmail } from "./contacts/membership.ts";
 export { addressKey } from "./limits/address-key.ts";
 export { cachedCheck, readinessCheckPeriodMs } from "./limits/cached-check.ts";
+export { closeServer, keepAliveBehindProxyMs } from "./limits/http-server.ts";
 export { type Admission, createRateLimiter, type RateLimit } from "./limits/rate-limiter.ts";
 export {
   addChannelLink,
@@ -232,6 +283,13 @@ export {
   type StoredFileRow,
   type StoredFiles,
 } from "./admin/files.ts";
+export {
+  listModelAlerts,
+  saveModelEnd,
+  type ModelAlert,
+  type ModelEnd,
+  type ModelUse,
+} from "./admin/model-ends.ts";
 export { modelContextTokens, ollamaHeaders } from "./classification/ollama.ts";
 export { explainForModel } from "./agent/explain.ts";
 export {
@@ -247,4 +305,5 @@ export {
   type AgentTurnRequest,
   type AgentTurnResult,
 } from "./agent/protocol.ts";
+export { describeError, describeFailure } from "./describe-error.ts";
 export { isToolOutcome, type ToolOutcome } from "./agent/tool-outcome.ts";

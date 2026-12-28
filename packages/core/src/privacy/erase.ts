@@ -7,11 +7,15 @@ import {
   contacts,
   conversations,
   events,
+  filesToDelete,
   messages,
+  requestEmbeddings,
   requests,
   staffAccounts,
 } from "../db/schema.ts";
+import { unreadableSender } from "../messages/inbox.ts";
 import { fail, type Result, succeed } from "../requests/views.ts";
+import { endedSessionRetentionMs } from "../staff/sessions.ts";
 
 // Erasing the personal data of a person who asks for it (GDPR, article 17). Nothing is deleted
 // that the history needs: what the person wrote and who they are is replaced, so the requests keep
@@ -44,13 +48,23 @@ export type PersonInput = z.output<typeof personInput>;
 export interface Erasure {
   contact: boolean;
   messages: number;
+  // Among them, the emails that could not be read and say they come from the person.
+  unreadable: number;
   answers: number;
   requests: number;
   events: number;
   attachments: number;
-  // Files the widget stored for the person, to delete from the attachments folder.
+  // Files the widget stored for the person, to delete from the attachments folder, and listed for it.
   storageRefs: string[];
 }
+
+// The whole addresses of a text, so the one of a person is not found inside another one. Some mail
+// clients write one between apostrophes.
+const addressesIn = (text: string): string[] =>
+  (text.toLowerCase().match(/[^\s<>()[\]",;:]+@[^\s<>()[\]",;:]+/g) ?? []).flatMap((address) => [
+    address,
+    address.replace(/^'(.*)'$/, "$1"),
+  ]);
 
 // What an erasure removes, read and written in one transaction. With apply false, nothing is
 // written, so the team sees first what the erasure will touch.
@@ -75,6 +89,46 @@ export async function erasePerson(
       return fail("STAFF_ACCOUNT");
     }
 
+    // Their address is not proved, and only the text holds it.
+    const unreadable =
+      person.email === undefined
+        ? []
+        : await tx
+            .select({ id: messages.id, bodyText: messages.bodyText })
+            .from(messages)
+            .where(
+              and(
+                eq(messages.channel, "EMAIL"),
+                eq(messages.sender, unreadableSender),
+                sql`strpos(lower(${messages.bodyText}), ${identity}) > 0`,
+              ),
+            );
+    const unreadableIds = unreadable
+      .filter(({ bodyText }) => addressesIn(bodyText).includes(identity))
+      .map(({ id }) => id);
+
+    const byPerson = and(
+      eq(messages.direction, "INBOUND"),
+      or(
+        eq(messages.sender, identity),
+        contact && eq(messages.authorContactId, contact.id),
+        inArray(messages.id, unreadableIds),
+      ),
+    );
+    // Before the messages, as when one is stored: locked the other way round, the two could wait for
+    // each other, and one would be given up. A conversation that starts meanwhile comes after the
+    // erasure.
+    const locked = await tx
+      .select({ id: conversations.id })
+      .from(conversations)
+      .where(
+        inArray(
+          conversations.id,
+          tx.select({ id: messages.conversationId }).from(messages).where(byPerson),
+        ),
+      )
+      .orderBy(conversations.id)
+      .for("update");
     // Locked, so an agent handling one of them waits for the erasure, then finds it closed.
     const written = await tx
       .select({
@@ -85,10 +139,11 @@ export async function erasePerson(
       .from(messages)
       .where(
         and(
-          eq(messages.direction, "INBOUND"),
-          contact === undefined
-            ? eq(messages.sender, identity)
-            : or(eq(messages.sender, identity), eq(messages.authorContactId, contact.id)),
+          byPerson,
+          inArray(
+            messages.conversationId,
+            locked.map(({ id }) => id),
+          ),
         ),
       )
       .for("update");
@@ -146,6 +201,7 @@ export async function erasePerson(
     const erasure: Erasure = {
       contact: contact !== undefined,
       messages: written.length,
+      unreadable: unreadableIds.length,
       answers: answers.length,
       requests: requestIds.length,
       events: touchedEvents.length,
@@ -193,6 +249,12 @@ export async function erasePerson(
           ),
         );
     }
+    if (erasure.storageRefs.length > 0) {
+      await tx
+        .insert(filesToDelete)
+        .values(erasure.storageRefs.map((storageRef) => ({ storageRef })))
+        .onConflictDoNothing();
+    }
     if (files.length > 0) {
       await tx.delete(attachments).where(
         inArray(
@@ -202,10 +264,20 @@ export async function erasePerson(
       );
     }
     if (requestIds.length > 0) {
+      // Locked in the order of their numbers, as everywhere, so two actions cannot block each other.
+      await tx
+        .select({ id: requests.id })
+        .from(requests)
+        .where(inArray(requests.id, requestIds))
+        .orderBy(requests.number)
+        .for("update");
       await tx
         .update(requests)
         .set({ title: erasedTitle, summary: null, description: null })
         .where(inArray(requests.id, requestIds));
+      // The meaning of a text is computed from it: it goes with it. After the text, so one computed
+      // meanwhile is either deleted here or refused.
+      await tx.delete(requestEmbeddings).where(inArray(requestEmbeddings.requestId, requestIds));
     }
     if (touchedEvents.length > 0) {
       // Removes the texts kept in the details: a title, a question, and changed texts.
@@ -247,28 +319,19 @@ export interface Purge {
 // answers sent long ago, which name their recipient. Their text stays, so the requests keep their
 // messages.
 export async function purgeOldData(
-  ownerDb: Database,
+  purgeDb: Database,
   options: { sourceRetentionDays: number; now?: Date },
 ): Promise<Purge> {
   const now = options.now ?? new Date();
-  const monthAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+  const sessionLimit = new Date(now.getTime() - endedSessionRetentionMs);
   const sourceLimit = new Date(now.getTime() - options.sourceRetentionDays * 24 * 60 * 60 * 1000);
-  return ownerDb.transaction(async (tx) => {
+  return purgeDb.transaction(async (tx) => {
     const sessions = await tx.execute(
-      sql`delete from staff_sessions where expires_at < ${monthAgo} or revoked_at < ${monthAgo}`,
+      sql`delete from staff_sessions where expires_at < ${sessionLimit} or revoked_at < ${sessionLimit}`,
     );
-    const sources = await tx
-      .update(messages)
-      .set({ raw: {} })
-      .where(
-        and(
-          or(eq(messages.direction, "OUTBOUND"), isNotNull(messages.handledAt)),
-          sql`${messages.pendingReply} is null`,
-          sql`${messages.receivedAt} < ${sourceLimit}`,
-          sql`${messages.raw} <> '{}'::jsonb`,
-        ),
-      )
-      .returning({ id: messages.id });
-    return { sessions: sessions.rowCount ?? 0, sources: sources.length };
+    const sources = await tx.execute<{ emptied: number }>(
+      sql`select empty_message_sources(${sourceLimit}) as emptied`,
+    );
+    return { sessions: sessions.rowCount ?? 0, sources: sources.rows[0]?.emptied ?? 0 };
   });
 }

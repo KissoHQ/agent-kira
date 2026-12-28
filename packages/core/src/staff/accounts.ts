@@ -36,16 +36,32 @@ export interface StaffMember {
   role: StaffRole;
 }
 
+// What a new password changes on an account.
+const withPassword = (passwordHash: string) => ({ passwordHash, passwordChangedAt: sql`now()` });
+
 // Hash compared when the email is unknown, so an answer takes as long for an unknown email as for
 // a wrong password and does not tell which addresses have an account.
 let unknownAccountHash: Promise<string> | undefined;
 
 // Creates the account of a team member, a member unless told otherwise, or sets a new password.
 // The contact is found by email, or created. A new password ends every open session; a disabled
-// account stays disabled, as only an administrator enables it again.
-export async function saveStaffAccount(db: Database, input: StaffAccountInput): Promise<string> {
+// account stays disabled, as only an administrator enables it again. The last administrator stays one.
+export async function saveStaffAccount(
+  db: Database,
+  input: StaffAccountInput,
+): Promise<Result<string, "LAST_ADMIN">> {
   const passwordHash = await hashPassword(input.password);
   return db.transaction(async (tx) => {
+    if (input.role === "MEMBER") {
+      const administrators = await lockedAdministrators(tx);
+      const [existing] = await tx
+        .select({ id: contacts.id })
+        .from(contacts)
+        .where(eq(contacts.email, input.email));
+      if (existing !== undefined && isLastAdministrator(administrators, existing.id)) {
+        return fail("LAST_ADMIN");
+      }
+    }
     const [contact] = await tx
       .insert(contacts)
       .values({ email: input.email, name: input.name })
@@ -59,10 +75,13 @@ export async function saveStaffAccount(db: Database, input: StaffAccountInput): 
       .values({ contactId: contact.id, passwordHash, role: input.role ?? "MEMBER" })
       .onConflictDoUpdate({
         target: staffAccounts.contactId,
-        set: input.role === undefined ? { passwordHash } : { passwordHash, role: input.role },
+        set: {
+          ...withPassword(passwordHash),
+          ...(input.role === undefined ? {} : { role: input.role }),
+        },
       });
     await closeSessionsOf(tx, contact.id);
-    return contact.id;
+    return succeed(contact.id);
   });
 }
 
@@ -264,7 +283,7 @@ export async function setStaffPassword(
   return db.transaction(async (tx) => {
     const [row] = await tx
       .update(staffAccounts)
-      .set({ passwordHash })
+      .set(withPassword(passwordHash))
       .where(eq(staffAccounts.contactId, contactId))
       .returning({ contactId: staffAccounts.contactId });
     if (row === undefined) {
@@ -293,7 +312,7 @@ export async function changeOwnPassword(
   await db.transaction(async (tx) => {
     await tx
       .update(staffAccounts)
-      .set({ passwordHash })
+      .set(withPassword(passwordHash))
       .where(eq(staffAccounts.contactId, member.contactId));
     await closeSessionsOf(tx, member.contactId, sessionToken);
   });

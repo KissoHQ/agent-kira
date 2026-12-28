@@ -1,23 +1,46 @@
 import { eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
-import { alice, bruno, classified, storeMessage } from "../../test/fixtures.ts";
-import { attachments, contacts, events, messages, requests, staffSessions } from "../db/schema.ts";
+import { useAppTestDatabase, usePurgeTestDatabase, useTestDatabase } from "../../test/database.ts";
+import { staffAccount } from "../../test/staff-account.ts";
+import { alice, bruno, classified, storeMessage, testEmbedder } from "../../test/fixtures.ts";
+import {
+  attachments,
+  contacts,
+  events,
+  messages,
+  requestEmbeddings,
+  requests,
+  staffSessions,
+} from "../db/schema.ts";
 import { seedDatabase } from "../db/seed.ts";
-import { storeOutboundMessage } from "../messages/inbox.ts";
+import { storeInboundMessage, storeOutboundMessage, unreadableSender } from "../messages/inbox.ts";
 import { createRequest, requestClarification } from "../requests/commands.ts";
+import { embedRequests } from "../requests/request-embeddings.ts";
 import { prepareTurn } from "../requests/turn.ts";
-import { saveStaffAccount } from "../staff/accounts.ts";
 import { openSession } from "../staff/sessions.ts";
 import { erasedText, erasePerson, personInput, purgeOldData } from "./erase.ts";
 
 const getDatabase = useTestDatabase();
 const getAppDatabase = useAppTestDatabase();
+const getPurgeDatabase = usePurgeTestDatabase();
 
 beforeEach(async () => {
   await seedDatabase(getDatabase());
 });
+
+// A message with a file, as Slack delivers it.
+const deliverOnSlack = (id: number) =>
+  storeInboundMessage(getAppDatabase(), {
+    channel: "SLACK",
+    conversationExternalId: "C1:1",
+    externalId: `C1:${id}`,
+    sender: "UBRUNO",
+    bodyText: "Bonjour",
+    raw: {},
+    attachments: [{ filename: "a.png", contentType: "image/png", sizeBytes: 1 }],
+    sentAt: new Date(),
+  });
 
 // A request of the person, with a file, a question asked to them and the answer of the agent.
 async function requestOf(sender: string, text: string, thread: string) {
@@ -35,6 +58,31 @@ async function requestOf(sender: string, text: string, thread: string) {
 }
 
 describe("erasePerson", () => {
+  it("erases the emails that could not be read and say they come from the person", async () => {
+    const unreadable = (from: string, thread: string) =>
+      storeMessage(getDatabase(), {
+        channel: "EMAIL",
+        sender: unreadableSender,
+        bodyText: `Expéditeur indiqué, non vérifié : ${from}`,
+        thread,
+      });
+    const own = await unreadable(`Bruno <${bruno.toUpperCase()}>`, "unread-1");
+    const quoted = await unreadable(`'${bruno}'`, "unread-3");
+    const other = await unreadable(`jean-${bruno}`, "unread-2");
+    const person = personInput.parse({ email: bruno });
+
+    expect(await erasePerson(getDatabase(), person, true)).toMatchObject({
+      value: { messages: 2, unreadable: 2 },
+    });
+
+    const texts = await getDatabase()
+      .select({ id: messages.id, text: messages.bodyText })
+      .from(messages);
+    expect(texts.find(({ id }) => id === own)?.text).toBe(erasedText);
+    expect(texts.find(({ id }) => id === quoted)?.text).toBe(erasedText);
+    expect(texts.find(({ id }) => id === other)?.text).toContain("jean-");
+  });
+
   it("shows what it will erase without writing anything, then erases only that person", async () => {
     const own = await requestOf(bruno, "Mon numéro est le 06 12 34 56 78.", "t-bruno");
     const [stored] = await getDatabase()
@@ -59,6 +107,7 @@ describe("erasePerson", () => {
       storageRef: "0b4c1f9e-5c43-4c1d-9d8e-2f3a4b5c6d7e",
     });
     const other = await requestOf("chloe.durand@initech.example", "Le CRM est lent.", "t-chloe");
+    await embedRequests(getDatabase(), testEmbedder, undefined);
     const person = personInput.parse({ email: " Bruno.Leroy@Globex.example " });
 
     const preview = await erasePerson(getDatabase(), person, false);
@@ -67,6 +116,7 @@ describe("erasePerson", () => {
       value: {
         contact: true,
         messages: 1,
+        unreadable: 0,
         answers: 1,
         requests: 1,
         events: 2,
@@ -110,6 +160,10 @@ describe("erasePerson", () => {
       type: "BUG",
     });
     expect(otherRequest?.title).toBe("Titre de chloe.durand@initech.example");
+    const embedded = await getDatabase()
+      .select({ id: requestEmbeddings.requestId })
+      .from(requestEmbeddings);
+    expect(embedded).toEqual([{ id: otherRequest?.id }]);
     const [created] = await getDatabase()
       .select({ data: events.data })
       .from(events)
@@ -130,9 +184,15 @@ describe("erasePerson", () => {
     const turn = classified(
       await prepareTurn(getAppDatabase(), { messageId, trust: "VERIFIED", channelAddress: null }),
     );
-    await requestClarification(getAppDatabase(), turn, {
-      question: "Alice, quel est votre login ?",
-    });
+    await requestClarification(getAppDatabase(), turn);
+    // Until December 2026, the history kept the question.
+    const data = { question: "Alice, quel est votre login ?" };
+    const [{ requestId } = { requestId: "" }] = await getDatabase()
+      .select({ requestId: events.requestId })
+      .from(events);
+    await getDatabase()
+      .insert(events)
+      .values({ requestId, type: "CLARIFICATION_REQUESTED", actorType: "AGENT", messageId, data });
 
     await erasePerson(getDatabase(), personInput.parse({ email: alice }), true);
 
@@ -140,7 +200,7 @@ describe("erasePerson", () => {
       .select({ data: events.data })
       .from(events)
       .where(eq(events.type, "CLARIFICATION_REQUESTED"));
-    expect(asked).toEqual([{ data: {} }]);
+    expect(asked).toEqual([{ data: {} }, { data: {} }]);
   });
 
   it("erases the messages of a sender who is no contact, by their address", async () => {
@@ -216,8 +276,24 @@ describe("erasePerson", () => {
     expect(rows.find((row) => row.id === own)?.text).toBe(erasedText);
   });
 
+  it("lets a message come while its sender is erased", async () => {
+    await deliverOnSlack(1);
+    const person = personInput.parse({ slackUserId: "UBRUNO" });
+
+    // The same message delivered again, and new ones, during the erasures.
+    const outcomes = await Promise.allSettled(
+      Array.from({ length: 12 }, (_, turn) =>
+        turn % 3 === 0
+          ? erasePerson(getDatabase(), person, true)
+          : deliverOnSlack(turn % 3 === 1 ? 1 : turn),
+      ),
+    );
+
+    expect(outcomes.filter(({ status }) => status === "rejected")).toEqual([]);
+  });
+
   it("refuses to erase the contact of an account of the team", async () => {
-    await saveStaffAccount(getAppDatabase(), {
+    await staffAccount(getAppDatabase(), {
       email: "dana.support@team.example",
       name: "Dana",
       password: "a long staff password",
@@ -251,13 +327,15 @@ describe("erasePerson", () => {
 
 describe("purgeOldData", () => {
   it("deletes old sessions and old sources, and keeps the recent ones and the texts", async () => {
-    const contactId = await saveStaffAccount(getAppDatabase(), {
+    const contactId = await staffAccount(getAppDatabase(), {
       email: "dana.support@team.example",
       name: "Dana",
       password: "a long staff password",
     });
     const now = new Date("2026-11-19T12:00:00Z");
     await openSession(getAppDatabase(), contactId, new Date("2026-08-01T08:00:00Z"));
+    // Ended for less than a month: it still tells a browser the person used.
+    await openSession(getAppDatabase(), contactId, new Date("2026-10-21T08:00:00Z"));
     await openSession(getAppDatabase(), contactId, now);
     const oldMessage = await storeMessage(getDatabase(), { sender: bruno, bodyText: "Ancien" });
     const recentMessage = await storeMessage(getDatabase(), { sender: bruno, bodyText: "Récent" });
@@ -270,10 +348,10 @@ describe("purgeOldData", () => {
       .set({ raw: { source: "…" }, handledAt: now })
       .where(eq(messages.id, recentMessage));
 
-    const purged = await purgeOldData(getDatabase(), { sourceRetentionDays: 365, now });
+    const purged = await purgeOldData(getPurgeDatabase(), { sourceRetentionDays: 365, now });
 
     expect(purged).toEqual({ sessions: 1, sources: 1 });
-    expect(await getDatabase().select().from(staffSessions)).toHaveLength(1);
+    expect(await getDatabase().select().from(staffSessions)).toHaveLength(2);
     const rows = await getDatabase()
       .select({ id: messages.id, raw: messages.raw, text: messages.bodyText })
       .from(messages);
@@ -298,12 +376,42 @@ describe("purgeOldData", () => {
       .set({ receivedAt: new Date("2025-01-01T00:00:00Z") })
       .where(eq(messages.direction, "OUTBOUND"));
 
-    await purgeOldData(getDatabase(), { sourceRetentionDays: 365, now });
+    await purgeOldData(getPurgeDatabase(), { sourceRetentionDays: 365, now });
 
     const [answer] = await getDatabase()
       .select({ raw: messages.raw, text: messages.bodyText })
       .from(messages)
       .where(eq(messages.direction, "OUTBOUND"));
     expect(answer).toEqual({ raw: {}, text: "Réponse" });
+  });
+
+  it("keeps the payload of what still waits, and of the last day whatever the date asked", async () => {
+    const now = new Date();
+    const raw = { source: "…" };
+    const old = new Date("2025-01-01T00:00:00Z");
+    const stored = async (bodyText: string, values: Partial<typeof messages.$inferInsert>) => {
+      const id = await storeMessage(getDatabase(), { sender: bruno, bodyText });
+      await getDatabase()
+        .update(messages)
+        .set({ raw, ...values })
+        .where(eq(messages.id, id));
+    };
+    await stored("à traiter", { receivedAt: old });
+    await stored("réponse à envoyer", {
+      receivedAt: old,
+      handledAt: now,
+      pendingReply: "Bien reçu",
+    });
+    await stored("d'aujourd'hui", { receivedAt: now, handledAt: now });
+    await stored("fini", { receivedAt: old, handledAt: now });
+
+    const nextYear = new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000);
+    await getPurgeDatabase().execute(sql`select empty_message_sources(${nextYear.toISOString()})`);
+
+    const emptied = await getDatabase()
+      .select({ text: messages.bodyText })
+      .from(messages)
+      .where(sql`${messages.raw} = '{}'`);
+    expect(emptied).toEqual([{ text: "fini" }]);
   });
 });

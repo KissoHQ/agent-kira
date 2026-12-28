@@ -7,6 +7,7 @@ import {
   loadHandlingLimits,
   loadSlackTokens,
   loadWidgetEnv,
+  settingsProblems,
 } from "./config.ts";
 
 const validEnv = {
@@ -38,7 +39,7 @@ describe("loadEnv", () => {
   });
 
   it("logs at the info level and sends no key to Ollama by default", () => {
-    expect(loadEnv({ ...validEnv, OLLAMA_API_KEY: "" })).toMatchObject({
+    expect(loadEnv({ ...validEnv, OLLAMA_API_KEY: "", LOG_LEVEL: "" })).toMatchObject({
       LOG_LEVEL: "info",
       chatModel: { apiKey: undefined },
     });
@@ -94,6 +95,8 @@ describe("loadAgentEnv", () => {
   it("rejects a missing or short password, and a URL that is not HTTP", () => {
     expect(() => loadAgentEnv({})).toThrow(/AGENT_PASSWORD/);
     expect(() => loadAgentEnv({ AGENT_PASSWORD: "short" })).toThrow(/at least 32 characters/);
+    const example = "change-me-to-a-random-value-of-32-characters";
+    expect(() => loadAgentEnv({ AGENT_PASSWORD: example })).toThrow(/the one of the example/);
     expect(() => loadAgentEnv({ AGENT_PASSWORD: password, AGENT_URL: "ftp://agent" })).toThrow(
       /AGENT_URL/,
     );
@@ -105,12 +108,15 @@ describe("loadHandlingLimits", () => {
     const defaults = {
       classificationTimeoutMs: 300_000,
       agentTimeoutMs: 2_000_000,
+      embeddingTimeoutMs: 60_000,
+      timeZone: "Europe/Paris",
     };
     expect(loadHandlingLimits({})).toEqual(defaults);
     expect(
       loadHandlingLimits({
         CLASSIFICATION_TIMEOUT_SECONDS: "",
         AGENT_TIMEOUT_SECONDS: "",
+        EMBEDDING_TIMEOUT_SECONDS: "",
       }),
     ).toEqual(defaults);
   });
@@ -120,8 +126,15 @@ describe("loadHandlingLimits", () => {
       loadHandlingLimits({
         CLASSIFICATION_TIMEOUT_SECONDS: "30",
         AGENT_TIMEOUT_SECONDS: "240",
+        EMBEDDING_TIMEOUT_SECONDS: "20",
+        WEB_TIME_ZONE: "America/Martinique",
       }),
-    ).toEqual({ classificationTimeoutMs: 30_000, agentTimeoutMs: 240_000 });
+    ).toEqual({
+      classificationTimeoutMs: 30_000,
+      agentTimeoutMs: 240_000,
+      embeddingTimeoutMs: 20_000,
+      timeZone: "America/Martinique",
+    });
   });
 
   it.each(["0", "-5", "1.5", "ten", "2147484"])(
@@ -173,18 +186,34 @@ describe("loadEmailEnv", () => {
     EMAIL_SECURE: "false",
   };
 
+  const trusted = (name: string) => loadEmailEnv({ ...local, EMAIL_TRUSTED_AUTHSERV_ID: name });
+
   it("is undefined when no mailbox is configured", () => {
     expect(loadEmailEnv({})).toBeUndefined();
+    expect(loadEmailEnv({ EMAIL_IMAP_HOST: "", EMAIL_USER: "" })).toBeUndefined();
+  });
+
+  it("refuses the settings of a mailbox without its server, such as a misspelled name", () => {
+    const { EMAIL_IMAP_HOST: host, ...others } = local;
+
+    expect(() => loadEmailEnv({ ...others, EMAIL_IMAPHOST: host })).toThrow(
+      /EMAIL_IMAP_HOST is missing, while EMAIL_USER, .* are set/,
+    );
   });
 
   it("reads the mailbox settings, with TLS and no sender trust by default", () => {
     const { EMAIL_SECURE: _secure, ...withoutSecure } = local;
 
-    expect(loadEmailEnv(withoutSecure)).toMatchObject({
-      EMAIL_IMAP_PORT: 3143,
-      EMAIL_SECURE: true,
-      EMAIL_TRUST_LOCAL_SENDERS: false,
-    });
+    for (const written of [
+      withoutSecure,
+      { ...withoutSecure, EMAIL_SECURE: "", EMAIL_TRUST_LOCAL_SENDERS: "" },
+    ]) {
+      expect(loadEmailEnv(written)).toMatchObject({
+        EMAIL_IMAP_PORT: 3143,
+        EMAIL_SECURE: true,
+        EMAIL_TRUST_LOCAL_SENDERS: false,
+      });
+    }
   });
 
   it("trusts every sender only for a mailbox on this machine", () => {
@@ -202,6 +231,24 @@ describe("loadEmailEnv", () => {
 
   it("rejects an invalid address", () => {
     expect(() => loadEmailEnv({ ...local, EMAIL_ADDRESS: "agent" })).toThrow(/EMAIL_ADDRESS/);
+  });
+
+  it.each(["EMAIL_IMAP_PORT", "EMAIL_SMTP_PORT"])(
+    "rejects a port that does not exist: %s",
+    (name) => {
+      expect(loadEmailEnv({ ...local, [name]: "65535" })).toBeDefined();
+      for (const wrong of ["65536", "0"]) {
+        expect(() => loadEmailEnv({ ...local, [name]: wrong })).toThrow(new RegExp(name));
+      }
+    },
+  );
+
+  it("reads the name of the trusted mail server, and nothing else", () => {
+    expect(trusted("mx.google.com")?.EMAIL_TRUSTED_AUTHSERV_ID).toBe("mx.google.com");
+    expect(trusted("")?.EMAIL_TRUSTED_AUTHSERV_ID).toBeUndefined();
+    for (const wrong of ["mx.google.com; dmarc=pass", '"mx.google.com"', "mx.google.com 1"]) {
+      expect(() => trusted(wrong)).toThrow(/EMAIL_TRUSTED_AUTHSERV_ID/);
+    }
   });
 
   it("refuses to connect without TLS to a mail server on another machine", () => {
@@ -231,8 +278,15 @@ describe("loadWidgetEnv", () => {
     expect(loadWidgetEnv({ WIDGET_ALLOWED_ORIGINS: "" })).toBeUndefined();
   });
 
+  it("refuses the secrets of the applications without their origins", () => {
+    expect(() => loadWidgetEnv({ WIDGET_IDENTITY_SECRETS: "PORTAL=secret" })).toThrow(
+      /WIDGET_ALLOWED_ORIGINS is missing, while WIDGET_IDENTITY_SECRETS is set/,
+    );
+  });
+
   it("reads the origins, and no secret when none is set", () => {
-    expect(loadWidgetEnv({ ...widget, WIDGET_IDENTITY_SECRETS: "" })).toEqual({
+    const unset = { WIDGET_IDENTITY_SECRETS: "", WIDGET_TRUST_PROXY: "" };
+    expect(loadWidgetEnv({ ...widget, ...unset })).toEqual({
       WIDGET_ALLOWED_ORIGINS: ["https://portal.example.com", "http://localhost:4114"],
       WIDGET_IDENTITY_SECRETS: new Map(),
       ATTACHMENTS_DIR: "/var/lib/request-agent/attachments",
@@ -295,6 +349,15 @@ describe("loadWidgetEnv", () => {
     }
   });
 
+  it.each(["portal.example.com", "https://portal.example.com,", "https://portal.example.com/"])(
+    "names the setting of an origin that is not one: %s",
+    (origins) => {
+      expect(() => loadWidgetEnv({ ...widget, WIDGET_ALLOWED_ORIGINS: origins })).toThrow(
+        /WIDGET_ALLOWED_ORIGINS/,
+      );
+    },
+  );
+
   it("refuses an origin with a path or a relative folder", () => {
     expect(() =>
       loadWidgetEnv({ ...widget, WIDGET_ALLOWED_ORIGINS: "https://portal.example.com/app" }),
@@ -302,5 +365,32 @@ describe("loadWidgetEnv", () => {
     expect(() => loadWidgetEnv({ ...widget, ATTACHMENTS_DIR: "attachments" })).toThrow(
       /ATTACHMENTS_DIR/,
     );
+  });
+});
+
+describe("settingsProblems", () => {
+  const complete = {
+    ...validEnv,
+    AGENT_PASSWORD: "p".repeat(32),
+    SERVER_DATABASE_URL: "postgresql://request_agent_server:secret@postgres:5432/request_agent",
+  };
+
+  it("finds nothing wrong without the channels, which are optional", () => {
+    expect(settingsProblems(complete)).toEqual([]);
+  });
+
+  it("tells every mistake at once, those of the channels included, each one once", () => {
+    const problems = settingsProblems({
+      ...complete,
+      OLLAMA_MODEL: "",
+      SLACK_BOT_TOKEN: "xoxb-1",
+      EMAIL_IMAP_HOST: "imap.example.com",
+      WIDGET_ALLOWED_ORIGINS: "https://portal.example.com",
+    }).join("\n");
+
+    for (const name of ["SLACK_APP_TOKEN", "EMAIL_USER", "ATTACHMENTS_DIR"]) {
+      expect(problems).toContain(name);
+    }
+    expect(problems.split("at OLLAMA_MODEL")).toHaveLength(2);
   });
 });

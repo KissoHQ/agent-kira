@@ -8,19 +8,21 @@ const required = {
 
 describe("loadWebEnv", () => {
   it("listens on this machine and trusts no proxy by default", () => {
-    expect(loadWebEnv(required)).toMatchObject({
-      WEB_HOST: "127.0.0.1",
-      WEB_PORT: 4112,
-      WEB_TRUST_PROXY: false,
-      WEB_TIME_ZONE: "Europe/Paris",
-    });
+    for (const env of [required, { ...required, WEB_TRUST_PROXY: "", WEB_TIME_ZONE: "" }]) {
+      expect(loadWebEnv(env)).toMatchObject({
+        WEB_HOST: "127.0.0.1",
+        WEB_PORT: 4112,
+        WEB_TRUST_PROXY: false,
+        WEB_TIME_ZONE: "Europe/Paris",
+      });
+    }
   });
 
-  it("reads how long the attached files are kept, 40 days unless set", () => {
-    expect(loadWebEnv(required).ATTACHMENT_RETENTION_DAYS).toBe(40);
+  it("reads how long the attached files are kept, 7 days unless set", () => {
+    expect(loadWebEnv(required).ATTACHMENT_RETENTION_DAYS).toBe(7);
     expect(
       loadWebEnv({ ...required, ATTACHMENT_RETENTION_DAYS: "" }).ATTACHMENT_RETENTION_DAYS,
-    ).toBe(40);
+    ).toBe(7);
     expect(
       loadWebEnv({ ...required, ATTACHMENT_RETENTION_DAYS: "90" }).ATTACHMENT_RETENTION_DAYS,
     ).toBe(90);
@@ -42,9 +44,11 @@ describe("loadWebEnv", () => {
       loadWebEnv({ ...required, WEB_PUBLIC_ORIGIN: "https://kira.example.com" }).WEB_PUBLIC_ORIGIN,
     ).toBe("https://kira.example.com");
     expect(loadWebEnv({ ...required, WEB_PUBLIC_ORIGIN: "" }).WEB_PUBLIC_ORIGIN).toBeUndefined();
-    expect(() =>
-      loadWebEnv({ ...required, WEB_PUBLIC_ORIGIN: "https://kira.example.com/app" }),
-    ).toThrow(/WEB_PUBLIC_ORIGIN/);
+    for (const wrong of ["https://kira.example.com/app", "kira.example.com"]) {
+      expect(() => loadWebEnv({ ...required, WEB_PUBLIC_ORIGIN: wrong })).toThrow(
+        /WEB_PUBLIC_ORIGIN/,
+      );
+    }
   });
 
   it("trusts the proxy only when asked", () => {

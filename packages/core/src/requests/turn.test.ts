@@ -3,10 +3,10 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { alice, bruno, chloeSlackId, storeMessage } from "../../test/fixtures.ts";
 import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
-import { contacts, messages, projects } from "../db/schema.ts";
+import { contacts, messages, projectChannels, projects } from "../db/schema.ts";
 import { seedDatabase } from "../db/seed.ts";
 import { describeContact, describeProject } from "./queries.ts";
-import { prepareTurn, type Trust } from "./turn.ts";
+import { dedicatedAddresses, prepareTurn, projectsByAddress, type Trust } from "./turn.ts";
 
 const getDatabase = useTestDatabase();
 const getAppDatabase = useAppTestDatabase();
@@ -31,6 +31,32 @@ async function authorOf(messageId: string) {
     .where(eq(messages.id, messageId));
   return row?.author;
 }
+
+describe("dedicatedAddresses", () => {
+  it("gives the addresses of the projects on one channel", async () => {
+    await getDatabase().delete(projectChannels);
+    const [project] = await getDatabase().select({ id: projects.id }).from(projects).limit(1);
+    const projectId = project?.id ?? "";
+    await getDatabase()
+      .insert(projectChannels)
+      .values([
+        { projectId, channel: "EMAIL", externalId: "crm@initech.example" },
+        { projectId, channel: "SLACK", externalId: "C0CRM" },
+      ]);
+
+    expect(await dedicatedAddresses(getAppDatabase(), "EMAIL")).toEqual(["crm@initech.example"]);
+    expect(await projectsByAddress(getAppDatabase(), "EMAIL")).toEqual(
+      new Map([["crm@initech.example", projectId]]),
+    );
+
+    await getDatabase()
+      .update(projects)
+      .set({ archivedAt: new Date() })
+      .where(eq(projects.id, projectId));
+    expect(await dedicatedAddresses(getAppDatabase(), "EMAIL")).toEqual(["crm@initech.example"]);
+    expect(await projectsByAddress(getAppDatabase(), "EMAIL")).toEqual(new Map());
+  });
+});
 
 describe("prepareTurn: who the agent acts for", () => {
   it("acts for a verified contact, with their projects", async () => {

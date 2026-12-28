@@ -1,3 +1,4 @@
+import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 
 import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
@@ -46,6 +47,26 @@ describe("storeInboundMessage", () => {
     expect(await getDatabase().select().from(messages)).toHaveLength(1);
   });
 
+  it("stores a message with characters that PostgreSQL refuses", async () => {
+    await storeInboundMessage(getAppDatabase(), {
+      ...slackMessage,
+      subject: "Panier\0",
+      bodyText: `Le panier\0 ${"😀".slice(0, 1)}`,
+      raw: { text: "Le panier\0", half: "😀".slice(1) },
+      attachments: [{ filename: "a\0.png", contentType: "image/png\0", sizeBytes: 1 }],
+    });
+
+    const [message] = await getDatabase().select().from(messages);
+    expect(message).toMatchObject({
+      subject: "Panier\u{FFFD}",
+      bodyText: "Le panier\u{FFFD} \u{FFFD}",
+      raw: { text: "Le panier\u{FFFD}", half: "\u{FFFD}" },
+    });
+    expect(await getDatabase().select().from(attachments)).toMatchObject([
+      { filename: "a\u{FFFD}.png" },
+    ]);
+  });
+
   it("groups the messages of a thread in one conversation", async () => {
     await storeInboundMessage(getAppDatabase(), slackMessage);
     await storeOutboundMessage(getAppDatabase(), {
@@ -77,6 +98,22 @@ describe("cutText", () => {
     const cut = cutText(`${"a".repeat(15)}😀😀😀`, 20);
     expect(cut).toBe(`${"a".repeat(15)} […]`);
     expect(cut.isWellFormed()).toBe(true);
+  });
+
+  it("keeps the beginning of a letter under countless accents", () => {
+    const cut = cutText(`e${"\u0301".repeat(500)}`, 200);
+    expect(cut).toHaveLength(200);
+  });
+
+  it.each([
+    ["a flag", "🇫🇷"],
+    ["a family", "👨‍👩‍👧"],
+    ["a letter and its accent", "e\u0301"],
+  ])("never cuts %s in two", (_, character) => {
+    const text = `${"a".repeat(16 - character.length + 1)}${character}${"b".repeat(20)}`;
+
+    expect(cutText(text, 20)).toBe(`${"a".repeat(16 - character.length + 1)} […]`);
+    expect(cutText(`a${text.slice(2)}`, 20)).toContain(character);
   });
 });
 
@@ -115,6 +152,48 @@ describe("attachments", () => {
     expect(stored.map((file) => [file.filename, file.contentType, file.sizeBytes])).toEqual([
       ["capture.png", "image/png", 2048],
     ]);
+  });
+
+  it("adds those that only a later delivery names, unless the message was erased meanwhile", async () => {
+    const named = [{ filename: "capture.png", contentType: "image/png", sizeBytes: 2048 }];
+    const { messageId } = await storeInboundMessage(getAppDatabase(), slackMessage);
+    const other = { ...slackMessage, externalId: "C1:1793000000.000200" };
+    await storeInboundMessage(getAppDatabase(), other);
+    await getDatabase()
+      .update(messages)
+      .set({ sender: "erased" })
+      .where(eq(messages.externalId, other.externalId));
+
+    await storeInboundMessage(getAppDatabase(), { ...slackMessage, attachments: named });
+    await storeInboundMessage(getAppDatabase(), { ...other, attachments: named });
+
+    expect(await getDatabase().select().from(attachments)).toMatchObject([
+      { messageId, ...named[0] },
+    ]);
+  });
+});
+
+describe("a second delivery with files", () => {
+  const named = [{ filename: "capture.png", contentType: "image/png", sizeBytes: 2048 }];
+
+  it("adds them once when two come at the same time", async () => {
+    await storeInboundMessage(getAppDatabase(), slackMessage);
+    const delivery = { ...slackMessage, attachments: named };
+
+    await Promise.all(
+      Array.from({ length: 4 }, () => storeInboundMessage(getAppDatabase(), delivery)),
+    );
+
+    expect(await getDatabase().select().from(attachments)).toHaveLength(1);
+  });
+
+  it("adds none on another channel, where it could be of someone else", async () => {
+    const email = { ...slackMessage, channel: "EMAIL" as const };
+    await storeInboundMessage(getAppDatabase(), email);
+
+    await storeInboundMessage(getAppDatabase(), { ...email, attachments: named });
+
+    expect(await getDatabase().select().from(attachments)).toEqual([]);
   });
 });
 

@@ -116,7 +116,8 @@ export async function seedDatabase(db: Database): Promise<void> {
       .onConflictDoUpdate({
         target: contacts.email,
         set: {
-          slackUserId: sql`excluded.slack_user_id`,
+          // The Slack ID that someone gave to a contact stays.
+          slackUserId: sql`coalesce(${contacts.slackUserId}, excluded.slack_user_id)`,
           name: sql`excluded.name`,
           role: sql`excluded.role`,
           organizationId: sql`excluded.organization_id`,

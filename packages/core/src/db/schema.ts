@@ -4,10 +4,10 @@ import {
   boolean,
   check,
   customType,
+  date,
   foreignKey,
   index,
   integer,
-  jsonb,
   pgEnum,
   pgTable,
   primaryKey,
@@ -18,6 +18,8 @@ import {
   uuid,
   vector,
 } from "drizzle-orm/pg-core";
+
+import { storable } from "../messages/storable.ts";
 
 // Every table uses UUIDv7 identifiers: unique and ordered by creation time, which keeps indexes compact.
 const id = () =>
@@ -31,6 +33,12 @@ const updatedAt = () =>
     .defaultNow()
     .$onUpdate(() => new Date());
 
+// JSON whose texts can come from a message or from the model: one character that PostgreSQL refuses must
+// not stop the whole write.
+const storedJson = customType<{ data: unknown; driverData: string }>({
+  dataType: () => "jsonb",
+  toDriver: (value) => JSON.stringify(storable(value)),
+});
 const tsvector = customType<{ data: string }>({ dataType: () => "tsvector" });
 
 export const channel = pgEnum("channel", ["SLACK", "EMAIL", "WIDGET"]);
@@ -63,6 +71,8 @@ export const eventType = pgEnum("event_type", [
   "REVIEW_REQUESTED",
   "REVIEWED",
   "MARKED_DUPLICATE",
+  "DUPLICATE_REJECTED",
+  "MESSAGE_MOVED",
 ]);
 export const actorType = pgEnum("actor_type", ["AGENT", "HUMAN", "SYSTEM"]);
 // An administrator manages the clients, projects, contacts, channels and accounts; a member handles
@@ -201,7 +211,10 @@ export const requests = pgTable(
     // Confidence of the agent in its classification, from 0 to 1. Empty when a person created the request.
     confidence: real("confidence"),
     needsReview: boolean("needs_review").notNull().default(false),
+    // The older request about the same problem, if any. Until a person confirms it, it is only a
+    // possible duplicate. Once confirmed, this request follows the status of the original.
     duplicateOfRequestId: uuid("duplicate_of_request_id"),
+    duplicateConfirmed: boolean("duplicate_confirmed").notNull().default(false),
     search: tsvector("search")
       .notNull()
       .generatedAlwaysAs(
@@ -219,6 +232,10 @@ export const requests = pgTable(
     }),
     check("requests_confidence_range", sql`${t.confidence} between 0 and 1`),
     check("requests_not_duplicate_of_itself", sql`${t.duplicateOfRequestId} <> ${t.id}`),
+    check(
+      "requests_confirmed_duplicate_has_original",
+      sql`not ${t.duplicateConfirmed} or ${t.duplicateOfRequestId} is not null`,
+    ),
     index("requests_project_id_idx").on(t.projectId),
     // The page of a request lists the requests marked as its duplicates.
     index("requests_duplicate_of_request_id_idx").on(t.duplicateOfRequestId),
@@ -247,14 +264,17 @@ export const messages = pgTable(
     subject: text("subject"),
     bodyText: text("body_text").notNull(),
     // Original payload received from the channel, kept to always be able to go back to the source.
-    raw: jsonb("raw").notNull(),
+    raw: storedJson("raw").notNull(),
+    // Only the beginning of the message was read, because of its size: files are missing from it.
+    isCut: boolean("is_cut").notNull().default(false),
     inReplyTo: text("in_reply_to"),
     sentAt: timestamp("sent_at", { withTimezone: true }).notNull(),
     receivedAt: timestamp("received_at", { withTimezone: true }).notNull().defaultNow(),
     // When the system finished with an inbound message, whatever the outcome. A message still
     // empty after a restart was never handled, and is handled again.
     handledAt: timestamp("handled_at", { withTimezone: true }),
-    // Failed attempts to handle the message, so a message that keeps failing is not retried forever.
+    // Attempts to handle the message, counted when they start, so a message that keeps failing, or
+    // that stops the process, is not retried forever.
     handlingAttempts: integer("handling_attempts").notNull().default(0),
     // The answer to an inbound message, kept from the moment it is handled until the channel has
     // sent it, so a channel that is down, or a restart, does not lose it.
@@ -301,6 +321,14 @@ export const attachments = pgTable(
   ],
 );
 
+// Files no longer kept, until they are deleted from the folder. Written with what makes them useless, so
+// one whose deletion fails, or that a restart leaves there, is tried again by the next purge.
+export const filesToDelete = pgTable("files_to_delete", {
+  // Name of the file in the folder, as attachments had it.
+  storageRef: text("storage_ref").primaryKey(),
+  createdAt: createdAt(),
+});
+
 // History of each request. Rows are only ever added: a database trigger rejects updates and deletes.
 export const events = pgTable(
   "events",
@@ -315,7 +343,7 @@ export const events = pgTable(
     channel: channel("channel"),
     messageId: uuid("message_id").references(() => messages.id),
     // Details of the event: changed values, classification, confidence, reason.
-    data: jsonb("data").notNull().default({}),
+    data: storedJson("data").notNull().default({}),
     createdAt: createdAt(),
   },
   (t) => [
@@ -333,6 +361,10 @@ export const staffAccounts = pgTable("staff_accounts", {
     .references(() => contacts.id),
   // Argon2id hash with its parameters and salt, never the password itself.
   passwordHash: text("password_hash").notNull(),
+  // The browsers that signed in before it are no longer known (see isKnownDevice).
+  passwordChangedAt: timestamp("password_changed_at", { withTimezone: true })
+    .notNull()
+    .defaultNow(),
   role: staffRole("role").notNull().default("MEMBER"),
   // A disabled account can no longer sign in, and its sessions stop working.
   disabledAt: timestamp("disabled_at", { withTimezone: true }),
@@ -372,8 +404,42 @@ export const mailboxCursors = pgTable("mailbox_cursors", {
   updatedAt: updatedAt(),
 });
 
+// Until when every message sent to the agent on Slack was received. Slack does not keep the messages for
+// a program that is off: at each connection, the server reads what was written since then.
+export const slackCursors = pgTable("slack_cursors", {
+  // The ID of the workspace, such as T0123456789.
+  workspace: text("workspace").primaryKey(),
+  receivedUntil: timestamp("received_until", { withTimezone: true }).notNull(),
+  updatedAt: updatedAt(),
+});
+
 // Size of the vectors of the embedding model, qwen3-embedding:0.6b (decision 010).
 export const embeddingDimensions = 1024;
+
+// The meaning of a request, to find those about the same problem written in other words. Apart from
+// the request: computing it is not a change that the team should see.
+export const requestEmbeddings = pgTable("request_embeddings", {
+  requestId: uuid("request_id")
+    .primaryKey()
+    .references(() => requests.id, { onDelete: "cascade" }),
+  // Vectors of different models cannot be compared: a search only reads those of its model.
+  embeddingModel: text("embedding_model").notNull(),
+  // Hash of the text it was computed from: another title or summary asks for another vector.
+  textHash: text("text_hash").notNull(),
+  embedding: vector("embedding", { dimensions: embeddingDimensions }).notNull(),
+  updatedAt: updatedAt(),
+});
+
+// The day the service that runs a model in use will stop it, as the service announces it. The server
+// asks the service each day, and the web interface tells the administrators.
+export const modelEnds = pgTable("model_ends", {
+  // CHAT writes and classifies, EMBEDDING turns texts into vectors.
+  use: text("use", { enum: ["CHAT", "EMBEDDING"] }).primaryKey(),
+  model: text("model").notNull(),
+  // Null when the service announced none.
+  endsOn: date("ends_on", { mode: "string" }),
+  updatedAt: updatedAt(),
+});
 
 // A help article of a project. The agent answers support questions from the articles of the
 // projects the sender works on, found by meaning with their embedding (decision 010).

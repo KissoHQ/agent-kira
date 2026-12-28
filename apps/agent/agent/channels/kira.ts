@@ -3,6 +3,7 @@ import {
   type AgentTurnReply,
   type AgentTurnRequest,
   agentTurnRequestSchema,
+  describeError,
   pingDatabase,
 } from "@request-agent/core";
 import { DELETE, defineChannel, GET, POST, type RouteHandlerArgs } from "eve/channels";
@@ -12,6 +13,7 @@ import type { DeliveryResult, Session } from "eve/sessions";
 
 import { agentEnv } from "../lib/env.ts";
 import { agentResources } from "../lib/resources.ts";
+import { streamedReply } from "../lib/streamed-reply.ts";
 import { turnCaller } from "../lib/turn.ts";
 import { turnResult } from "../lib/turn-result.ts";
 
@@ -24,11 +26,6 @@ const maxBodyBytes = 128 * 1024;
 
 // Longest wait for a turn to stop once the route cancelled it at the time limit.
 const cancelWaitMs = 60_000;
-
-// fetch of Node.js gives up on an answer whose headers, or next bytes, take more than 300 s, and
-// a turn takes longer on a CPU. The route sends its headers at once, then a space at this interval
-// while the turn runs, then the result: JSON allows spaces before a value.
-const heartbeatMs = 15_000;
 
 let auth: ReturnType<typeof httpBasic> | undefined;
 
@@ -113,7 +110,7 @@ async function runTurn(
   }
   if (result.status === "failed") {
     // The server retries the message later, as for any failure of the model.
-    return { error: `The turn failed: ${result.error.message}` };
+    return { error: `The turn failed: ${describeError(new Error(result.error.message))}` };
   }
   const view = await sessionView(args.attachSession(result.sessionId));
   return {
@@ -125,25 +122,9 @@ async function runTurn(
   };
 }
 
-// The answer to a turn, sent as the turn runs: its headers at once, spaces while it runs, then
-// its result, or why it failed.
-function streamedReply(reply: Promise<AgentTurnReply>): Response {
-  const encoder = new TextEncoder();
-  const stream = new ReadableStream<Uint8Array>({
-    async start(controller) {
-      const heartbeat = setInterval(() => controller.enqueue(encoder.encode(" ")), heartbeatMs);
-      try {
-        controller.enqueue(encoder.encode(JSON.stringify(await reply)));
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        controller.enqueue(encoder.encode(JSON.stringify({ error: message })));
-      } finally {
-        clearInterval(heartbeat);
-        controller.close();
-      }
-    },
-  });
-  return new Response(stream, { headers: { "content-type": "application/json" } });
+// For the logs only: the answer does not tell the reason to anyone who asks.
+function reportNotReady(error: unknown): void {
+  console.error(`The agent is not ready: ${describeError(error)}`);
 }
 
 export default defineChannel({
@@ -202,9 +183,10 @@ export default defineChannel({
     // nothing else, so it needs no password.
     GET("/eve/v1/kira/ready", async () => {
       try {
-        const ready = await pingDatabase(agentResources().db);
+        const ready = await pingDatabase(agentResources().db, reportNotReady);
         return Response.json({ ready }, { status: ready ? 200 : 503 });
-      } catch {
+      } catch (error) {
+        reportNotReady(error);
         return Response.json({ ready: false }, { status: 503 });
       }
     }),

@@ -1,7 +1,7 @@
 # Checks every pull request and every push to main: lint, types, format, tests against a real
 # database and mail server, with the agent of the tests built by eve, the audit of the dependencies,
-# the build of the agent, and the build of the three images of the deployment, which are not pushed
-# anywhere.
+# the build of the agent, and the start of the whole deployment on images built from the code, which
+# are not pushed anywhere.
 # Actions are pinned by the commit of their release, so a moved tag cannot change what runs.
 name: CI
 
@@ -50,6 +50,7 @@ jobs:
       TEST_DATABASE_URL: postgresql://request_agent:ci-owner-password@127.0.0.1:5433/request_agent_test
       APP_DATABASE_URL: postgresql://request_agent_app:ci-app-password@127.0.0.1:5433/request_agent
       SERVER_DATABASE_URL: postgresql://request_agent_server:ci-server-password@127.0.0.1:5433/request_agent
+      PURGE_DATABASE_URL: postgresql://request_agent_purge:ci-purge-password@127.0.0.1:5433/request_agent
       TEST_EMAIL_USER: agent-test
       TEST_EMAIL_PASSWORD: ci-mail-test-password
     steps:
@@ -75,9 +76,52 @@ jobs:
         run: pnpm audit
       - name: Build of the agent
         run: pnpm build
-      - name: Build of the server image
-        run: docker build --target server --tag kira-server:ci .
-      - name: Build of the agent image
-        run: docker build --target agent --tag kira-agent:ci .
-      - name: Build of the web interface image
-        run: docker build --target web --tag kira-web:ci .
+      # Waits until each service says it is healthy, the purge once it succeeded, then checks what the
+      # server reports: everything but the model, since none is reached here. A maintenance command runs,
+      # and the services end by themselves when they are told to stop.
+      - name: Start of the deployment
+        env:
+          COMPOSE_FILE: compose.production.yaml
+          POSTGRES_PASSWORD: ci-deployment-owner
+          DATABASE_URL: postgresql://request_agent:ci-deployment-owner@postgres:5432/request_agent
+          APP_DATABASE_URL: postgresql://request_agent_app:ci-deployment-app@postgres:5432/request_agent
+          SERVER_DATABASE_URL: postgresql://request_agent_server:ci-deployment-server@postgres:5432/request_agent
+          PURGE_DATABASE_URL: postgresql://request_agent_purge:ci-deployment-purge@postgres:5432/request_agent
+          AGENT_PASSWORD: ci-deployment-password-of-the-agent
+          MODEL_PROVIDER: openai
+          OPENAI_BASE_URL: http://127.0.0.1:9/v1
+          OPENAI_MODEL: none
+          EMBEDDING_PROVIDER: openai
+          EMBEDDING_BASE_URL: http://127.0.0.1:9/v1
+          EMBEDDING_MODEL: none
+          WIDGET_ALLOWED_ORIGINS: https://portal.example
+          WIDGET_IDENTITY_SECRETS: PORTAL=ci-deployment-secret-of-the-portal
+          WEB_PUBLIC_ORIGIN: https://kira.example
+        run: |
+          docker compose up --detach --build --wait --wait-timeout 180 server agent web purge
+          docker compose exec -T server node -e "
+            fetch('http://127.0.0.1:4111/ready').then(async (response) => {
+              const state = await response.json();
+              console.log(state);
+              const { database, agent, model, channels } = state;
+              const seen = [database, agent, model, channels.Widget].join(' ');
+              process.exit(seen === 'ok ok down on' ? 0 : 1);
+            });"
+          docker compose run --rm tools node packages/core/scripts/remove-knowledge.ts
+          docker compose stop
+          for service in server agent web; do
+            code=$(docker inspect --format '{{.State.ExitCode}}' "$(docker compose ps --all --quiet "$service")")
+            echo "$service stopped with code $code"
+            test "$code" = 0
+          done
+      - name: Logs of the deployment
+        if: failure()
+        env:
+          COMPOSE_FILE: compose.production.yaml
+          POSTGRES_PASSWORD: none
+          DATABASE_URL: none
+          APP_DATABASE_URL: none
+          SERVER_DATABASE_URL: none
+          PURGE_DATABASE_URL: none
+          AGENT_PASSWORD: none
+        run: docker compose logs --no-color

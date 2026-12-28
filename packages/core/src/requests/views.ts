@@ -43,7 +43,7 @@ const requestViewColumns = {
   updatedAt: requests.updatedAt,
 };
 
-type RequestViewRow = Awaited<ReturnType<typeof selectRequestViews>>[number];
+export type RequestViewRow = Awaited<ReturnType<typeof selectRequestViews>>[number];
 
 export function toRequestView(row: RequestViewRow): RequestView {
   return {

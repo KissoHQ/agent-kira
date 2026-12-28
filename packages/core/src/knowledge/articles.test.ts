@@ -4,8 +4,16 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
 import { embeddingDimensions, knowledgeArticles, projects } from "../db/schema.ts";
 import { seedDatabase } from "../db/seed.ts";
+import type { ModelProvider } from "../classification/model.ts";
 import type { Actor } from "../requests/turn.ts";
-import { articleInput, saveArticle, searchKnowledge } from "./articles.ts";
+import {
+  articleInput,
+  knowledgeLengthOf,
+  listArticles,
+  removeArticle,
+  saveArticle,
+  searchKnowledge,
+} from "./articles.ts";
 import type { Embedder } from "./embedder.ts";
 
 const getDatabase = useTestDatabase();
@@ -53,6 +61,7 @@ async function contactOf(...keys: string[]): Promise<Actor> {
     kind: "contact",
     contactId: "00000000-0000-7000-8000-000000000000",
     projectIds: await Promise.all(keys.map(projectId)),
+    reach: "PROJECTS",
   };
 }
 
@@ -122,6 +131,51 @@ describe("searchKnowledge", () => {
     expect(embedder.calls).toBe(calls);
   });
 
+  it("gives the best articles whole, then the beginning of the next one, within the window of the model", async () => {
+    const embedder = wordEmbedder();
+    const search = async (provider: ModelProvider = "ollama") =>
+      searchKnowledge(
+        getAppDatabase(),
+        embedder,
+        await contactOf("PORTAL"),
+        "Factures factures",
+        knowledgeLengthOf(provider),
+      );
+    const long = (source: string, length: number) =>
+      saveArticle(getAppDatabase(), embedder, {
+        ...invoices,
+        source,
+        body: `Factures ${"x ".repeat(length)}`.slice(0, length),
+      });
+    await Promise.all([long("a", 5000), long("b", 5000), long("c", 5000)]);
+
+    const hits = await search();
+    expect(hits.map((hit) => hit.body.length)).toEqual([5000, 3000]);
+    expect(hits[1]?.body).toMatch(/ \[…\]$/);
+
+    await Promise.all([long("a", 7900), long("b", 7900), long("c", 7900)]);
+    expect((await search()).map((hit) => hit.body.length)).toEqual([7900]);
+    // The window of a service of the OpenAI kind holds the three.
+    expect((await search("openai")).map((hit) => hit.body.length)).toEqual([7900, 7900, 7900]);
+  });
+
+  it("does not cut a link in half", async () => {
+    const embedder = wordEmbedder();
+    const link = "https://portail.kisso.example/aide/factures/2026";
+    const body = `Factures ${"x ".repeat(400)}`;
+    await saveArticle(getAppDatabase(), embedder, { ...invoices, body: `${body}${link} et après` });
+
+    const cutInTheLink = body.length + 30;
+    const hits = await searchKnowledge(
+      getAppDatabase(),
+      embedder,
+      await contactOf("PORTAL"),
+      "Factures",
+      cutInTheLink,
+    );
+    expect(hits[0]?.body).toBe(`${body.trim()} […]`);
+  });
+
   it("only compares vectors of the same model", async () => {
     await saveArticle(getAppDatabase(), wordEmbedder("old-model"), invoices);
 
@@ -145,6 +199,24 @@ describe("saveArticle", () => {
     const rows = await getDatabase().select().from(knowledgeArticles);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ title: "Factures en ligne", embeddingModel: "test-model" });
+  });
+
+  it("removes an article that is out of date, which the agent then no longer finds", async () => {
+    const embedder = wordEmbedder();
+    const kept = { ...invoices, source: "PORTAL/other.md" };
+    await saveArticle(getAppDatabase(), embedder, invoices);
+    await saveArticle(getAppDatabase(), embedder, kept);
+
+    expect(await removeArticle(getDatabase(), invoices.source)).toBe(true);
+    expect(await removeArticle(getDatabase(), invoices.source)).toBe(false);
+
+    expect(await listArticles(getDatabase())).toEqual([
+      { project: "PORTAL", source: kept.source, title: kept.title },
+    ]);
+    const actor = await contactOf("PORTAL");
+    expect(await searchKnowledge(getAppDatabase(), embedder, actor, invoices.title)).toHaveLength(
+      1,
+    );
   });
 
   it("refuses an unknown project", async () => {

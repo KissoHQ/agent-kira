@@ -1,23 +1,75 @@
 # KIRA on one server: the database, the migrations, the server, the agent and the web interface.
 #   docker compose -f compose.production.yaml up -d --build
-# The settings come from .env, next to this file (see the Deployment part of the README). Inside
-# this network, the database is reached as postgres:5432: DATABASE_URL, APP_DATABASE_URL and
-# SERVER_DATABASE_URL name that host. The widget of the server and the web interface are reached
-# through the network of Docker only, by a reverse proxy that serves them over HTTPS: Traefik with
-# Dokploy, or compose.host-proxy.yaml for a proxy installed on the server itself. The agent is
-# reached by the server only, as agent:4120. The models run elsewhere, at the services named in .env (Ollama, or an API of the OpenAI kind). Each
-# service runs once: the server and the web interface keep counts in memory, and the agent keeps
-# its sessions in its own volume.
+# The settings come from .env, next to this file (see the Deployment part of the README). Each service
+# receives only those it needs, named below: a flaw in one of them does not give away the secrets of the
+# others. Inside this network, the database is reached as postgres:5432: DATABASE_URL, APP_DATABASE_URL,
+# SERVER_DATABASE_URL and PURGE_DATABASE_URL name that host. The widget of the server and the web
+# interface are reached through the network of Docker only, by a reverse proxy that serves them over
+# HTTPS: Traefik with Dokploy, or compose.host-proxy.yaml for a proxy installed on the server itself. The
+# agent opens no port outside this network, and answers the messages of the server only, by its password.
+# The models run elsewhere, at the services named in .env (Ollama, or an API of the OpenAI kind). Each
+# service runs once: the server and the web interface keep counts in memory, and the agent keeps its
+# sessions in its own volume.
 name: kira
+
+# Without a limit, the logs of Docker grow until the disk is full. At most 50 MB for each service.
+x-logs: &logs
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "5"
+
+# The programs of KIRA need no right of the system, and write in their volumes only. A program that
+# crashes leaves no copy of its memory, where messages and passwords are.
+x-confined: &confined
+  <<: *logs
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+  tmpfs: [/tmp]
+  ulimits:
+    core: 0
+
+# The web interface and the commands run on one image, which migrate builds before they start: an update
+# renews it for all of them, tools included, which up does not start. Built by each of them, Docker would
+# build it several times at once under one name, and could refuse it.
+x-web-image: &web-image
+  image: ${COMPOSE_PROJECT_NAME}-web
+  pull_policy: never
+
+x-chat-model: &chat-model
+  MODEL_PROVIDER: ${MODEL_PROVIDER:-}
+  OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-}
+  OLLAMA_API_KEY: ${OLLAMA_API_KEY:-}
+  OLLAMA_MODEL: ${OLLAMA_MODEL:-}
+  OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+  OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  OPENAI_MODEL: ${OPENAI_MODEL:-}
+
+x-embedding-model: &embedding-model
+  EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-}
+  OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-}
+  OLLAMA_API_KEY: ${OLLAMA_API_KEY:-}
+  OLLAMA_EMBEDDING_MODEL: ${OLLAMA_EMBEDDING_MODEL:-}
+  EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-}
+  EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
+  EMBEDDING_MODEL: ${EMBEDDING_MODEL:-}
+  EMBEDDING_TIMEOUT_SECONDS: ${EMBEDDING_TIMEOUT_SECONDS:-}
 
 services:
   postgres:
+    <<: *logs
     # PostgreSQL 18 with the pgvector extension, pinned by tag and digest, as in compose.yaml.
     image: pgvector/pgvector:0.8.7-pg18-trixie@sha256:9d9c930220cb9bf2f956d10a8f909cf9973d9672ca0278aef2c1e6facccad2e0
     environment:
       POSTGRES_USER: request_agent
       POSTGRES_DB: request_agent
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+    # The rights its start needs to prepare its volume, then to leave the root user.
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    security_opt: ["no-new-privileges:true"]
     volumes:
       - postgres-data:/var/lib/postgresql
     healthcheck:
@@ -34,25 +86,55 @@ services:
   # Applies the migrations and sets the passwords of the roles, then stops. The other services start
   # only once it succeeded, so they never run on a schema behind their code.
   migrate:
+    <<: *confined
+    image: ${COMPOSE_PROJECT_NAME}-web
     build:
       context: .
       target: web
     command: ["node", "packages/core/scripts/migrate.ts"]
-    env_file: .env
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set in .env}
+      APP_DATABASE_URL: ${APP_DATABASE_URL:?APP_DATABASE_URL must be set in .env}
+      SERVER_DATABASE_URL: ${SERVER_DATABASE_URL:?SERVER_DATABASE_URL must be set in .env}
+      PURGE_DATABASE_URL: ${PURGE_DATABASE_URL:?PURGE_DATABASE_URL must be set in .env}
     depends_on:
       postgres:
         condition: service_healthy
     restart: "no"
 
   server:
+    <<: *confined
     build:
       context: .
       target: server
-    env_file: .env
-    # Set here, after .env, which cannot change them. /health and /ready listen inside the container
-    # only, for its health check. The widget listens on every interface of the container, for the
-    # reverse proxy.
     environment:
+      <<: [*chat-model, *embedding-model]
+      SERVER_DATABASE_URL: ${SERVER_DATABASE_URL:?SERVER_DATABASE_URL must be set in .env}
+      AGENT_PASSWORD: ${AGENT_PASSWORD:?AGENT_PASSWORD must be set in .env}
+      LOG_LEVEL: ${LOG_LEVEL:-}
+      CLASSIFICATION_REVIEW_THRESHOLD: ${CLASSIFICATION_REVIEW_THRESHOLD:-}
+      CLASSIFICATION_TIMEOUT_SECONDS: ${CLASSIFICATION_TIMEOUT_SECONDS:-}
+      AGENT_TIMEOUT_SECONDS: ${AGENT_TIMEOUT_SECONDS:-}
+      WEB_TIME_ZONE: ${WEB_TIME_ZONE:-}
+      SLACK_BOT_TOKEN: ${SLACK_BOT_TOKEN:-}
+      SLACK_APP_TOKEN: ${SLACK_APP_TOKEN:-}
+      EMAIL_USER: ${EMAIL_USER:-}
+      EMAIL_PASSWORD: ${EMAIL_PASSWORD:-}
+      EMAIL_ADDRESS: ${EMAIL_ADDRESS:-}
+      EMAIL_IMAP_HOST: ${EMAIL_IMAP_HOST:-}
+      EMAIL_IMAP_PORT: ${EMAIL_IMAP_PORT:-}
+      EMAIL_SMTP_HOST: ${EMAIL_SMTP_HOST:-}
+      EMAIL_SMTP_PORT: ${EMAIL_SMTP_PORT:-}
+      EMAIL_SECURE: ${EMAIL_SECURE:-}
+      EMAIL_TRUSTED_AUTHSERV_ID: ${EMAIL_TRUSTED_AUTHSERV_ID:-}
+      EMAIL_TRUST_LOCAL_SENDERS: ${EMAIL_TRUST_LOCAL_SENDERS:-}
+      WIDGET_ALLOWED_ORIGINS: ${WIDGET_ALLOWED_ORIGINS:-}
+      WIDGET_IDENTITY_SECRETS: ${WIDGET_IDENTITY_SECRETS:-}
+      WIDGET_TRUST_PROXY: ${WIDGET_TRUST_PROXY:-}
+      WIDGET_ATTACHMENTS_QUOTA_MB: ${WIDGET_ATTACHMENTS_QUOTA_MB:-}
+      # Not from .env, which cannot change them. /health and /ready listen inside the container only,
+      # for its health check. The widget listens on every interface of the container, for the reverse
+      # proxy.
       SERVER_HOST: 127.0.0.1
       WIDGET_HOST: 0.0.0.0
       ATTACHMENTS_DIR: /data/attachments
@@ -65,41 +147,38 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
+      # Stopped before them when an update replaces them: a message in progress then ends, and an
+      # answer that went out is recorded.
+      postgres:
+        condition: service_healthy
+        restart: true
       agent:
         condition: service_started
+        restart: true
+    # The time to end the answers in progress when it stops, such as for an update.
+    stop_grace_period: 30s
     deploy:
       resources:
         limits:
           memory: 1g
     restart: unless-stopped
 
-  # The agent, built with eve: the model and its tools. It gets only the settings it needs, not the
-  # tokens of Slack or the mailbox. No port is published: the server reaches it through the network
-  # of Docker, with AGENT_PASSWORD.
+  # The agent, built with eve: the model and its tools. No port is published: the server reaches it
+  # through the network of Docker, with AGENT_PASSWORD.
   agent:
+    <<: *confined
     build:
       context: .
       target: agent
     environment:
-      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-}
-      OLLAMA_MODEL: ${OLLAMA_MODEL:-}
-      OLLAMA_API_KEY: ${OLLAMA_API_KEY:-}
-      MODEL_PROVIDER: ${MODEL_PROVIDER:-}
-      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      OPENAI_MODEL: ${OPENAI_MODEL:-}
-      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-}
-      OLLAMA_EMBEDDING_MODEL: ${OLLAMA_EMBEDDING_MODEL:-}
-      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-}
-      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
-      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-}
-      EMBEDDING_TIMEOUT_SECONDS: ${EMBEDDING_TIMEOUT_SECONDS:-}
+      <<: [*chat-model, *embedding-model]
       SERVER_DATABASE_URL: ${SERVER_DATABASE_URL:?SERVER_DATABASE_URL must be set in .env}
       AGENT_PASSWORD: ${AGENT_PASSWORD:?AGENT_PASSWORD must be set in .env}
     volumes:
-      # The session of each message while it is handled, so a restart resumes it. eve deletes a
-      # session once its message is handled.
+      # The session of each message while it is handled. eve deletes it once the message is handled, and
+      # the next attempt at a message that was cut starts by ending the session left.
       - agent-sessions:/app/.eve
+    stop_grace_period: 30s
     expose:
       - "4120"
     depends_on:
@@ -112,11 +191,13 @@ services:
     restart: unless-stopped
 
   web:
-    build:
-      context: .
-      target: web
-    env_file: .env
+    <<: [*confined, *web-image]
     environment:
+      APP_DATABASE_URL: ${APP_DATABASE_URL:?APP_DATABASE_URL must be set in .env}
+      WEB_PUBLIC_ORIGIN: ${WEB_PUBLIC_ORIGIN:-}
+      WEB_TRUST_PROXY: ${WEB_TRUST_PROXY:-}
+      WEB_TIME_ZONE: ${WEB_TIME_ZONE:-}
+      ATTACHMENT_RETENTION_DAYS: ${ATTACHMENT_RETENTION_DAYS:-}
       WEB_HOST: 0.0.0.0
       ATTACHMENTS_DIR: /data/attachments
     volumes:
@@ -133,15 +214,55 @@ services:
           memory: 512m
     restart: unless-stopped
 
-  # The maintenance commands: first administrator, purge, erasure of a person. Started only by
+  # Deletes what the retention periods no longer allow to keep, when it starts then every day. After a
+  # failure, it tries again an hour later, and it is unhealthy after two days without a success. Apart
+  # from the web interface, which has no right to delete.
+  purge:
+    <<: [*confined, *web-image]
+    command:
+      - sh
+      - -c
+      - while true; do if node packages/core/scripts/purge.ts; then touch /tmp/purged; sleep 86400; else sleep 3600; fi; done
+    # Passes the stop signal on, which sh ignores as the first process of a container.
+    init: true
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "process.exit(Date.now() - fs.statSync('/tmp/purged').mtimeMs < 2 * 86400000 ? 0 : 1)",
+        ]
+      interval: 30s
+      timeout: 5s
+      start_period: 2m
+    environment:
+      PURGE_DATABASE_URL: ${PURGE_DATABASE_URL:?PURGE_DATABASE_URL must be set in .env}
+      ATTACHMENT_RETENTION_DAYS: ${ATTACHMENT_RETENTION_DAYS:-}
+      ATTACHMENTS_DIR: /data/attachments
+    volumes:
+      - attachments:/data/attachments
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+    restart: unless-stopped
+
+  # The maintenance commands: first administrator, erasure of a person, help articles. Started only by
   # docker compose run, with the files of the widget writable, so an erasure deletes them.
   tools:
-    build:
-      context: .
-      target: web
+    <<: [*confined, *web-image]
     profiles: ["tools"]
-    env_file: .env
+    healthcheck:
+      disable: true
     environment:
+      <<: *embedding-model
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set in .env}
+      APP_DATABASE_URL: ${APP_DATABASE_URL:?APP_DATABASE_URL must be set in .env}
+      ATTACHMENT_RETENTION_DAYS: ${ATTACHMENT_RETENTION_DAYS:-}
       ATTACHMENTS_DIR: /data/attachments
     volumes:
       - attachments:/data/attachments

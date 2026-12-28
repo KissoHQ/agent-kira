@@ -1,11 +1,16 @@
+import { once } from "node:events";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { type AddressInfo, connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
   attachments,
+  contacts,
   events,
   messages,
+  projectContacts,
+  projects,
   requests,
   type Database,
   storeInboundMessage,
@@ -19,9 +24,25 @@ import {
 } from "@request-agent/core/testing";
 import { beforeEach, describe, expect, it } from "vitest";
 
+import { streamedRequest, streamOf } from "../../test/streamed-request.ts";
+import { failingWhen } from "../../test/failing-database.ts";
 import type { HandledMessage } from "../agent/handle-message.ts";
-import { conversationLifetimeMs, createWidgetApp, quotaRecountIntervalMs } from "./adapter.ts";
-import { maxWaitingMessages, maxWaitingPerAddress, messageRate } from "./admission.ts";
+import {
+  conversationHeader,
+  conversationLifetimeMs,
+  createWidgetApp,
+  identityHeader,
+  maxBodyBytes,
+  quotaRecountIntervalMs,
+} from "./adapter.ts";
+import {
+  maxConcurrentUploads,
+  maxSmallBytes,
+  maxWaitingMessages,
+  maxWaitingPerSender,
+  messageRate,
+  readRate,
+} from "./admission.ts";
 import { signIdentity } from "./identity.ts";
 import { listenForWidget } from "./start.ts";
 
@@ -40,13 +61,14 @@ beforeEach(async () => {
 async function widgetFor(
   handle?: (input: TurnInput) => Promise<HandledMessage>,
   attachmentsQuotaBytes = 1024 * 1024 * 1024,
-  more: { db?: Database; now?: () => Date } = {},
+  more: { db?: Database; now?: () => Date; trustProxy?: boolean } = {},
 ) {
   const inputs: TurnInput[] = [];
   const folder = await mkdtemp(join(tmpdir(), "widget-"));
   const widget = await createWidgetApp({
     db: more.db ?? getAppDatabase(),
     now: more.now,
+    trustProxy: more.trustProxy,
     unrecordedRetryDelayMs: 0,
     handle:
       handle ??
@@ -75,22 +97,13 @@ function newMessage(fields: Record<string, string>, files: File[] = []) {
   return { method: "POST", body: form, headers: { origin: portal } };
 }
 
-// The database of the agent server, whose given method fails while `down` says so, as when the
-// connection is lost.
-function failingWhen(method: "transaction" | "update", down: () => boolean): Database {
-  const db = getAppDatabase();
-  return new Proxy(db, {
-    get(target, property) {
-      if (property === method && down()) {
-        return () => {
-          throw new Error("Connection terminated");
-        };
-      }
-      const value: unknown = Reflect.get(target, property, target);
-      return typeof value === "function" ? value.bind(target) : value;
-    },
-  });
-}
+// The same request, about a conversation: its token is in a header.
+const about = (token: string, init: { headers?: Record<string, string> } = {}) => ({
+  ...init,
+  headers: { ...init.headers, [conversationHeader]: token },
+});
+const readPath = "/widget/conversation";
+const replyPath = "/widget/conversation/messages";
 
 // Where a request comes from, as the Node.js server gives it to the app.
 const fromAddress = (address: string) => ({ incoming: { socket: { remoteAddress: address } } });
@@ -106,6 +119,30 @@ function signed(email = bruno) {
   };
 }
 
+// More people of the client who work on the project of the portal.
+async function addColleagues(emails: string[]): Promise<void> {
+  const rows = await getDatabase().select({ id: projects.id, key: projects.key }).from(projects);
+  const projectId = rows.find(({ key }) => key === "PORTAL")?.id ?? "";
+  const added = await getDatabase()
+    .insert(contacts)
+    .values(emails.map((email) => ({ email })))
+    .returning({ id: contacts.id });
+  await getDatabase()
+    .insert(projectContacts)
+    .values(added.map(({ id }) => ({ contactId: id, projectId })));
+}
+
+// A message without files, with its size, as a browser sends it.
+function announced(init: ReturnType<typeof newMessage>) {
+  return { ...init, headers: { ...init.headers, "content-length": String(maxSmallBytes) } };
+}
+
+// The same message, with the place of the person signed in asked for first.
+function placed(init: ReturnType<typeof newMessage>, identity: Record<string, string>) {
+  const headers = { ...init.headers, [identityHeader]: String(new URLSearchParams(identity)) };
+  return { ...init, headers };
+}
+
 async function conversationOf(response: Response): Promise<string> {
   const body: unknown = await response.json();
   if (typeof body !== "object" || body === null || !("conversation" in body)) {
@@ -113,6 +150,22 @@ async function conversationOf(response: Response): Promise<string> {
   }
   return String(body.conversation);
 }
+
+// Each request says it comes from another address, through the same proxy or the same person.
+const readOften = async (trustProxy: boolean, forwardedFor: (index: number) => string) => {
+  const widget = await widgetFor(undefined, undefined, { trustProxy });
+  const read = async (forwarded: string) => {
+    const init = about("unknown", { headers: { "x-forwarded-for": forwarded } });
+    return (await widget.app.request(readPath, init, fromAddress("127.0.0.1"))).status;
+  };
+  for (let index = 0; index < readRate.max; index += 1) {
+    // oxlint-disable-next-line no-await-in-loop
+    await read(forwardedFor(index));
+  }
+  return read;
+};
+
+const capture = () => new File([png], "capture.png", { type: "image/png" });
 
 describe("the widget channel", () => {
   it("serves the script that applications embed", async () => {
@@ -122,6 +175,13 @@ describe("the widget channel", () => {
 
     expect(response.headers.get("content-type")).toContain("text/javascript");
     expect(await response.text()).toContain("attachShadow");
+
+    // A browser that has it already does not get it again until it changes.
+    const again = await app.request("/widget/widget.js", {
+      headers: { "If-None-Match": response.headers.get("etag") ?? "" },
+    });
+    expect(response.headers.get("cache-control")).toBe("no-cache");
+    expect(again.status).toBe(304);
   });
 
   it("stores a message of a signed-in person with its file, and hands it to the agent as verified", async () => {
@@ -160,6 +220,53 @@ describe("the widget channel", () => {
     );
   });
 
+  it("receives once a message sent again because its answer was lost", async () => {
+    const widget = await widgetFor();
+    // The browser draws a secret for each message, and keeps it when it sends the message again.
+    const ids = { Panne: "a1".repeat(32), Encore: "b2".repeat(32) };
+    const send = (path: string, text: keyof typeof ids, conversation = "") =>
+      widget.app.request(
+        path,
+        about(
+          conversation,
+          newMessage({ kind: "BUG", id: ids[text], text, ...signed() }, [capture()]),
+        ),
+      );
+
+    const token = await conversationOf(await send("/widget/messages", "Panne"));
+    const again = await conversationOf(await send("/widget/messages", "Panne"));
+    const reply = await send(replyPath, "Encore", token);
+    const replyAgain = await send(replyPath, "Encore", token);
+    await widget.idle();
+
+    expect(again).toBe(token);
+    expect([reply.status, replyAgain.status]).toEqual([202, 202]);
+    expect(widget.inputs).toHaveLength(2);
+    const stored = await getDatabase().select().from(messages).orderBy(messages.receivedAt);
+    const received = stored.filter((message) => message.direction === "INBOUND");
+    expect(received.map((message) => message.bodyText)).toEqual(["Panne", "Encore"]);
+    expect(await readdir(widget.folder)).toHaveLength(2);
+    // The database never holds what opens the conversation.
+    expect(JSON.stringify(stored)).not.toContain(ids.Panne);
+    expect(JSON.stringify(stored)).not.toContain(token);
+  });
+
+  it("receives once a message sent twice at the same time, and refuses an invented identifier", async () => {
+    const widget = await widgetFor();
+    const send = (id: string) =>
+      widget.app.request(
+        "/widget/messages",
+        newMessage({ kind: "BUG", id, text: "Panne", ...signed() }),
+      );
+
+    const [first, second] = await Promise.all([send("c3".repeat(32)), send("c3".repeat(32))]);
+    await widget.idle();
+
+    expect([first?.status, second?.status]).toEqual([202, 202]);
+    expect(widget.inputs).toHaveLength(1);
+    expect((await send("not-a-secret")).status).toBe(400);
+  });
+
   it("shows the conversation with the answer of the agent to the browser that holds it", async () => {
     const widget = await widgetFor();
     const token = await conversationOf(
@@ -170,9 +277,7 @@ describe("the widget channel", () => {
     );
     await widget.idle();
 
-    const thread: unknown = await (
-      await widget.app.request(`/widget/conversations/${token}`)
-    ).json();
+    const thread: unknown = await (await widget.app.request(readPath, about(token))).json();
 
     expect(thread).toEqual({
       messages: [
@@ -187,7 +292,30 @@ describe("the widget channel", () => {
       requests: [],
       waiting: false,
     });
-    expect((await widget.app.request("/widget/conversations/unknown")).status).toBe(404);
+    expect((await widget.app.request(readPath, about("unknown"))).status).toBe(404);
+  });
+
+  it("counts a line break as one character, as the widget does", async () => {
+    const widget = await widgetFor();
+    // Forms send each of these line breaks as two characters.
+    const longest = "a\n".repeat(2499) + "aa";
+    const send = (text: string) =>
+      widget.app.request(
+        "/widget/messages",
+        newMessage({ kind: "QUESTION", text: text.replaceAll("\n", "\r\n"), email: bruno }),
+      );
+
+    const accepted = await send(longest);
+    const refused = await send(`${longest}a`);
+    await widget.idle();
+
+    expect(accepted.status).toBe(202);
+    expect(refused.status).toBe(400);
+    const [message] = await getDatabase()
+      .select({ text: messages.bodyText })
+      .from(messages)
+      .orderBy(messages.receivedAt);
+    expect(message?.text).toBe(longest);
   });
 
   it("gives the status of a request created by the conversation as a label and a code", async () => {
@@ -220,9 +348,7 @@ describe("the widget channel", () => {
     );
     await widget.idle();
 
-    const thread: unknown = await (
-      await widget.app.request(`/widget/conversations/${token}`)
-    ).json();
+    const thread: unknown = await (await widget.app.request(readPath, about(token))).json();
 
     expect(thread).toMatchObject({
       requests: [
@@ -277,8 +403,11 @@ describe("the widget channel", () => {
     await widget.idle();
 
     const response = await widget.app.request(
-      `/widget/conversations/${token}/messages`,
-      newMessage({ text: "Toujours en panne", ...signed(), email: "someone@else.example" }),
+      replyPath,
+      about(
+        token,
+        newMessage({ text: "Toujours en panne", ...signed(), email: "someone@else.example" }),
+      ),
     );
     await widget.idle();
 
@@ -309,15 +438,42 @@ describe("the widget channel", () => {
     await widget.idle();
 
     time = new Date(time.getTime() + conversationLifetimeMs - 60_000);
-    expect((await widget.app.request(`/widget/conversations/${token}`)).status).toBe(200);
+    const open = await widget.app.request(readPath, about(token));
+    expect(open.status).toBe(200);
+    // Neither the browser of a shared computer nor a proxy keeps a private conversation.
+    expect(open.headers.get("cache-control")).toBe("no-store");
     time = new Date(time.getTime() + 60_000);
 
-    expect((await widget.app.request(`/widget/conversations/${token}`)).status).toBe(404);
+    expect((await widget.app.request(readPath, about(token))).status).toBe(404);
     const reply = await widget.app.request(
-      `/widget/conversations/${token}/messages`,
-      newMessage({ text: "Toujours en panne", ...signed() }),
+      replyPath,
+      about(token, newMessage({ text: "Toujours en panne", ...signed() })),
     );
     expect(reply.status).toBe(404);
+  });
+
+  it("still answers a page open since before the update, whose script puts the token in the address", async () => {
+    const widget = await widgetFor();
+    const token = await conversationOf(
+      await widget.app.request(
+        "/widget/messages",
+        newMessage({ kind: "BUG", text: "Panne", ...signed() }),
+      ),
+    );
+    await widget.idle();
+    const earlier = `/widget/conversations/${token}`;
+
+    const reply = await widget.app.request(
+      `${earlier}/messages`,
+      newMessage({ text: "Encore en panne", ...signed() }),
+    );
+    await widget.idle();
+    const read = await widget.app.request(earlier);
+
+    expect(reply.status).toBe(202);
+    expect(read.headers.get("cache-control")).toBe("no-store");
+    expect(JSON.stringify(await read.json())).toContain("Encore en panne");
+    expect((await widget.app.request("/widget/conversations/unknown")).status).toBe(404);
   });
 
   it("treats a reply without the signature of the person as unverified", async () => {
@@ -331,10 +487,7 @@ describe("the widget channel", () => {
     await widget.idle();
 
     // Someone else on the same computer, who found the conversation in the browser.
-    await widget.app.request(
-      `/widget/conversations/${token}/messages`,
-      newMessage({ text: "Annulez tout" }),
-    );
+    await widget.app.request(replyPath, about(token, newMessage({ text: "Annulez tout" })));
     await widget.idle();
 
     expect(widget.inputs.map((input) => input.trust)).toEqual(["VERIFIED", "UNVERIFIED"]);
@@ -355,8 +508,8 @@ describe("the widget channel", () => {
       ]),
     );
     const unknown = await widget.app.request(
-      "/widget/conversations/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/messages",
-      newMessage({ text: "Bonjour" }),
+      replyPath,
+      about("A".repeat(43), newMessage({ text: "Bonjour" })),
     );
 
     expect([empty.status, zip.status, unknown.status]).toEqual([400, 400, 404]);
@@ -368,10 +521,16 @@ describe("the widget channel", () => {
     const preflight = (origin: string) =>
       app.request("/widget/messages", {
         method: "OPTIONS",
-        headers: { origin, "access-control-request-method": "POST" },
+        headers: {
+          origin,
+          "access-control-request-method": "POST",
+          "access-control-request-headers": identityHeader,
+        },
       });
 
-    expect((await preflight(portal)).headers.get("access-control-allow-origin")).toBe(portal);
+    const allowed = await preflight(portal);
+    expect(allowed.headers.get("access-control-allow-origin")).toBe(portal);
+    expect(allowed.headers.get("access-control-allow-headers")).toBe(identityHeader);
     expect(
       (await preflight("https://evil.example")).headers.get("access-control-allow-origin"),
     ).toBe(null);
@@ -384,7 +543,7 @@ describe("the widget channel", () => {
       Array.from({ length: maxWaitingMessages + 10 }, async (_, index) =>
         widget.app.request(
           "/widget/messages",
-          newMessage({ kind: "QUESTION", text: "Bonjour", ...signed() }),
+          announced(newMessage({ kind: "QUESTION", text: "Bonjour", ...signed() })),
           fromAddress(`198.51.100.${index}`),
         ),
       ),
@@ -396,6 +555,175 @@ describe("the widget channel", () => {
     expect(await getDatabase().select().from(messages)).toHaveLength(maxWaitingMessages);
   });
 
+  it("never makes a person the applications know wait for strangers", async () => {
+    const widget = await widgetFor(() => new Promise(() => undefined));
+    const send = (address: string, identity?: Record<string, string>) => {
+      const message = announced(newMessage({ kind: "QUESTION", text: "Bonjour", ...signed() }));
+      return widget.app.request(
+        "/widget/messages",
+        identity === undefined ? message : placed(message, identity),
+        fromAddress(address),
+      );
+    };
+    await Promise.all(
+      Array.from({ length: maxWaitingMessages }, async (_, index) => send(`198.51.100.${index}`)),
+    );
+
+    expect((await send("203.0.113.7")).status).toBe(503);
+    expect((await send("203.0.113.7", signed())).status).toBe(202);
+    // Only a right signature gives this place.
+    expect((await send("203.0.113.7", { ...signed(), signature: "00" })).status).toBe(503);
+    expect((await send("203.0.113.7", { ...signed(), email: "eve@evil.example" })).status).toBe(
+      503,
+    );
+  });
+
+  it("lets the colleagues of one company write together from one network address", async () => {
+    const widget = await widgetFor(() => new Promise(() => undefined));
+    const colleagues = [bruno, "a@acme.example", "b@acme.example", "c@acme.example"];
+    await addColleagues(colleagues.slice(1));
+
+    const responses = await Promise.all(
+      colleagues.map(async (email) =>
+        widget.app.request(
+          "/widget/messages",
+          placed(
+            announced(newMessage({ kind: "QUESTION", text: "Bonjour", ...signed(email) })),
+            signed(email),
+          ),
+          fromAddress("203.0.113.7"),
+        ),
+      ),
+    );
+
+    expect(responses.map((response) => response.status)).toEqual([202, 202, 202, 202]);
+  });
+
+  it("receives the file of a person signed in while strangers send slowly", async () => {
+    const widget = await widgetFor();
+    const slow = Array.from({ length: maxConcurrentUploads }, async (_, index) =>
+      widget.app.request(
+        streamedRequest(new ReadableStream()),
+        undefined,
+        fromAddress(`198.51.100.${index}`),
+      ),
+    );
+    void Promise.all(slow);
+    const file = new File([png], "capture.png", { type: "image/png" });
+    const message = newMessage({ kind: "BUG", text: "Panne", ...signed() }, [file]);
+
+    const response = await widget.app.request(
+      "/widget/messages",
+      placed(message, signed()),
+      fromAddress("203.0.113.7"),
+    );
+
+    expect(response.status).toBe(202);
+  });
+
+  it("answers a message cut on its way", async () => {
+    const widget = await widgetFor();
+    const broken = new ReadableStream<Uint8Array>({
+      pull: () => Promise.reject(new Error("The connection is closed")),
+    });
+
+    expect((await widget.app.request(streamedRequest(broken))).status).toBe(408);
+  });
+
+  it("limits how often one network address reads", async () => {
+    const widget = await widgetFor();
+    const read = async (address: string) =>
+      (await widget.app.request(readPath, about("unknown"), fromAddress(address))).status;
+    for (let index = 0; index < readRate.max; index += 1) {
+      // oxlint-disable-next-line no-await-in-loop
+      await read("203.0.113.7");
+    }
+
+    expect(await read("203.0.113.7")).toBe(429);
+    expect(await read("198.51.100.4")).toBe(404);
+  });
+
+  it("counts the address that a trusted proxy adds last, and believes no address without a proxy", async () => {
+    const viaProxy = await readOften(true, (index) => `10.0.0.${index}, 203.0.113.7`);
+    expect(await viaProxy("10.0.1.1, 203.0.113.7")).toBe(429);
+    expect(await viaProxy("203.0.113.7, 198.51.100.4")).toBe(404);
+
+    const direct = await readOften(false, (index) => `10.0.0.${index}`);
+    expect(await direct("198.51.100.4")).toBe(429);
+  });
+
+  it("does not verify a message by the place of its sender alone", async () => {
+    const widget = await widgetFor();
+    const message = newMessage({ kind: "BUG", text: "Panne", email: "eve@evil.example" });
+
+    await widget.app.request("/widget/messages", placed(message, signed()));
+    await widget.idle();
+
+    expect(widget.inputs).toMatchObject([{ trust: "UNVERIFIED" }]);
+  });
+
+  it("refuses at once a message that is too large, by the size it announces", async () => {
+    const widget = await widgetFor();
+    const server = await listenForWidget(widget.app.fetch, "127.0.0.1", 0);
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+    const { port } = server.address() as AddressInfo;
+    const socket = connect(port, "127.0.0.1");
+    try {
+      // Nothing of the body is sent.
+      socket.write(
+        `POST /widget/messages HTTP/1.1\r\nHost: kira\r\nContent-Length: ${maxBodyBytes + 1}\r\n\r\n`,
+      );
+      const [received] = await once(socket, "data");
+
+      expect(String(received)).toMatch(/^HTTP\/1\.1 413 /);
+      expect(String(received)).toContain("3 fichiers de 5 Mo au plus");
+    } finally {
+      socket.destroy();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it("refuses a message too large that does not announce its size, and one that is not a form", async () => {
+    const widget = await widgetFor();
+    const post = async (chunks: Uint8Array[], contentType: string) =>
+      (await widget.app.request(streamedRequest(streamOf(chunks), contentType))).status;
+    const large = Array.from({ length: 17 }, () => new Uint8Array(1024 * 1024));
+    const text = [new TextEncoder().encode("Bonjour")];
+
+    expect(await post(large, "multipart/form-data; boundary=x")).toBe(413);
+    expect(await post(text, "multipart/form-data; boundary=x")).toBe(400);
+    expect(await post(text, "text/plain")).toBe(400);
+  });
+
+  it("takes messages without files while slow clients keep every place for files", async () => {
+    const widget = await widgetFor();
+    const server = await listenForWidget(widget.app.fetch, "127.0.0.1", 0);
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+    const { port } = server.address() as AddressInfo;
+    const slow = Array.from({ length: maxConcurrentUploads }, (_, index) => {
+      const socket = connect({ port, host: "127.0.0.1", localAddress: `127.0.0.${index + 2}` });
+      socket.write(
+        `POST /widget/messages HTTP/1.1\r\nHost: kira\r\nContent-Type: multipart/form-data; boundary=x\r\nContent-Length: ${maxSmallBytes + 1}\r\n\r\n--x`,
+      );
+      return socket;
+    });
+    try {
+      await Promise.all(slow.map((socket) => once(socket, "connect")));
+      const response = await fetch(
+        `http://127.0.0.1:${port}/widget/messages`,
+        newMessage({ kind: "QUESTION", text: "Bonjour", ...signed() }),
+      );
+
+      expect(response.status).toBe(202);
+    } finally {
+      for (const socket of slow) {
+        socket.destroy();
+      }
+      await widget.idle();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
   it("keeps one address from filling the queue of the agent", async () => {
     const widget = await widgetFor(() => new Promise(() => undefined));
     const send = (address: string) =>
@@ -404,7 +732,7 @@ describe("the widget channel", () => {
         newMessage({ kind: "QUESTION", text: "Bonjour", ...signed() }),
         fromAddress(address),
       );
-    for (let sent = 0; sent < maxWaitingPerAddress; sent += 1) {
+    for (let sent = 0; sent < maxWaitingPerSender; sent += 1) {
       // oxlint-disable-next-line no-await-in-loop
       expect((await send("203.0.113.7")).status).toBe(202);
     }
@@ -497,7 +825,7 @@ describe("the widget channel", () => {
 
   it("gives the place back when a message is refused, so the sender can correct it", async () => {
     const widget = await widgetFor(() => new Promise(() => undefined));
-    for (let sent = 0; sent < maxWaitingPerAddress + 2; sent += 1) {
+    for (let sent = 0; sent < maxWaitingPerSender + 2; sent += 1) {
       // oxlint-disable-next-line no-await-in-loop
       const refused = await widget.app.request(
         "/widget/messages",
@@ -513,6 +841,37 @@ describe("the widget channel", () => {
       fromAddress("203.0.113.7"),
     );
     expect(accepted.status).toBe(202);
+  });
+
+  it("counts the messages left by a restart among those that wait, and never twice", async () => {
+    const stored = Array.from({ length: maxWaitingMessages }, (_, index) =>
+      storeInboundMessage(getAppDatabase(), {
+        channel: "WIDGET",
+        conversationExternalId: `conversation-${index}`,
+        externalId: `message-${index}`,
+        sender: bruno,
+        bodyText: "Bonjour",
+        raw: { verified: true, project: "PORTAL" },
+        sentAt: new Date(),
+      }),
+    );
+    await Promise.all(stored);
+    const work = Promise.withResolvers<HandledMessage>();
+    const widget = await widgetFor(() => work.promise);
+    const send = () =>
+      widget.app.request(
+        "/widget/messages",
+        newMessage({ kind: "BUG", text: "Panne", email: "eve@evil.example" }),
+        fromAddress("203.0.113.7"),
+      );
+
+    // A person the applications know has other places.
+    await expect.poll(async () => (await send()).status).toBe(503);
+    work.resolve({ reply: answer, filedBySystem: false });
+    await widget.idle();
+
+    expect((await send()).status).toBe(202);
+    await widget.idle();
   });
 
   it("handles at start the messages left unhandled by a restart", async () => {
@@ -568,7 +927,7 @@ describe("the widget channel", () => {
 
   it("removes the files of a message the database could not store, so they take no room", async () => {
     const widget = await widgetFor(undefined, png.length, {
-      db: failingWhen("transaction", () => true),
+      db: failingWhen(getAppDatabase(), "transaction", () => true),
     });
 
     const failed = await widget.app.request(
@@ -584,22 +943,25 @@ describe("the widget channel", () => {
     expect(await readdir(widget.folder)).toEqual([]);
   });
 
-  it("tries a message again later when not even its failure could be recorded", async () => {
-    let down = false;
+  it("tries a message again later when not even its outcome could be recorded", async () => {
+    let isDown = false;
+    let refusals = 0;
     let calls = 0;
     const widget = await widgetFor(
       () => {
         calls += 1;
-        if (calls === 1) {
-          // The model fails while the database is down: the failure cannot be recorded.
-          down = true;
-          return Promise.reject(new Error("Model unavailable"));
-        }
-        down = false;
+        // The database goes away while the model works, and comes back after it refused twice.
+        isDown = calls === 1;
         return Promise.resolve({ reply: answer, filedBySystem: false });
       },
       undefined,
-      { db: failingWhen("update", () => down) },
+      {
+        db: failingWhen(getAppDatabase(), "update", () => {
+          const refuses = isDown && refusals < 2;
+          refusals += refuses ? 1 : 0;
+          return refuses;
+        }),
+      },
     );
 
     const sent = await widget.app.request(
@@ -609,16 +971,54 @@ describe("the widget channel", () => {
     );
     await widget.idle();
     const conversation = await widget.app.request(
-      `/widget/conversations/${await conversationOf(sent)}`,
-      { headers: { origin: portal } },
+      readPath,
+      about(await conversationOf(sent), { headers: { origin: portal } }),
       fromAddress("203.0.113.7"),
     );
 
-    expect(calls).toBe(2);
+    expect(refusals).toBe(2);
+    // The answer was ready: only its record is tried again.
+    expect(calls).toBe(1);
     expect(await conversation.json()).toMatchObject({
       messages: [{ fromAgent: false }, { fromAgent: true, text: answer }],
       waiting: false,
     });
+  });
+
+  it("resumes the messages waiting at a restart even when the database is down at their turn", async () => {
+    const stopped = await widgetFor(() => new Promise(() => {}));
+    // One after the other, as a person sends them.
+    for (const text of ["Un", "Deux", "Trois"]) {
+      // oxlint-disable-next-line no-await-in-loop
+      await stopped.app.request(
+        "/widget/messages",
+        newMessage({ kind: "BUG", text, ...signed() }),
+        fromAddress("203.0.113.7"),
+      );
+    }
+    let failures = 0;
+    let started = false;
+    const handled: string[] = [];
+    const restarted = await widgetFor(
+      (input) => {
+        started = true;
+        handled.push(input.messageId);
+        return Promise.resolve({ reply: answer, filedBySystem: false });
+      },
+      undefined,
+      {
+        // The database goes away after the first message, for the two next ones.
+        db: failingWhen(getAppDatabase(), "select", () => {
+          const down = started && failures < 2;
+          failures += down ? 1 : 0;
+          return down;
+        }),
+      },
+    );
+    await restarted.idle();
+
+    expect(failures).toBe(2);
+    expect(new Set(handled).size).toBe(3);
   });
 
   it("counts each address apart once it listens, so one sender cannot block the others", async () => {

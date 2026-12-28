@@ -3,12 +3,17 @@ import { describe, expect, it } from "vitest";
 import {
   loadAppDatabaseEnv,
   loadChatModel,
+  loadPurgeDatabaseEnv,
   loadServerDatabaseEnv,
   loadClassifierEnv,
   loadDatabaseEnv,
   loadEmbeddingModel,
   loadTestDatabaseEnv,
 } from "./env.ts";
+
+const at = (host: string) => ({
+  DATABASE_URL: `postgresql://request_agent:change-me@${host}/request_agent`,
+});
 
 describe("loadDatabaseEnv", () => {
   it("returns the database URL when it is a PostgreSQL URL", () => {
@@ -18,6 +23,20 @@ describe("loadDatabaseEnv", () => {
 
   it("rejects a URL of another protocol", () => {
     expect(() => loadDatabaseEnv({ DATABASE_URL: "mysql://127.0.0.1/db" })).toThrow(/DATABASE_URL/);
+  });
+
+  it("rejects a text that is not a URL, by naming the setting", () => {
+    expect(() => loadDatabaseEnv({ DATABASE_URL: "postgres" })).toThrow(/DATABASE_URL/);
+  });
+
+  it("accepts the password of the example on this machine only", () => {
+    expect(loadDatabaseEnv(at("127.0.0.1:5433"))).toEqual(at("127.0.0.1:5433"));
+    expect(() => loadDatabaseEnv(at("postgres:5432"))).toThrow(/the one of the example/);
+    expect(() =>
+      loadServerDatabaseEnv({
+        SERVER_DATABASE_URL: "postgresql://request_agent_server:change-me-three@postgres/kira",
+      }),
+    ).toThrow(/the one of the example/);
   });
 
   it("rejects a missing URL", () => {
@@ -46,6 +65,15 @@ describe("loadAppDatabaseEnv", () => {
     expect(() => loadAppDatabaseEnv(env)).toThrow(/request_agent_app/);
   });
 
+  it("rejects a password that the migrations could not give to the role", () => {
+    for (const password of ["clé-de-la-base", "100%-sure"]) {
+      const APP_DATABASE_URL = `postgresql://request_agent_app:${password}@postgres:5432/x`;
+      expect(() => loadAppDatabaseEnv({ APP_DATABASE_URL })).toThrow(/APP_DATABASE_URL/);
+    }
+    const APP_DATABASE_URL = "postgresql://request_agent_app:100%25-sure@postgres:5432/x";
+    expect(loadAppDatabaseEnv({ APP_DATABASE_URL })).toEqual({ APP_DATABASE_URL });
+  });
+
   it("rejects a URL without a password", () => {
     const env = { APP_DATABASE_URL: "postgresql://request_agent_app@127.0.0.1:5433/request_agent" };
     expect(() => loadAppDatabaseEnv(env)).toThrow(/APP_DATABASE_URL/);
@@ -61,6 +89,16 @@ describe("loadClassifierEnv", () => {
       loadClassifierEnv({ ...ollama, CLASSIFICATION_REVIEW_THRESHOLD: "" })
         .CLASSIFICATION_REVIEW_THRESHOLD,
     ).toBe(0.8);
+  });
+
+  it("asks more confidence of a model of the OpenAI kind, which is surer of itself", () => {
+    const openai = { MODEL_PROVIDER: "openai", OPENAI_MODEL: "gpt-6-sol" };
+
+    expect(loadClassifierEnv(openai).CLASSIFICATION_REVIEW_THRESHOLD).toBe(0.99);
+    expect(
+      loadClassifierEnv({ ...openai, CLASSIFICATION_REVIEW_THRESHOLD: "0.5" })
+        .CLASSIFICATION_REVIEW_THRESHOLD,
+    ).toBe(0.5);
   });
 
   it("reads a threshold between 0 and 1", () => {
@@ -87,6 +125,12 @@ describe("loadChatModel", () => {
     };
     expect(loadChatModel(ollama)).toEqual(expected);
     expect(loadChatModel({ ...ollama, MODEL_PROVIDER: "" })).toEqual(expected);
+  });
+
+  it("reads the address of Ollama with or without a slash at its end", () => {
+    const written = { ...ollama, OLLAMA_BASE_URL: `${ollama.OLLAMA_BASE_URL}/` };
+    expect(loadChatModel(written).baseUrl).toBe(ollama.OLLAMA_BASE_URL);
+    expect(loadEmbeddingModel(written).baseUrl).toBe(ollama.OLLAMA_BASE_URL);
   });
 
   it("reads the OpenAI settings, with the official endpoint by default", () => {
@@ -173,5 +217,19 @@ describe("loadServerDatabaseEnv", () => {
         SERVER_DATABASE_URL: "postgresql://request_agent_app:secret@127.0.0.1:5433/request_agent",
       }),
     ).toThrow(/request_agent_server/);
+  });
+});
+
+describe("loadPurgeDatabaseEnv", () => {
+  it("returns the URL of the role of the purge, and refuses the owner of the database", () => {
+    const env = {
+      PURGE_DATABASE_URL: "postgresql://request_agent_purge:secret@127.0.0.1:5433/request_agent",
+    };
+    expect(loadPurgeDatabaseEnv(env)).toEqual(env);
+    expect(() =>
+      loadPurgeDatabaseEnv({
+        PURGE_DATABASE_URL: "postgresql://request_agent:secret@127.0.0.1:5433/request_agent",
+      }),
+    ).toThrow(/request_agent_purge/);
   });
 });

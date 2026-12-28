@@ -1,7 +1,10 @@
+import { eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { alice, bruno, chloeSlackId, classified, storeMessage } from "../../test/fixtures.ts";
 import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
+import { explainForModel } from "../agent/explain.ts";
+import { events, requests } from "../db/schema.ts";
 import { seedDatabase } from "../db/seed.ts";
 import {
   addMessageToRequest,
@@ -10,7 +13,9 @@ import {
   updateRequest,
 } from "./commands.ts";
 import type { Classification } from "../classification/classifier.ts";
+import { findOwnCandidates } from "./duplicates.ts";
 import {
+  describeContact,
   findRequest,
   getRequestStatus,
   isMessageFiled,
@@ -18,8 +23,8 @@ import {
   listProjectRequests,
   searchRequests,
 } from "./queries.ts";
-import { reviewRequest } from "./review.ts";
-import { prepareTurn, type Trust } from "./turn.ts";
+import { markDuplicate, reviewRequest } from "./review.ts";
+import { prepareTurn, type Trust, type Turn } from "./turn.ts";
 
 const getDatabase = useTestDatabase();
 const getAppDatabase = useAppTestDatabase();
@@ -30,7 +35,13 @@ beforeEach(async () => {
 
 async function turnFor(
   sender: string,
-  options: { channel?: "SLACK" | "EMAIL"; trust?: Trust; thread?: string; text?: string } = {},
+  options: {
+    channel?: "SLACK" | "EMAIL" | "WIDGET";
+    site?: string;
+    trust?: Trust;
+    thread?: string;
+    text?: string;
+  } = {},
 ) {
   const messageId = await storeMessage(getDatabase(), {
     channel: options.channel,
@@ -41,7 +52,7 @@ async function turnFor(
   return prepareTurn(getAppDatabase(), {
     messageId,
     trust: options.trust ?? "VERIFIED",
-    channelAddress: null,
+    channelAddress: options.site ?? null,
   });
 }
 
@@ -78,6 +89,7 @@ async function fileWithoutProject(sender: string, title: string, thread?: string
   return request.reference;
 }
 
+const chloeEmail = "chloe.durand@initech.example";
 const chloe = (options: { thread?: string } = {}) =>
   turnFor(chloeSlackId, { channel: "SLACK", ...options });
 
@@ -152,6 +164,176 @@ describe("findRequest", () => {
       true,
     );
     expect((await findRequest(getAppDatabase(), await chloe(), { reference })).ok).toBe(false);
+  });
+});
+
+const sorted = (views: { reference: string }[]) => views.map((view) => view.reference).toSorted();
+
+// Every way for one message to read the requests: each one must follow the same rule.
+async function reached(turn: Turn, references: string[]) {
+  const db = getAppDatabase();
+  const found = await Promise.all(
+    references.map(async (reference) => {
+      const [one, status] = await Promise.all([
+        findRequest(db, turn, { reference }),
+        getRequestStatus(db, turn, { reference }),
+      ]);
+      return one.ok && status.ok ? [reference] : [];
+    }),
+  );
+  const searched = await searchRequests(db, turn, { query: "panier", limit: 10 });
+  const own = await listContactRequests(db, turn, { limit: 10 });
+  const listed = await listProjectRequests(db, turn, { projectKey: "SHOP", limit: 10 });
+  const candidates = await findOwnCandidates(
+    db,
+    classified(turn, { title: "Panier vidé", summary: "" }, "Panier vidé"),
+  );
+  return {
+    found: found.flat(),
+    searched: searched.ok && sorted(searched.value),
+    own: own.ok && sorted(own.value),
+    listedOfShop: listed.ok && sorted(listed.value),
+    candidatesOfShop: sorted(candidates),
+  };
+}
+
+describe("the requests a person reaches, by the channel they write from", () => {
+  it("shows a colleague's request on Slack only, and in the widget only those of the site", async () => {
+    const panier = { type: "BUG", title: "Panier vidé" } as const;
+    const ofAlice = await file(alice, { ...panier, projectKey: "SHOP" });
+    const own = await file(chloeEmail, { ...panier, projectKey: "SHOP" });
+    const ownElsewhere = await file(chloeEmail, { ...panier, projectKey: "CRM" });
+    const all = [ofAlice, own, ownElsewhere];
+    const text = "Panier vidé (SHOP)";
+
+    // Chloé also wrote in the request of Alice, from Slack.
+    const before = await turnFor(chloeSlackId, { channel: "SLACK", text });
+    const added = await addMessageToRequest(getAppDatabase(), before, { reference: ofAlice });
+    expect(added.ok).toBe(true);
+    expect(await reached(await turnFor(chloeSlackId, { channel: "SLACK", text }), all)).toEqual({
+      found: all,
+      searched: all,
+      own: all,
+      listedOfShop: [ofAlice, own],
+      // The request of Alice is hers: a message of Chloé never joins it by itself.
+      candidatesOfShop: [own],
+    });
+    expect(await reached(await turnFor(chloeEmail, { text }), all)).toEqual({
+      found: [own, ownElsewhere],
+      searched: [own, ownElsewhere],
+      own: [own, ownElsewhere],
+      listedOfShop: [own],
+      candidatesOfShop: [own],
+    });
+    const onSite = await turnFor(chloeEmail, { channel: "WIDGET", site: "SHOP", text });
+    expect(await reached(onSite, all)).toEqual({
+      found: [own],
+      searched: [own],
+      own: [own],
+      listedOfShop: [own],
+      candidatesOfShop: [own],
+    });
+  });
+
+  it("knows in the widget only the project of the site, even when the message names another", async () => {
+    const own = await file(chloeEmail, { type: "BUG", title: "Panier vidé", projectKey: "SHOP" });
+    const turn = await turnFor(chloeEmail, { channel: "WIDGET", site: "CRM", text: "Sur SHOP" });
+
+    expect(await describeContact(getAppDatabase(), turn)).toMatchObject({
+      projects: [{ key: "CRM" }],
+    });
+    expect(await reached(turn, [own])).toEqual({
+      found: [],
+      searched: [],
+      own: [],
+      listedOfShop: false,
+      candidatesOfShop: [],
+    });
+  });
+
+  it("reaches nothing in the widget of a site that is not known", async () => {
+    const own = await file(chloeEmail, { type: "BUG", title: "Panier vidé", projectKey: "SHOP" });
+
+    expect(await reached(await turnFor(chloeEmail, { channel: "WIDGET" }), [own])).toMatchObject({
+      found: [],
+      searched: [],
+    });
+  });
+
+  it("does not give a colleague's request by email, even in the same conversation", async () => {
+    await file(alice, { type: "BUG", title: "Panier vidé", projectKey: "SHOP" }, "thread-shop");
+
+    const turn = await turnFor(chloeEmail, { thread: "thread-shop" });
+
+    expect(await findRequest(getAppDatabase(), turn, {})).toEqual({
+      ok: false,
+      error: "NOT_FOUND",
+    });
+  });
+});
+
+describe("a request that repeats the one of someone else", () => {
+  it("tells its sender nothing of the other one", async () => {
+    const original = await file(alice, { type: "BUG", title: "Panier vidé", projectKey: "SHOP" });
+    const own = await file(chloeEmail, { type: "BUG", title: "Panier", projectKey: "SHOP" });
+    const team = { contactId: null };
+    await markDuplicate(getAppDatabase(), team, { reference: own, duplicateOf: original });
+    const turn = await turnFor(chloeEmail);
+
+    const told = JSON.stringify(
+      explainForModel([
+        await findRequest(getAppDatabase(), turn, { reference: own }),
+        await getRequestStatus(getAppDatabase(), turn, { reference: own }),
+        await listContactRequests(getAppDatabase(), turn, { limit: 10 }),
+      ]),
+    );
+
+    expect(told).toContain(own);
+    expect(told).not.toContain(original);
+    expect(told).not.toMatch(/duplicate/i);
+  });
+});
+
+describe("a request the server found to repeat the one of someone else", () => {
+  it("does not look different to its sender, until it waits for another reason", async () => {
+    await file(alice, { type: "BUG", title: "Panier vidé", projectKey: "SHOP" });
+    const own = await file(chloeEmail, { type: "BUG", title: "Panier", projectKey: "SHOP" });
+    await getDatabase()
+      .update(requests)
+      .set({
+        needsReview: true,
+        duplicateOfRequestId: sql`(select id from requests where number = 1)`,
+      })
+      .where(eq(requests.number, 2));
+    await getDatabase()
+      .insert(events)
+      .values({
+        requestId: sql`(select id from requests where number = 2)`,
+        type: "REVIEW_REQUESTED",
+        actorType: "AGENT",
+        data: { reason: "POSSIBLE_DUPLICATE", duplicateOf: "REQ-0001", confidence: 0.9 },
+      });
+    // The team then found that the other one repeats a third request.
+    await file(alice, { type: "BUG", title: "Panier plein", projectKey: "SHOP" });
+    const pair = { reference: "REQ-0001", duplicateOf: "REQ-0003" };
+    await markDuplicate(getAppDatabase(), { contactId: null }, pair);
+    const turn = await turnFor(chloeEmail);
+
+    const found = await findRequest(getAppDatabase(), turn, { reference: own });
+    const status = await getRequestStatus(getAppDatabase(), turn, { reference: own });
+    const listed = await listContactRequests(getAppDatabase(), turn, { limit: 10 });
+
+    expect(found).toMatchObject({ value: { request: { needsReview: false } } });
+    expect(JSON.stringify(found)).not.toContain("REVIEW_REQUESTED");
+    expect(status).toMatchObject({
+      value: { needsReview: false, lastEvent: { type: "CLASSIFIED" } },
+    });
+    expect(listed).toMatchObject({ value: [{ reference: own, needsReview: false }] });
+
+    const changes = { priority: "LOW" } as const;
+    expect(await updateRequest(getAppDatabase(), turn, { reference: own, changes })).toMatchObject({
+      value: { needsReview: true },
+    });
   });
 });
 

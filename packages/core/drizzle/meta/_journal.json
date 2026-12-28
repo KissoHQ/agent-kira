@@ -169,6 +169,13 @@
       "when": 1798455121713,
       "tag": "0023_invitation_author",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1798463364273,
+      "tag": "0024_channel_settings",
+      "breakpoints": true
     }
   ]
 }

@@ -15,6 +15,11 @@ declare module "vitest" {
 }
 
 const tables = [
+  schema.accountMailbox,
+  schema.channelSettings,
+  schema.channelStates,
+  schema.widgetKeys,
+  schema.widgetSites,
   schema.knowledgeArticles,
   schema.mailboxCursors,
   schema.slackCursors,

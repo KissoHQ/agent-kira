@@ -8,6 +8,7 @@ import {
   foreignKey,
   index,
   integer,
+  jsonb,
   pgEnum,
   pgTable,
   primaryKey,
@@ -495,4 +496,79 @@ export const knowledgeArticles = pgTable(
     unique("knowledge_articles_project_id_source_key").on(t.projectId, t.source),
     index("knowledge_articles_embedding_idx").using("hnsw", t.embedding.op("vector_cosine_ops")),
   ],
+);
+
+// How the agent reaches Slack and its mailbox, as an administrator set it in the web interface. Without
+// a row, the settings of the installation apply. The web interface writes the keys and cannot read them
+// back: only the server can.
+export const channelSettings = pgTable(
+  "channel_settings",
+  {
+    channel: channel("channel").primaryKey(),
+    // What is not secret, such as the address of the mailbox. Sealed with the keys: changing it makes
+    // them unreadable, so they can never be sent to another server.
+    options: jsonb("options").notNull(),
+    // Null when the channel was unplugged, even if the installation has settings for it.
+    sealedKeys: text("sealed_keys"),
+    updatedAt: updatedAt(),
+  },
+  // The widget has no account to sign in to: see widgetSites.
+  (t) => [check("channel_settings_not_widget", sql`${t.channel} <> 'WIDGET'`)],
+);
+
+// The sites that show the widget, each one for a project.
+export const widgetSites = pgTable(
+  "widget_sites",
+  {
+    id: id(),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => projects.id),
+    // Such as https://portal.example.com.
+    origin: text("origin").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [unique("widget_sites_project_id_origin_key").on(t.projectId, t.origin)],
+);
+
+// The key with which the application of a project tells who is signed in. The server needs the key itself
+// to check a signature, so it is sealed and not hashed. The web interface shows it once.
+export const widgetKeys = pgTable("widget_keys", {
+  projectId: uuid("project_id")
+    .primaryKey()
+    .references(() => projects.id),
+  sealedKey: text("sealed_key").notNull(),
+  updatedAt: updatedAt(),
+});
+
+// What the server last told about each channel, for the web interface, which runs apart.
+export const channelStates = pgTable("channel_states", {
+  channel: channel("channel").primaryKey(),
+  state: text("state", { enum: ["OFF", "CONNECTING", "ON", "PROBLEM"] }).notNull(),
+  // Where its settings come from. Null when it has none.
+  source: text("source", { enum: ["SITE", "INSTALLATION"] }),
+  // What it is connected to, such as the address of the mailbox.
+  label: text("label"),
+  problem: text("problem", {
+    enum: ["KEY_REFUSED", "SECOND_KEY_REFUSED", "SENDING_REFUSED", "UNREACHABLE", "UNREADABLE"],
+  }),
+  // Of the settings in use: older than those saved while the server takes them.
+  settingsAt: timestamp("settings_at", { withTimezone: true }),
+  since: timestamp("since", { withTimezone: true }).notNull(),
+  // The server writes it again and again: one that stopped is noticed.
+  seenAt: timestamp("seen_at", { withTimezone: true }).notNull(),
+});
+
+// The mailbox that sends the links of the accounts, when an administrator changed the one of the
+// installation. One row at most.
+export const accountMailbox = pgTable(
+  "account_mailbox",
+  {
+    id: integer("id").primaryKey().default(1),
+    options: jsonb("options").notNull(),
+    // Null when the mailbox of the installation is used again.
+    sealedKeys: text("sealed_keys"),
+    updatedAt: updatedAt(),
+  },
+  (t) => [check("account_mailbox_single", sql`${t.id} = 1`)],
 );

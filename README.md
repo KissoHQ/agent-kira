@@ -114,7 +114,8 @@ cp .env.example .env
 | `OLLAMA_API_KEY`                                                           | Optional. Bearer token of an authenticating proxy in front of a remote Ollama                                                                                                                                                                                 | —                                                                                |
 | `LOG_LEVEL`                                                                | Optional. Level of the logs of the server: `debug`, `info`, `warn` or `error`                                                                                                                                                                                 | `info` (default)                                                                 |
 | `CLASSIFICATION_REVIEW_THRESHOLD`                                          | Optional. Below this confidence, from 0 to 1, a request waits for a human review. The default suits the model: `0.8` with Ollama, `0.99` with `MODEL_PROVIDER=openai`, as [measured](docs/agent.md#measuring-the-classifier) with `ornith:9b` and `gpt-6-sol` | `0.99`                                                                           |
-| `SLACK_BOT_TOKEN`                                                          | Optional. Bot token of the Slack app. Without the two Slack tokens, the server runs without Slack                                                                                                                                                             | `xoxb-…`                                                                         |
+| `SETTINGS_SECRET`                                                          | Optional. Encrypts the keys that an administrator gives in the web interface, for the server and the web interface. At least 32 characters. Without it, the pages take no key                                                                                 | output of `openssl rand -hex 32`                                                 |
+| `SLACK_BOT_TOKEN`                                                          | Optional. Bot token of the Slack app. Without the two Slack tokens, here or in the web interface, the server runs without Slack                                                                                                                               | `xoxb-…`                                                                         |
 | `SLACK_APP_TOKEN`                                                          | Optional. App-level token with the `connections:write` scope, for Socket Mode                                                                                                                                                                                 | `xapp-…`                                                                         |
 | `LOCAL_MAIL_USER`, `LOCAL_MAIL_PASSWORD`                                   | Login and password of the agent's mailbox on the local mail server, used by Docker Compose. Never a real password                                                                                                                                             | `agent`, `change-me-mail`                                                        |
 | `LOCAL_MAIL_IMAP_PORT`, `LOCAL_MAIL_SMTP_PORT`                             | Optional. Ports of the local mail server on the machine (localhost only). They stay the same when the agent uses Gmail                                                                                                                                        | `3143`, `3025` (default)                                                         |
@@ -128,6 +129,7 @@ cp .env.example .env
 | `TEST_EMAIL_HOST`, `TEST_EMAIL_IMAP_PORT`, `TEST_EMAIL_SMTP_PORT`          | Optional. Server of the tests' mailbox, by default the local mail server                                                                                                                                                                                      | `127.0.0.1`, `3143`, `3025`                                                      |
 | `WEB_HOST`, `WEB_PORT`                                                     | Optional. Address and port of the web interface. Open it to the network only behind HTTPS                                                                                                                                                                     | `127.0.0.1`, `4112` (default)                                                    |
 | `WIDGET_ALLOWED_ORIGINS`                                                   | Optional. Origins of the applications that embed the widget, separated by commas. Without it, the server runs without the widget                                                                                                                              | `http://localhost:4114` (demo page)                                              |
+| `WIDGET_PUBLIC_ORIGIN`                                                     | Optional. Origin of the widget as the browsers reach it. The web interface writes it in the code to copy on a site                                                                                                                                            | `https://widget.example.com`                                                     |
 | `WIDGET_IDENTITY_SECRETS`                                                  | Optional. One secret per project, `PROJECT=secret`, given only to the application of that project, to sign the identity of the person signed in                                                                                                               | `PORTAL=` followed by the output of `openssl rand -hex 32`                       |
 | `ATTACHMENTS_DIR`                                                          | Absolute path of the folder of the files attached through the widget. Used by the web interface to download and delete them                                                                                                                                   | `/home/you/request-agent-attachments`                                            |
 | `ATTACHMENT_RETENTION_DAYS`                                                | Optional. Days the daily purge keeps the attached files once their request is resolved or closed                                                                                                                                                              | `7` (default)                                                                    |
@@ -198,20 +200,21 @@ The web interface (port 4112) and the widget (port 4113) open no port of the ser
 
 These variables differ from a local install. Everything else comes from `.env.example`:
 
-| Variable                                                                        | Value on the server                                                                                                                            |
-| ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `DATABASE_URL`, `APP_DATABASE_URL`, `SERVER_DATABASE_URL`, `PURGE_DATABASE_URL` | Host `postgres:5432`, the database service of the Compose file, such as `postgresql://request_agent_app:…@postgres:5432/request_agent`         |
-| `POSTGRES_PASSWORD`                                                             | A new random value, also written in `DATABASE_URL`. It only counts when the database is created: to change it later, see [Updating](#updating) |
-| `OLLAMA_BASE_URL`, `OLLAMA_API_KEY`                                             | Address of Ollama as the containers reach it, and the key of the proxy in front of it, if any                                                  |
-| `MODEL_PROVIDER`, `OPENAI_*`, `EMBEDDING_*`                                     | `openai` and the address, model and key (if any) of the service, to run the chat or the embedding model there instead of in Ollama             |
-| `AGENT_PASSWORD`                                                                | A new random value, such as the output of `openssl rand -hex 32`, never the one of a local install                                             |
-| `WEB_PUBLIC_ORIGIN`, `WEB_TRUST_PROXY`                                          | Address of the interface, such as `https://kira.example.com`, and `true`                                                                       |
-| `WEB_ADMIN_EMAIL`, `WEB_SMTP_*`                                                 | The email of the first administrator, and the mailbox that sends the links of the accounts (see [First administrator](#first-administrator))   |
-| `WIDGET_ALLOWED_ORIGINS`, `WIDGET_IDENTITY_SECRETS`, `WIDGET_TRUST_PROXY`       | Origins and secrets of the applications that embed the widget, and `true`                                                                      |
-| `EMAIL_*`                                                                       | The real mailbox, over TLS (see [Connecting email](#connecting-email)), or removed to run without email                                        |
-| `LOCAL_MAIL_*`, `TEST_*`, `POSTGRES_PORT`                                       | Removed: they serve the local mail server, the tests and the local database only                                                               |
+| Variable                                                                        | Value on the server                                                                                                                                                                                                                  |
+| ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `DATABASE_URL`, `APP_DATABASE_URL`, `SERVER_DATABASE_URL`, `PURGE_DATABASE_URL` | Host `postgres:5432`, the database service of the Compose file, such as `postgresql://request_agent_app:…@postgres:5432/request_agent`                                                                                               |
+| `POSTGRES_PASSWORD`                                                             | A new random value, also written in `DATABASE_URL`. It only counts when the database is created: to change it later, see [Updating](#updating)                                                                                       |
+| `OLLAMA_BASE_URL`, `OLLAMA_API_KEY`                                             | Address of Ollama as the containers reach it, and the key of the proxy in front of it, if any                                                                                                                                        |
+| `MODEL_PROVIDER`, `OPENAI_*`, `EMBEDDING_*`                                     | `openai` and the address, model and key (if any) of the service, to run the chat or the embedding model there instead of in Ollama                                                                                                   |
+| `AGENT_PASSWORD`                                                                | A new random value, such as the output of `openssl rand -hex 32`, never the one of a local install                                                                                                                                   |
+| `WEB_PUBLIC_ORIGIN`, `WEB_TRUST_PROXY`                                          | Address of the interface, such as `https://kira.example.com`, and `true`                                                                                                                                                             |
+| `WEB_ADMIN_EMAIL`, `WEB_SMTP_*`                                                 | The email of the first administrator, and the mailbox that sends the links of the accounts (see [First administrator](#first-administrator))                                                                                         |
+| `SETTINGS_SECRET`                                                               | A new random value, such as the output of `openssl rand -hex 32`: an administrator then plugs in Slack, the mailbox and the widget in the web interface (see [Channels](#channels))                                                  |
+| `WIDGET_PUBLIC_ORIGIN`, `WIDGET_TRUST_PROXY`                                    | Address of the widget, such as `https://widget.example.com`, and `true`                                                                                                                                                              |
+| `SLACK_*`, `EMAIL_*`, `WIDGET_ALLOWED_ORIGINS`, `WIDGET_IDENTITY_SECRETS`       | Removed when the channels are set in the web interface. Otherwise the real mailbox, over TLS (see [Connecting email](#connecting-email)), the tokens of Slack, and the origins and secrets of the applications that embed the widget |
+| `LOCAL_MAIL_*`, `TEST_*`, `POSTGRES_PORT`                                       | Removed: they serve the local mail server, the tests and the local database only                                                                                                                                                     |
 
-`SERVER_HOST`, `AGENT_URL`, `WIDGET_HOST`, `WEB_HOST`, the ports and `ATTACHMENTS_DIR` are set by the images and the Compose file, whatever `.env` says. Each service receives only the variables that `compose.production.yaml` names for it: the web interface gets no secret of Slack, of the mailbox of the agent or of the models, and only `migrate` and `tools` get `DATABASE_URL`, the owner of the database. A variable left empty counts as not set. The server does not start with a mistake in its settings, such as a channel set only in part, and its logs tell every mistake at once. The passwords of the database and of the agent given in `.env.example` are refused. Both trust settings are `true` because the reverse proxy replaces any `X-Forwarded-For` the person sends with their real address: Traefik does so by default.
+`SERVER_HOST`, `AGENT_URL`, `WIDGET_HOST`, `WEB_HOST`, the ports and `ATTACHMENTS_DIR` are set by the images and the Compose file, whatever `.env` says. Each service receives only the variables that `compose.production.yaml` names for it: the web interface gets no `SLACK_`, `EMAIL_` or model variable, the agent no secret of the channels, and only `migrate` and `tools` get `DATABASE_URL`, the owner of the database. A variable left empty counts as not set. The server does not start with a mistake in its settings, such as a channel set only in part, and its logs tell every mistake at once. The passwords of the database and of the agent given in `.env.example` are refused. Both trust settings are `true` because the reverse proxy replaces any `X-Forwarded-For` the person sends with their real address: Traefik does so by default.
 
 ### With Dokploy
 
@@ -277,6 +280,18 @@ Without a mailbox, or to help the only administrator when their own mailbox is l
 docker compose -f compose.production.yaml run --rm -it tools node packages/core/scripts/add-staff.ts --email dana.support@team.example --name "Dana Support" --role admin
 ```
 
+### Channels
+
+Under Administration → Canaux, an administrator plugs in Slack, the mailbox and the widget, and changes the mailbox that sends the links to the team, without access to the server. The page tells the state of each one: plugged in, being connected, or what is wrong and what to do.
+
+- Each page says where to find the keys, step by step. KIRA tries them before it saves them: one that is refused never replaces the one in use.
+- The keys are encrypted with `SETTINGS_SECRET`, and never shown again. Without this setting, the pages say that it is missing, and the variables of `.env` keep working.
+- What is saved there replaces the variables of `.env` for Slack and the mailbox, even once unplugged. For the widget, the sites of both are allowed.
+- For new keys of Slack or of the mailbox, the server ends the messages in progress, stops, and Docker starts it again with them, in less than a minute. No message is lost, as for an [update](#updating). A site of the widget is added while it runs; only the first one makes the server start again.
+- A mailbox with unread emails is refused until the administrator marks them as read, or ticks the box that lets KIRA answer them.
+
+Keep `SETTINGS_SECRET` with the other settings, apart from the copies of the database: neither gives the keys without the other. With another value, or without it, the saved keys cannot be read: the page says so, and they have to be given again.
+
 ### Checking
 
 `/ready` checks the database, and for the server the chat model, the agent and the start of each channel, and answers 503 with what is missing. Its checks run at most once every 5 seconds:
@@ -322,6 +337,8 @@ Once the migrations are applied, the previous version does not know what they ch
 ### Maintenance
 
 The service `purge` deletes the data past its retention period (see [Personal data](#personal-data)), when it starts then every day; `docker compose -f compose.production.yaml logs purge` tells what it deleted, and `ps` shows it `unhealthy` after two days without a success. A file that cannot be deleted makes it fail: it tries again an hour later, until the file is gone. A file that the database does not know is kept as long as the others, then deleted. The logs of each service are kept up to 50 MB, the oldest lost first.
+
+The settings (`.env`, or the environment in Dokploy) are not in the copies below: keep one of them too, in a place for secrets.
 
 The backups are yours to schedule, such as every day from cron, and to keep on another machine: they hold personal data, so only the people in charge may read them. One copies the database, the other the files of the widget. The volume of the files is `<project>_attachments`: `kira_attachments` on another server, `<app name>_attachments` with Dokploy. The copy of the database takes its name once it is complete, so one that fails does not replace the last good one:
 
@@ -390,10 +407,10 @@ Someone who forgot their password chooses "Mot de passe oublié ?" on the sign-i
 
 Two roles share the interface:
 
-| Role          | Can                                                                                                                                                                                                         |
-| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Member        | Handle the requests, and change their own password under "Mon compte"                                                                                                                                       |
-| Administrator | Also manage, under "Administration": the clients, their projects, the contacts and their projects, the channels dedicated to a project, the accounts of the team, and the files attached through the widget |
+| Role          | Can                                                                                                                                                                                                                                        |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Member        | Handle the requests, and change their own password under "Mon compte"                                                                                                                                                                      |
+| Administrator | Also manage, under "Administration": the clients, their projects, the contacts and their projects, the [channels](#channels) and the project each one is dedicated to, the accounts of the team, and the files attached through the widget |
 
 When the service of the OpenAI kind that runs a model announces its end (`shutdown_date` in its list of models), a banner tells the administrators on every page, three days before, two days before and the day before. It says what stops working and which setting to change. When the end could not be read for more than two days, the banner says so instead. Some services never announce an end: nothing is then shown.
 
@@ -429,6 +446,8 @@ pnpm demo:widget
 
 ## Connecting Slack
 
+An administrator can plug Slack in from the web interface, which opens Slack with the app already filled in (see [Channels](#channels)). The steps below set it with `.env` instead.
+
 The agent connects to Slack in Socket Mode: the server opens the connection, so no public address or tunnel is needed. Use a test workspace, never a company workspace with real data.
 
 1. Create a free workspace at [slack.com/get-started](https://slack.com/get-started#/createnew).
@@ -451,6 +470,8 @@ The agent watches its mailbox over IMAP and answers over SMTP. With the values o
 Any mail client can write to the agent on the local mail server, at `127.0.0.1`, SMTP port `3025` and IMAP port `3143`, which `LOCAL_MAIL_SMTP_PORT` and `LOCAL_MAIL_IMAP_PORT` can change. It accepts mail for any address, and creates a mailbox for each recipient, whose login and password are its address. Only this machine can reach it: the tests keep using it.
 
 ### With Gmail
+
+An administrator can give this mailbox in the web interface (see [Channels](#channels)). The steps below set it with `.env` instead.
 
 For people to write to the agent from their own mailbox, the agent gets a Gmail account of its own. It handles and answers every email of its inbox, so it must never be a personal mailbox.
 
@@ -567,6 +588,11 @@ agent-kira/
 │   │       ├── listen.ts           Starts listening, and tells a busy port in plain words
 │   │       ├── app.ts              Pages, actions, sign-in and protections
 │   │       ├── admin.ts            Administration pages and the page of one's own account
+│   │       ├── admin-forms.ts      Forms of these pages, and what they tell after an action
+│   │       ├── channels.ts         Pages that plug in Slack, the mailboxes and the widget
+│   │       ├── channel-status.ts   What these pages tell about a channel
+│   │       ├── account-checks.ts   Tries the keys of a channel before they are saved
+│   │       ├── account-mail.ts     Mailbox that sends the links, of the pages or of the installation
 │   │       ├── account-links.ts    First administrator, forgotten password and the links sent by email
 │   │       ├── account-emails.ts   Texts of the emails about the accounts
 │   │       ├── mailer.ts           Sends these emails, over TLS
@@ -591,6 +617,9 @@ agent-kira/
 │           ├── main.ts             Starts the server: logs, /health, /ready and the channels
 │           ├── config.ts           Environment variables validation
 │           ├── channel.ts          What each channel gets from the server when it starts
+│           ├── channels.ts         Starts the channels, and follows the settings of the web interface
+│           ├── channel-plans.ts    Settings of each channel: the web interface or the environment
+│           ├── channel-states.ts   Tells the web interface the state of each channel
 │           ├── shutdown.ts         Ends the work in progress when the server is told to stop
 │           ├── logger.ts           One line per event on the standard output
 │           ├── channel-handler.ts  Database and agent shared by the channel adapters
@@ -691,6 +720,14 @@ agent-kira/
 │       │   │   ├── accounts.ts     Accounts of the team and sign-in
 │       │   │   ├── links.ts        Links sent by email to choose the password of an account
 │       │   │   └── sessions.ts     Sessions of the web interface
+│       │   ├── settings/
+│       │   │   ├── seal.ts         Encrypts the keys given in the web interface
+│       │   │   ├── channels.ts     Accounts of Slack and of the mailbox of the clients
+│       │   │   ├── account-mailbox.ts  Mailbox that sends the links to the team
+│       │   │   ├── widget.ts       Sites of the widget, and the keys of their projects
+│       │   │   ├── states.ts       State of each channel, told by the server
+│       │   │   ├── refusals.ts     Tells a refused key from a service that does not answer
+│       │   │   └── slack-app.ts    Link to the creation of the Slack app
 │       │   ├── db/
 │       │   │   ├── schema.ts       Data model
 │       │   │   ├── client.ts       Database connection
@@ -745,6 +782,7 @@ All dependency versions are declared once in the `catalog` of `pnpm-workspace.ya
 - On each channel, the agent handles at most 100 messages an hour from one person the company knows. From the others, it handles at most 20 a day from one sender, 100 from one company domain, or from one network address in the widget, and 500 in total; verified senders and those who are not are counted apart. Beyond, nothing is refused: the message is filed for a person without the model, with the reason `TOO_MANY_MESSAGES`. The messages of one sender in a day are gathered in one request, until a person reviews it, and these requests come last in the review queue. In the review queue, one button closes those of the senders whose address is proved and who wrote too much, and another all the others, among whom may be real clients. These counts are kept in memory: a restart clears them ([decision 007](docs/decisions/007-duplicates-and-reliability.md#messages-given-to-the-model)).
 - The agent works at most 2000 seconds (about 33 minutes) on one message, its rewrite included. Beyond, the message is filed for a person, who gets its reference.
 - An answer is kept with its message until the channel takes it. When Slack or the mail server refuses it, it is sent again after 1, 5 and 15 minutes, then every 15 minutes, and again after a restart. On Slack, the server first looks whether the answer is already in the thread, so a call without an answer does not post it twice. It is given up a day after its message was handled, counted from the database so a restart does not start again, or at once when the refusal is final: a Slack channel deleted or archived, the bot removed from it, an address or a message the mail server refuses for good. The log says so, and the request stays in the web interface. A Slack call waits at most 30 seconds.
+- A mailbox of Microsoft 365 or Outlook cannot be plugged in: Microsoft no longer accepts a password for the programs that read a mailbox, and KIRA does not support the sign-in it asks for instead (OAuth). With another provider than Google, no sender is verified: every request waits for the team.
 - When Slack or the mail server is unreachable at startup, the server tries again after 10 seconds, then waits longer each time, up to every 5 minutes.
 - Some duplicates are missed: on 10 messages written on purpose without the words of the request they repeat, the search found 6. A person can mark them.
 - The files of the widget are kept as long as their request is open: when many requests stay open, an administrator frees the space.

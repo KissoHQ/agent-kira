@@ -418,6 +418,8 @@ describe("the widget", () => {
     expect(text).toContain(
       "&lt;script src=&quot;https://widget.example/widget/widget.js&quot; data-project=&quot;PORTAL&quot; defer&gt;",
     );
+    // The key alone recognizes nobody: the page tells where the people are added.
+    expect(text).toContain('<a href="/admin/contacts">Contacts</a> pour le projet PORTAL');
     // The server starts the widget with its first site.
     expect(text).toContain("Changement en cours");
   });

@@ -110,6 +110,11 @@ function keyCard(site: WidgetSiteRow, page: WidgetPage): Fragment {
       avec une clé secrète. Un projet n'a qu'une clé : une nouvelle remplace celle qui a pu être
       donnée à l'installation.
     </p>
+    <p class="muted">
+      KIRA reconnaît seulement les personnes inscrites dans
+      <a href="/admin/contacts">Contacts</a> pour le projet ${site.projectKey} : ajoutez-y vos
+      clients.
+    </p>
     ${
       site.hasKey
         ? html`<p class="warning">

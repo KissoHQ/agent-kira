@@ -118,9 +118,9 @@ function keyCard(site: WidgetSiteRow, page: WidgetPage): Fragment {
       donnée à l'installation.
     </p>
     <p class="muted">
-      KIRA reconnaît seulement les personnes inscrites dans
-      <a href="/admin/contacts">Contacts</a> pour le projet ${site.projectKey} : ajoutez-y vos
-      clients.
+      KIRA ajoute elle-même ces clients dans <a href="/admin/contacts">Contacts</a> à leur premier
+      message. Un contact enregistré par votre équipe n'est reconnu sur ce site que s'il a le projet
+      ${site.projectKey}.
     </p>
     ${
       site.hasKey

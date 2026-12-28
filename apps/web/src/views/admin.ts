@@ -376,7 +376,10 @@ export function contactsPage(
                   <td>${row.slackUserId ?? "—"}</td>
                   <td>${row.organization ?? "—"}</td>
                   <td>${row.projectKeys.join(", ") || "—"}</td>
-                  <td>${state(row.disabled, "Désactivé")}</td>
+                  <td>
+                    ${state(row.disabled, "Désactivé")}
+                    ${row.selfRegistered ? html`<span class="badge badge-gray">Ajouté par KIRA</span>` : ""}
+                  </td>
                   <td>
                     ${actionButton(
                       `/admin/contacts/${row.id}/disable`,
@@ -389,6 +392,11 @@ export function contactsPage(
           </tbody>
         </table>
       </div>
+      <p class="muted">
+        KIRA ajoute les personnes à leur premier message, quand le canal prouve qui elles sont.
+        Elles ne voient que leurs propres demandes. Pour leur ouvrir un projet ou les rattacher à un
+        client, ouvrez leur fiche et enregistrez-la.
+      </p>
       <p class="muted">
         Un contact désactivé, par exemple une personne qui a quitté le client, est traité comme un
         expéditeur inconnu : ses messages attendent une revue et il n'accède à aucune demande.

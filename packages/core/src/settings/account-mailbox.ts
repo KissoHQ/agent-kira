@@ -2,7 +2,13 @@ import { z } from "zod";
 
 import type { Database } from "../db/client.ts";
 import { accountMailbox } from "../db/schema.ts";
-import { type EmailKeys, type EmailOptions, openKeys, sealingContext } from "./channels.ts";
+import {
+  emailAccountInput,
+  type EmailKeys,
+  type EmailOptions,
+  openKeys,
+  sealingContext,
+} from "./channels.ts";
 import type { Sealer } from "./seal.ts";
 
 const context = "ACCOUNT_MAILBOX";
@@ -10,6 +16,17 @@ const mailboxOptions = z.object({ address: z.email(), smtpHost: z.string().min(1
 const mailboxKeys = z.object({ password: z.string().min(1) });
 
 export type AccountMailbox = Pick<EmailOptions, "address" | "smtpHost"> & EmailKeys;
+
+// What an administrator gives. This mailbox only sends: nobody has to know its reading server.
+export const accountMailboxInput = z
+  .looseObject({})
+  .transform((form) => ({ ...form, imapHost: form.smtpHost }))
+  .pipe(emailAccountInput)
+  .transform(({ options, keys }): AccountMailbox => ({
+    address: options.address,
+    smtpHost: options.smtpHost,
+    ...keys,
+  }));
 
 export type OpenedMailbox =
   | { kind: "ACCOUNT"; updatedAt: Date; mailbox: AccountMailbox }

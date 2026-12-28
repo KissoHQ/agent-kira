@@ -362,6 +362,7 @@ export {
 } from "./settings/widget.ts";
 export {
   type AccountMailbox,
+  accountMailboxInput,
   forgetAccountMailbox,
   openAccountMailbox,
   type OpenedMailbox,

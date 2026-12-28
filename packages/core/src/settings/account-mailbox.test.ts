@@ -2,7 +2,12 @@ import { expect, it } from "vitest";
 
 import { useAppTestDatabase, useTestDatabase } from "../../test/database.ts";
 import { accountMailbox } from "../db/schema.ts";
-import { forgetAccountMailbox, openAccountMailbox, saveAccountMailbox } from "./account-mailbox.ts";
+import {
+  accountMailboxInput,
+  forgetAccountMailbox,
+  openAccountMailbox,
+  saveAccountMailbox,
+} from "./account-mailbox.ts";
 import { createSealer } from "./seal.ts";
 
 const getDatabase = useTestDatabase();
@@ -40,4 +45,18 @@ it("does not give its password to another mail server", async () => {
     .set({ options: { address: mailbox.address, smtpHost: "smtp.evil.example" } });
 
   expect((await openAccountMailbox(db, sealer))?.kind).toBe("UNREADABLE");
+});
+
+it("only needs the server that sends", () => {
+  const given = { provider: "OTHER", address: " Comptes@Exemple.fr ", password: "mot-de-passe" };
+
+  expect(accountMailboxInput.parse({ ...given, smtpHost: "smtp.exemple.fr" })).toEqual(mailbox);
+  expect(accountMailboxInput.safeParse(given).success).toBe(false);
+  expect(
+    accountMailboxInput.parse({
+      provider: "GMAIL",
+      address: "comptes@gmail.com",
+      password: "abcd efgh",
+    }),
+  ).toEqual({ address: "comptes@gmail.com", smtpHost: "smtp.gmail.com", password: "abcdefgh" });
 });

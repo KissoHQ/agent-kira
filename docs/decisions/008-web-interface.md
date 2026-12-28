@@ -20,11 +20,11 @@ The interface reads and changes the data through the business core only. Only `@
 
 ## Who may sign in
 
-| Option                                               | Assessment                                                                                                                                                    |
-| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| One shared password (HTTP Basic authentication)      | The history could not name who validated a request, there is no sign-out, and the password must be shared                                                     |
-| Sign-in with Slack or Google (OpenID Connect)        | The best for a company, but it needs an application registered with the provider and a public HTTPS address to come back to, which a local demo does not have |
-| **A personal account and a session in the database** | **Chosen.** Each action is recorded with the person who made it, a session can be ended, and nothing outside the project is needed                            |
+| Option                                               | Assessment                                                                                                                                                                       |
+| ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| One shared password (HTTP Basic authentication)      | The history could not name who validated a request, there is no sign-out, and the password must be shared                                                                        |
+| Sign-in with Slack or Google (OpenID Connect)        | The best for a company, but each company would register an application with its provider before anyone signs in, and a local install has no public HTTPS address to come back to |
+| **A personal account and a session in the database** | **Chosen.** Each action is recorded with the person who made it, a session can be ended, and nothing outside the project is needed                                               |
 
 An account belongs to a contact (`staff_accounts`), so the history names the person. The first administrator, the invitations and the forgotten passwords go through [links sent by email](#links-sent-by-email); without a mailbox to send them, accounts are created with `pnpm staff:add`, which reads the password without showing it, never from the command line. Following the OWASP cheat sheets:
 
@@ -70,13 +70,20 @@ The interface is public, so who may create the first administrator had to be dec
 The next members are invited by an administrator, by email, and choose their own password: nobody else ever knows it. The links follow the OWASP Forgot Password Cheat Sheet and NIST SP 800-63B-4:
 
 - A link holds 256 random bits, of which only the hash is stored. It works once, for one hour, or 24 hours for an invitation, the most NIST allows for a code sent by email. Opening it changes nothing, since mail services open the links they receive: only the form uses it.
-- It stops working when the account is disabled, or when its email or its password changes. A link for the first administrator stops working once there is one, and an invitation once the administrator who sent it no longer manages the team. All this is checked again when the link is used.
+- It stops working when the account is disabled, or when its email or its password changes. A link for the first administrator stops working once there is one, and an invitation once the administrator who sent it no longer manages the team or has a new password, or once its email is the one of a member or a contact. It then never works again, whatever changes next. All this is checked again when the link is used.
 - The page answers the same for every address, before the email leaves, so neither the answer nor its time tells who has an account.
-- One address has at most 3 open links of a kind, and one network address asks for 30 at most in 15 minutes. These limits never stop anyone from signing in, and the links already sent keep working, so a stranger who asks for them does not keep the person out.
+- One address has at most 3 open links of a kind, one network address asks for 10 at most in an hour, and at most 300 links for a forgotten password leave in a day: a Gmail mailbox sends 500 emails a day, and the rest is kept for the invitations. These limits never stop anyone from signing in, and the links already sent keep working. A stranger with several network addresses can still use up the 300 links: until the next day, an administrator gives the new passwords.
 - The links start with `WEB_PUBLIC_ORIGIN`, never with an address read from the request, and must be in HTTPS. The pages send `Referrer-Policy: no-referrer`, and the interface never writes the token to its logs. A reverse proxy that logs addresses would: the README tells how to exclude them.
 - After a new password, every session ends, an email tells the person, and they sign in as usual.
 
-The mailbox has its own settings, `WEB_SMTP_*`. With those of the agent (`EMAIL_*`), KIRA would also have read and answered this mailbox, and the web interface would have held the password of the messages of the clients. An email that cannot leave is tried once more when the server only asks to wait, and given up after 20 seconds: its link is withdrawn, the logs tell why, and a banner tells the administrators until an email leaves again. The mailbox is also checked when the interface starts. The page itself cannot tell the person, or it would reveal who has an account. An administrator can still create an account with a first password.
+The mailbox has its own settings, `WEB_SMTP_*`. With those of the agent (`EMAIL_*`), KIRA would also have read and answered this mailbox, and the web interface would have held the password of the messages of the clients. An email is given up after 20 seconds, and what happens next depends on what is certain:
+
+- The server was not reached, or refused the email: nothing left. The email is tried once more when the server could not be reached or asked to wait, then its link is withdrawn.
+- The connection was lost, or the server stayed silent: it may have taken the email. It is not sent again, and its link keeps working. For an invitation, the administrator is told that it is not confirmed.
+
+A banner tells the administrators that no email leaves. Before sending a link, KIRA also signs in to the mail server, at most once a minute: when this fails, everyone who asks for a link is told, whatever their email. A failure found only while sending, such as a refused `WEB_SMTP_FROM`, shows in the banner and the logs but not on the public page, or it would reveal who has an account. An administrator can still create an account with a first password.
+
+These emails carry `Auto-Submitted: auto-generated` (RFC 3834). One that reaches the mailbox of the agent, such as through a forwarded address, is therefore neither given to the model nor shown in a request.
 
 An administrator who changes the email of an account chooses who can recover it: the page says so, and the old address is told. The new address is not confirmed first.
 

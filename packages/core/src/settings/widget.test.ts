@@ -94,10 +94,16 @@ describe("the sites of the widget", () => {
   it("are read from the address of a page, over HTTPS but on this machine", async () => {
     expect(parse("https://Portail.exemple.fr/accueil?x=1")).toBe(origin);
     expect(parse("http://localhost:4114/")).toBe("http://localhost:4114");
+    expect(parse("https://bücher.exemple.fr:8443")).toBe("https://xn--bcher-kva.exemple.fr:8443");
+    expect(parse("https://intranet")).toBe("https://intranet");
+    expect(parse("https://10.1.2.3/")).toBe("https://10.1.2.3");
     for (const wrong of [
       "http://portail.exemple.fr",
       "portail.exemple.fr",
       "javascript:alert(1)",
+      "https://un.exemple.fr,https://deux.exemple.fr",
+      "https://portail,exemple.fr",
+      "https://*.exemple.fr",
     ]) {
       expect(parse(wrong)).toBeUndefined();
     }

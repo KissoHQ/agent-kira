@@ -10,12 +10,19 @@ import type { Sealer } from "./seal.ts";
 
 const localHosts = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
+// The name of a site as browsers write it, or the address of a server. An address accepts more, such as
+// a comma between two sites pasted together or a star, that no browser ever tells.
+const siteHost = /^([a-z0-9_]([a-z0-9_-]*[a-z0-9_])?\.)*[a-z0-9]([a-z0-9-]*[a-z0-9])?$/;
+
 // People paste the address of a page: only its origin counts, as the browser tells it.
 const siteOrigin = z
   .url({ protocol: /^https?$/, abort: true })
   .max(500)
   .transform((value) => new URL(value))
-  .refine((url) => url.protocol === "https:" || localHosts.has(url.hostname))
+  .refine(
+    ({ protocol, hostname }) =>
+      localHosts.has(hostname) || (protocol === "https:" && siteHost.test(hostname)),
+  )
   .transform((url) => url.origin);
 
 export const widgetSiteInput = z.object({ projectId: z.uuid(), origin: siteOrigin });

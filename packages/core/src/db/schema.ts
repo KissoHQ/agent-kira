@@ -550,7 +550,7 @@ export const channelStates = pgTable("channel_states", {
   // What it is connected to, such as the address of the mailbox.
   label: text("label"),
   problem: text("problem", {
-    enum: ["KEY_REFUSED", "SECOND_KEY_REFUSED", "SENDING_REFUSED", "UNREACHABLE", "UNREADABLE"],
+    enum: ["KEY_REFUSED", "SECOND_KEY_REFUSED", "UNREACHABLE", "UNREADABLE"],
   }),
   // Of the settings in use: older than those saved while the server takes them.
   settingsAt: timestamp("settings_at", { withTimezone: true }),

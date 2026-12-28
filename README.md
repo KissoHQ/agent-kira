@@ -135,7 +135,10 @@ cp .env.example .env
 | `WIDGET_TRUST_PROXY`                                                       | Optional. `true` only behind a reverse proxy that adds the address of the person to `X-Forwarded-For`                                                                                                                                                         | `false` (default)                                                                |
 | `WEB_TIME_ZONE`                                                            | Optional. Time zone of the dates shown in the web interface and told to the agent, as an IANA name                                                                                                                                                            | `Europe/Paris` (default)                                                         |
 | `WEB_TRUST_PROXY`                                                          | Optional. `true` only behind a reverse proxy that adds the address of the person to `X-Forwarded-For`                                                                                                                                                         | `false` (default)                                                                |
-| `WEB_PUBLIC_ORIGIN`                                                        | Optional. Origin of the interface behind a reverse proxy; forms are only accepted from it                                                                                                                                                                     | `https://kira.example.com`                                                       |
+| `WEB_PUBLIC_ORIGIN`                                                        | Optional. Origin of the interface behind a reverse proxy; forms are only accepted from it, and the links sent by email start with it                                                                                                                          | `https://kira.example.com`                                                       |
+| `WEB_ADMIN_EMAIL`                                                          | Optional. The only email that can create the first administrator, from the sign-in page                                                                                                                                                                       | `dana.support@team.example`                                                      |
+| `WEB_SMTP_HOST`, `WEB_SMTP_USER`, `WEB_SMTP_PASSWORD`                      | Optional, set together with `WEB_PUBLIC_ORIGIN`. Mailbox that sends the links of the accounts: first administrator, invitations and forgotten passwords. The agent does not read it                                                                           | `smtp.gmail.com`, its address and an app password                                |
+| `WEB_SMTP_PORT`, `WEB_SMTP_FROM`                                           | Optional. Port of that server, with TLS from the start on 465 and STARTTLS on the others, and the address the emails come from                                                                                                                                | `465` and `WEB_SMTP_USER` (defaults)                                             |
 
 Set a password of your choice, and use the same password and port in `DATABASE_URL` and `TEST_DATABASE_URL`. Docker Compose refuses to start the database without a password. This password is applied only when the database is created, at the first start: changing it later has no effect on the existing database.
 
@@ -203,11 +206,12 @@ These variables differ from a local install. Everything else comes from `.env.ex
 | `MODEL_PROVIDER`, `OPENAI_*`, `EMBEDDING_*`                                     | `openai` and the address, model and key (if any) of the service, to run the chat or the embedding model there instead of in Ollama             |
 | `AGENT_PASSWORD`                                                                | A new random value, such as the output of `openssl rand -hex 32`, never the one of a local install                                             |
 | `WEB_PUBLIC_ORIGIN`, `WEB_TRUST_PROXY`                                          | Address of the interface, such as `https://kira.example.com`, and `true`                                                                       |
+| `WEB_ADMIN_EMAIL`, `WEB_SMTP_*`                                                 | The email of the first administrator, and the mailbox that sends the links of the accounts (see [First administrator](#first-administrator))   |
 | `WIDGET_ALLOWED_ORIGINS`, `WIDGET_IDENTITY_SECRETS`, `WIDGET_TRUST_PROXY`       | Origins and secrets of the applications that embed the widget, and `true`                                                                      |
 | `EMAIL_*`                                                                       | The real mailbox, over TLS (see [Connecting email](#connecting-email)), or removed to run without email                                        |
 | `LOCAL_MAIL_*`, `TEST_*`, `POSTGRES_PORT`                                       | Removed: they serve the local mail server, the tests and the local database only                                                               |
 
-`SERVER_HOST`, `AGENT_URL`, `WIDGET_HOST`, `WEB_HOST`, the ports and `ATTACHMENTS_DIR` are set by the images and the Compose file, whatever `.env` says. Each service receives only the variables that `compose.production.yaml` names for it: the web interface gets no secret of Slack, of the mailbox or of the models, and only `migrate` and `tools` get `DATABASE_URL`, the owner of the database. A variable left empty counts as not set. The server does not start with a mistake in its settings, such as a channel set only in part, and its logs tell every mistake at once. The passwords of the database and of the agent given in `.env.example` are refused. Both trust settings are `true` because the reverse proxy replaces any `X-Forwarded-For` the person sends with their real address: Traefik does so by default.
+`SERVER_HOST`, `AGENT_URL`, `WIDGET_HOST`, `WEB_HOST`, the ports and `ATTACHMENTS_DIR` are set by the images and the Compose file, whatever `.env` says. Each service receives only the variables that `compose.production.yaml` names for it: the web interface gets no secret of Slack, of the mailbox of the agent or of the models, and only `migrate` and `tools` get `DATABASE_URL`, the owner of the database. A variable left empty counts as not set. The server does not start with a mistake in its settings, such as a channel set only in part, and its logs tell every mistake at once. The passwords of the database and of the agent given in `.env.example` are refused. Both trust settings are `true` because the reverse proxy replaces any `X-Forwarded-For` the person sends with their real address: Traefik does so by default.
 
 ### With Dokploy
 
@@ -244,6 +248,26 @@ The commands below run in a terminal on the server, in the folder where Dokploy 
 To update, see [Updating](#updating).
 
 ### First administrator
+
+It is created in the browser, with a link sent by email:
+
+1. Choose the mailbox that sends the links. On Gmail, turn on [2-Step Verification](https://myaccount.google.com/signinoptions/twosv), then create an [app password](https://myaccount.google.com/apppasswords): changing the password of the Google account revokes it. The agent does not read this mailbox.
+2. Set these variables, then deploy:
+
+   ```dotenv
+   WEB_ADMIN_EMAIL=dana.support@team.example
+   WEB_SMTP_HOST=smtp.gmail.com
+   WEB_SMTP_USER=the-sending-address@gmail.com
+   WEB_SMTP_PASSWORD=the-app-password-without-spaces
+   ```
+
+   `WEB_PUBLIC_ORIGIN` must be set too, and start with `https://`. With only a part of the `WEB_SMTP_` settings, the web interface does not start, and its logs name what is missing.
+
+3. Open the interface, choose "Créer le compte administrateur" and give the address of `WEB_ADMIN_EMAIL`. The link received lets the person choose their password. It is valid for one hour and works once.
+
+Nobody else can create this account: another address gets the same answer and no email. The page is closed once there is an administrator, who invites the others under Administration → Équipe.
+
+Without a mailbox, or to help the only administrator when their own mailbox is lost, the command asks for the password twice:
 
 ```bash
 docker compose -f compose.production.yaml run --rm -it tools node packages/core/scripts/add-staff.ts --email dana.support@team.example --name "Dana Support" --role admin
@@ -338,13 +362,13 @@ The server, the agent and the web interface each run as one container: the serve
 
 The team consults the requests and validates the decisions of the agent in a web interface, started separately from the server. It needs the database only.
 
-1. Create the first administrator. The command asks for the password twice, without showing it, and requires at least 15 characters. Running it again for the same email sets a new password and ends the open sessions:
+1. Create the first administrator. Without the `WEB_SMTP_` settings, as on a local install, a command does it. It asks for the password twice, without showing it, and requires at least 15 characters. Running it again for the same email sets a new password and ends the open sessions:
 
    ```bash
    pnpm staff:add --email dana.support@team.example --name "Dana Support" --role admin
    ```
 
-   The administrator then creates the other accounts in the interface, under Administration → Équipe.
+   The administrator then adds the others in the interface, under Administration → Équipe. With the `WEB_SMTP_` settings, they invite each person by email, who chooses their own password; without them, they create the account with a first password.
 
 2. Start the interface:
 
@@ -357,6 +381,8 @@ The team consults the requests and validates the decisions of the agent in a web
 3. Open `http://127.0.0.1:4112` in Chrome or Firefox and sign in. Safari refuses the session cookie over plain HTTP, even on this machine.
 
 The interface lists the requests with a search and filters, shows the review queue with the reasons of each review, and shows each request with its messages, the answers of the agent and its full history, the latest 50 messages first. A request can be validated with corrections, changed to another status, or confirmed or not as a duplicate, and a message filed in the wrong request can be moved: the history records the person who did it. A problem reported by several people has one line in the list, with their number: each person keeps their own request, which follows the status of the first one, and is not told of the others. When the request changed while the page was open, such as a new message, the action is refused and the page shows the request as it is now.
+
+Someone who forgot their password chooses "Mot de passe oublié ?" on the sign-in page, and receives a link to choose another one, valid for one hour. All their sessions then end, and an email tells them that the password changed. This needs the `WEB_SMTP_` settings (see [First administrator](#first-administrator)).
 
 Two roles share the interface:
 
@@ -509,7 +535,7 @@ pnpm contact:erase --email bruno.leroy@globex.example --confirm
 
 The emails that could not be read and say they come from this address are included, and counted apart since nothing proves it. It replaces what the person wrote and the answers they got with "[effacé à la demande de la personne]", empties the original payloads of their conversations, including the emails of others that may quote them, removes the texts of their requests and the texts kept in their history, deletes their files from `ATTACHMENTS_DIR`, and replaces their name, email and Slack ID. A message of the person still waiting for the agent is closed: the agent neither files nor answers it. A file that cannot be deleted is named with the reason, the command ends with an error, and the purge tries it again each time it runs, until it is gone. Nothing is deleted from the history: the requests keep their type, status, project and dates. The command does not reach what a model service still keeps (see above), nor the emails in the mailbox, nor the messages in Slack: delete them there too, or KIRA could read them again after a [restored backup](#restoring-a-backup). `--slack U012AB3CD` names a Slack person. An account of the team is disabled in the web interface instead.
 
-`pnpm db:purge` deletes the sessions of the web interface that ended more than 30 days ago, and empties the original payload of the messages handled, and of the answers sent, more than 365 days ago (`--source-retention-days` changes it). Their text stays. It also deletes the files attached through the widget 7 days after their request is resolved or closed (`ATTACHMENT_RETENTION_DAYS` changes it, for the purge and for what the interface tells), once nothing is left to review in it, or after they were received when their message belongs to no request, and the files of the folder that no message refers to any more. The name, type and size of a deleted file stay with its message. On the server, the service `purge` runs it every day; elsewhere, run it once a day, such as from cron.
+`pnpm db:purge` deletes the sessions of the web interface that ended more than 30 days ago and the links sent by email that ended more than a day ago, and empties the original payload of the messages handled, and of the answers sent, more than 365 days ago (`--source-retention-days` changes it). Their text stays. It also deletes the files attached through the widget 7 days after their request is resolved or closed (`ATTACHMENT_RETENTION_DAYS` changes it, for the purge and for what the interface tells), once nothing is left to review in it, or after they were received when their message belongs to no request, and the files of the folder that no message refers to any more. The name, type and size of a deleted file stay with its message. On the server, the service `purge` runs it every day; elsewhere, run it once a day, such as from cron.
 
 The files of an open request are kept as long as it is open. They take space under the quota of the widget (`WIDGET_ATTACHMENTS_QUOTA_MB`, 2 GB by default): beyond, new files are refused. An administrator frees space at once under Administration → Fichiers, which lists the stored files with their size, and deletes any of them.
 
@@ -537,6 +563,9 @@ agent-kira/
 │   │       ├── listen.ts           Starts listening, and tells a busy port in plain words
 │   │       ├── app.ts              Pages, actions, sign-in and protections
 │   │       ├── admin.ts            Administration pages and the page of one's own account
+│   │       ├── account-links.ts    First administrator, forgotten password and the links sent by email
+│   │       ├── account-emails.ts   Texts of the emails about the accounts
+│   │       ├── mailer.ts           Sends these emails, over TLS
 │   │       ├── sign-in-limiter.ts  Refuses sign-in for a while after repeated failures
 │   │       ├── password-checks.ts  Bounds the password checks running and waiting at once
 │   │       └── views/              Pages, rendered on the server, and their labels in French
@@ -656,6 +685,7 @@ agent-kira/
 │       │   ├── staff/
 │       │   │   ├── password.ts     Argon2id password hashes
 │       │   │   ├── accounts.ts     Accounts of the team and sign-in
+│       │   │   ├── links.ts        Links sent by email to choose the password of an account
 │       │   │   └── sessions.ts     Sessions of the web interface
 │       │   ├── db/
 │       │   │   ├── schema.ts       Data model
@@ -723,6 +753,7 @@ All dependency versions are declared once in the `catalog` of `pnpm-workspace.ya
 - Answers are written by a model. The check blocks codes, promises, unknown requests, unknown links and false claims of forwarding, but a clumsy sentence can still pass. The system records no assignee and no planned date: questions about them are passed to the team.
 - The agent is reached with one password, `AGENT_PASSWORD`, shared by the server and the agent only, on the internal network. The web interface of the team has its own accounts.
 - Sign-in to the web interface allows 5 attempts per email and 30 per network address within 15 minutes, then refuses them for 15 minutes. The last account used in a browser, less than 30 days ago, has 5 attempts of its own there, so a stranger who fails on purpose does not lock its owner out; from another browser, or after a new password, the owner waits like everyone else ([decision 008](docs/decisions/008-web-interface.md#who-may-sign-in)). Two password checks run at a time and 50 more can wait; beyond, the interface asks to retry in a few seconds. These counts are kept in memory: a restart clears them.
+- Whoever reads the mailbox of a member of the team can choose a new password for their account: protect these mailboxes with two-step verification. The interface itself asks for the password only.
 - eve is a young project: version 1.0 came out on 15 November 2026. Its sessions are kept on the disk of the agent while a message is handled: after an upgrade of eve, a message in progress is handled again from the start ([decision 012](docs/decisions/012-eve-agent.md)).
 - The local model takes about 6 GB of memory: on a machine with 16 GB, other heavy programs such as web browsers can make Linux stop it for lack of memory.
 - The local model is slow on a CPU: classifying a message takes from 20 s to 60 s, and the agent adds its own calls. Its classification is measured on 80 fictitious messages only, described in [`docs/agent.md`](docs/agent.md).

@@ -110,6 +110,23 @@ Members of the team see every request: the access rule of decision 003 protects 
 
 To show the answers of the agent, which are stored in the conversation, a request lists the answers sent to its own messages, through `in_reply_to`. Slack answers now record it too, like emails already did.
 
+## Revision: the channels plugged in from the pages (December 2026)
+
+Slack, the mailbox and the widget were set with environment variables only. The company that uses KIRA has administrators, not always someone who opens a terminal or the panel of the server: a revoked password stopped a channel until such a person came.
+
+| Question                                | Options compared                                                                                                                                            | Chosen                                                                                                                                                                                   |
+| --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Where the keys are kept                 | A file shared by the two programs, which the copies of the database miss; a secret manager, one more service to run; or the database, in clear or encrypted | **The database, encrypted** with AES-256-GCM of Node.js. The key is derived (HKDF) from one secret of the installation, `SETTINGS_SECRET`: a stolen copy of the database gives no access |
+| What a flaw in the interface could read | Everything; or nothing it does not need                                                                                                                     | **It writes the keys of the channels and has no right to read them back**, by the rights of its database role. It reads only the password of the mailbox it sends from                   |
+| How the server takes new keys           | Close and open each channel while it runs, with a message perhaps in between; or stop and start again                                                       | **The stop of an update**, already tested: the work in progress ends, what is left is taken up again. The widget, which has no connection to keep, changes while it runs                 |
+| What happens to a wrong key             | Save it and show the error; or try it first                                                                                                                 | **Try it first**: the one in use stays until another works                                                                                                                               |
+| When both places set a channel          | The environment wins, so the page seems to do nothing; or the page wins                                                                                     | **The page wins**, unplugging included. The sites of the widget are added together                                                                                                       |
+
+- Each change that gives an access asks the password of the administrator again, and is written to the logs, without the keys. A key is never shown again, but the one of the widget, once, when it is created.
+- The encrypted keys are tied to what goes with them, such as the mail server: changed in the database, they no longer open, so a password is not sent to another server.
+- The tests of the keys go to `slack.com`, to Google, or to the mail server that the administrator names, on ports 993 and 465 only, and the page tells no more than "refused" or "does not answer as expected".
+- The first mailbox that sends the links is still given by the installation: nobody can sign in before the first link.
+
 ## Consequences
 
 - One more process to start, `pnpm web`, next to the agent server.
@@ -122,5 +139,6 @@ To show the answers of the agent, which are stored in the conversation, a reques
 - [Hono `html` helper](https://hono.dev/docs/helpers/html), [CSRF middleware](https://hono.dev/docs/middleware/builtin/csrf), [Secure Headers middleware](https://hono.dev/docs/middleware/builtin/secure-headers), [Cookie helper](https://hono.dev/docs/helpers/cookie)
 - [Node.js 26 `crypto.argon2`](https://nodejs.org/docs/latest-v26.x/api/crypto.html#cryptoargon2algorithm-parameters-callback)
 - [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html), [Session Management Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html), [Authentication Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html), [Slow Down Online Guessing Attacks with Device Cookies](https://owasp.org/www-community/Slow_Down_Online_Guessing_Attacks_with_Device_Cookies), [Forgot Password Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Forgot_Password_Cheat_Sheet.html), [Cross-Site Request Forgery Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html)
+- [NIST SP 800-38D, GCM](https://csrc.nist.gov/pubs/sp/800/38/d/final), [RFC 5869, HKDF](https://www.rfc-editor.org/rfc/rfc5869), [OWASP Secrets Management Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Secrets_Management_Cheat_Sheet.html), [PostgreSQL 18, column privileges](https://www.postgresql.org/docs/18/sql-grant.html)
 - [NIST SP 800-63B-4, section 3.1.1.2, password length](https://pages.nist.gov/800-63-4/sp800-63b.html), [section 4.2, account recovery](https://pages.nist.gov/800-63-4/sp800-63b/events/)
 - [MDN, Using HTTP cookies: `Secure` and localhost](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Cookies)

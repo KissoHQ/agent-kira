@@ -28,7 +28,7 @@ Collaborators must be able to drive the system from Slack: create a request, add
 - The files of a message are described (name, type, size) and stay in Slack. A file sent without a text is handled too: the message then says which files came.
 - Each message is stored before Slack is acknowledged, and queued before the acknowledgement, so a delivered message is not lost and a failed acknowledgement cannot leave it unhandled. A repeated delivery, including a mention that Slack sends both as a mention and as a channel message, is handled once, thanks to the unique message ID in the database.
 - Messages are handled in turn, those of verified members of the organization apart from the others ([decision 007](007-duplicates-and-reliability.md#order-of-the-messages)). A 👀 reaction tells the sender the message is being handled.
-- The sender is verified, since the connection is authenticated, except for a member of another Slack organization, such as in a Slack Connect channel. Rights still come from the contact linked to the Slack member ID: an unknown user has none.
+- The sender is verified, since the connection is authenticated, except for a member of another Slack organization, such as in a Slack Connect channel. Rights come from the contact linked to the Slack member ID. A member without one is added at their first message, and only reaches the requests they made.
 - Slack only starts when both tokens are configured, so the server runs without it otherwise.
 
 ## Consequences

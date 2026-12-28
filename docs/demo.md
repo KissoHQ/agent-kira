@@ -85,7 +85,7 @@ pnpm demo:email --from nouveau.client@inconnu.example --subject "Facture introuv
   --text "Bonjour, je ne trouve pas ma facture du mois d'octobre dans mon espace client."
 ```
 
-The message is filed and waits for a review, with the reasons "Projet inconnu" and "Expéditeur non vérifié". The answer says that a person of the team will check it.
+The message is filed and waits for a review, with the reason "Projet inconnu". The sender is added to the contacts, without a project, so they can ask about this request later.
 
 ### With real emails, on Gmail
 
@@ -104,7 +104,7 @@ The sender is verified by Gmail (DMARC) and by the signature of their domain (DK
 
 ## 4. Slack → Agent → Request
 
-The agent only gives rights to a Slack member who is a known contact. For the demonstration, link your Slack member ID to the fictitious contact Alice Martin, and your test channel to the SHOP project:
+The agent recognizes a member of the workspace at their first message, for the requests they made. To reach those of a project for the demonstration, link your Slack member ID to the fictitious contact Alice Martin, and your test channel to the SHOP project:
 
 1. Find your member ID: in Slack, click your name, then **Profile**, the **⋮** button, and **Copy member ID**. It starts with `U`.
 2. Find the channel ID: open the channel, click its name at the top, and read **Channel ID** at the bottom of the window. It starts with `C`.
@@ -164,7 +164,7 @@ The same scenarios run without Ollama, Slack or the mail servers in `apps/server
 | `pnpm demo:email` prints `No answer after 10 minutes`                          | `pnpm agent`, `pnpm dev` and Ollama run, and the log of `pnpm dev` shows no error. A computer that went to sleep pauses the agent: the answer comes after it wakes up |
 | The log of `pnpm dev` shows `The agent could not handle the message: HTTP 401` | `pnpm agent` and `pnpm dev` read the same `AGENT_PASSWORD` from `.env`: restart both after a change                                                                   |
 | The agent does not answer in Slack                                             | The bot is invited to the channel, the message mentions it, and the log of `pnpm dev` shows `Slack adapter listening`                                                 |
-| A Slack request waits for a review as unverified                               | Your member ID is linked to a contact, step 4.3                                                                                                                       |
+| A Slack request waits for a review as unverified                               | You are a member of this workspace, and your contact is not disabled                                                                                                  |
 | The web interface goes back to the sign-in page                                | Use Chrome or Firefox: Safari keeps no session cookie over plain HTTP                                                                                                 |
 | Every email request waits for a review                                         | `EMAIL_TRUST_LOCAL_SENDERS=true` is set in `.env`, and `pnpm dev` was restarted after the change                                                                      |
 

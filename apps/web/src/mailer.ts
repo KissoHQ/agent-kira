@@ -77,6 +77,13 @@ function isPassing(error: unknown): boolean {
     : responseCode >= 400 && responseCode < 500;
 }
 
+// The mail server refused the login or the password, and would refuse them again: a passing trouble of the
+// server is told by a 4xx answer (RFC 4954).
+export function isSignInRefused(error: unknown): boolean {
+  const { code, responseCode = 535 } = failureOf(error);
+  return code === "EAUTH" && responseCode >= 500;
+}
+
 // The server signs KIRA in, and refuses the email itself, for good or for now.
 export function isEmailRefused(error: unknown): boolean {
   const { responseCode, command = "" } = failureOf(error);

@@ -3,7 +3,8 @@ import {
   type ChannelLinkRow,
   type ContactRow,
   filesPageSize,
-  minPasswordLength,
+  type Invitation,
+  maxPasswordLength,
   type OrganizationRow,
   type ProjectRow,
   type StaffRow,
@@ -12,7 +13,7 @@ import {
 import { html } from "hono/html";
 
 import { channelLabels } from "./labels.ts";
-import { type Fragment, options, page, type ViewContext } from "./layout.ts";
+import { type Fragment, options, page, passwordField, type ViewContext } from "./layout.ts";
 
 // Pages of the administration, open to administrators only: the clients, their projects, the
 // people who write to the agent, the channels that lead to a project, the accounts of the team, and
@@ -488,27 +489,77 @@ export function channelsPage(
   );
 }
 
-const passwordField = (name: string, label: string) =>
-  html`<label>
-    ${label} (au moins ${minPasswordLength} caractères)
-    <input
-      type="password"
-      name="${name}"
-      minlength="${minPasswordLength}"
-      maxlength="128"
-      autocomplete="new-password"
-      required
-    />
-  </label>`;
-
 // The own password of the administrator, asked again before any change to an account of the team,
 // so a session left open is not enough to take over the accounts.
 const confirmField = html`<label>
   Votre mot de passe
-  <input type="password" name="confirm" autocomplete="current-password" maxlength="128" required />
+  <input
+    type="password"
+    name="confirm"
+    autocomplete="current-password"
+    maxlength="${maxPasswordLength}"
+    required
+  />
 </label>`;
 
-export function staffPage(view: ViewContext, rows: StaffRow[], feedback: Feedback = {}): Fragment {
+const accountFields = html`<label
+    >E-mail <input type="email" name="email" maxlength="254" required
+  /></label>
+  <label>Nom <input name="name" maxlength="120" required /></label>
+  <label>
+    Rôle
+    <select name="role">
+      ${options(["MEMBER", "ADMIN"] as const, roleLabels, "MEMBER")}
+    </select>
+  </label>`;
+
+const invitationSection = () =>
+  html`<section class="card">
+    <h2>Inviter une personne</h2>
+    <p class="muted">
+      Elle reçoit un e-mail avec un lien, valable 24 heures, pour choisir elle-même son mot de
+      passe.
+    </p>
+    <form method="post" action="/admin/invitations">
+      ${accountFields} ${confirmField}
+      <button class="primary" type="submit">Envoyer l'invitation</button>
+    </form>
+  </section>`;
+
+// Those not used yet, even once no email can be sent any more: they still work.
+const pendingInvitations = (view: ViewContext, invitations: Invitation[]) =>
+  invitations.length === 0
+    ? ""
+    : html`<section class="card">
+        <h2>Invitations en attente</h2>
+        <ul>
+          ${invitations.map(
+            (row) =>
+              html`<li>
+                ${row.name} (${row.email}), ${roleLabels[row.role ?? "MEMBER"]}, jusqu'au
+                ${view.formatDate(row.expiresAt)}
+                ${actionButton(`/admin/invitations/${row.id}/withdraw`, "Annuler")}
+              </li>`,
+          )}
+        </ul>
+      </section>`;
+
+// Without email, or when none arrives, the administrator gives the first password.
+const newAccountSection = (canInvite: boolean) =>
+  html`<section class="card">
+    <h2>${canInvite ? "Créer un compte sans e-mail" : "Nouveau compte"}</h2>
+    <form method="post" action="/admin/staff">
+      ${accountFields} ${passwordField("password", "Mot de passe initial")} ${confirmField}
+      <button class="primary" type="submit">Créer le compte</button>
+    </form>
+  </section>`;
+
+export function staffPage(
+  view: ViewContext,
+  rows: StaffRow[],
+  team: { invitations: Invitation[]; canInvite: boolean },
+  feedback: Feedback = {},
+): Fragment {
   return adminPage(
     view,
     "staff",
@@ -543,21 +594,8 @@ export function staffPage(view: ViewContext, rows: StaffRow[], feedback: Feedbac
         Un compte désactivé ne peut plus se connecter et ses sessions se ferment aussitôt. Il reste
         toujours au moins un administrateur actif.
       </p>
-      <section class="card">
-        <h2>Nouveau compte</h2>
-        <form method="post" action="/admin/staff">
-          <label>E-mail <input type="email" name="email" required /></label>
-          <label>Nom <input name="name" maxlength="120" required /></label>
-          <label>
-            Rôle
-            <select name="role">
-              ${options(["MEMBER", "ADMIN"] as const, roleLabels, "MEMBER")}
-            </select>
-          </label>
-          ${passwordField("password", "Mot de passe initial")} ${confirmField}
-          <button class="primary" type="submit">Créer le compte</button>
-        </form>
-      </section>`,
+      ${team.canInvite ? invitationSection() : ""} ${pendingInvitations(view, team.invitations)}
+      ${newAccountSection(team.canInvite)}`,
   );
 }
 
@@ -573,6 +611,14 @@ export function staffMemberPage(
     feedback,
     html`<p><a href="/admin/staff">← Toute l'équipe</a></p>
       <p class="muted">Chaque action demande votre propre mot de passe.</p>
+      ${
+        row.role === "ADMIN"
+          ? html`<p class="muted">
+              Changer le rôle, désactiver le compte ou donner un nouveau mot de passe annule aussi
+              les invitations en attente envoyées par cette personne.
+            </p>`
+          : ""
+      }
       <section class="card">
         <h2>Identité</h2>
         <form method="post" action="/admin/staff/${row.contactId}">
@@ -586,7 +632,10 @@ export function staffMemberPage(
           ${confirmField}
           <button class="primary" type="submit">Enregistrer</button>
         </form>
-        <p class="muted">Un nouvel e-mail ferme toutes les sessions de la personne.</p>
+        <p class="muted">
+          Vérifiez bien l'adresse : avec « Mot de passe oublié », la personne qui la lit peut entrer
+          dans ce compte. Un nouvel e-mail ferme toutes les sessions.
+        </p>
       </section>
       <section class="card">
         <h2>Rôle</h2>
@@ -639,6 +688,13 @@ export function accountPage(view: ViewContext, feedback: Feedback = {}): Fragmen
           <button class="primary" type="submit">Changer le mot de passe</button>
         </form>
         <p class="muted">Vos autres sessions se ferment ; celle-ci reste ouverte.</p>
+        ${
+          view.staff.role === "ADMIN"
+            ? html`<p class="muted">
+                Les invitations en attente que vous avez envoyées s'annulent.
+              </p>`
+            : ""
+        }
       </section>`,
     view,
     "account",

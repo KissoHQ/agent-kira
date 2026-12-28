@@ -102,7 +102,8 @@ body:has(.sign-in) {
   align-items: center;
   background: #080810;
   position: relative;
-  overflow: hidden;
+  /* On a small screen, the button at the end of a long form is reached by scrolling. */
+  overflow-x: hidden;
 }
 body:has(.sign-in)::before, body:has(.sign-in)::after {
   content: "";
@@ -154,6 +155,9 @@ body:has(.sign-in) main {
   gap: 16px;
 }
 .sign-in h1 { margin: 0 0 8px; }
+.sign-in form { display: flex; flex-direction: column; gap: 16px; }
+.sign-in p { margin: 0; }
+.sign-in p.muted { font-size: 13px; }
 .sign-in button { padding: 10px 14px; }
 
 /* Feedback after an action. */

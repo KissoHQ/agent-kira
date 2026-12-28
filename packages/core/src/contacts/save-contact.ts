@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import type { Database, Transaction } from "../db/client.ts";
 import { contacts, organizations, projectContacts, projects } from "../db/schema.ts";
+import { endInvitationsTo, lockLinks } from "../staff/end-links.ts";
 
 export const contactInput = z.object({
   email: z.string().trim().toLowerCase().pipe(z.email().max(254)),
@@ -56,6 +57,8 @@ export async function saveContact(db: Database, input: ContactInput): Promise<st
     const organizationId =
       input.organization === undefined ? undefined : await findOrganization(tx, input.organization);
     const projectIds = await findProjects(tx, input.projects);
+    await lockLinks(tx);
+    await endInvitationsTo(tx, input.email);
     const [contact] = await tx
       .insert(contacts)
       .values({ email: input.email, name: input.name, organizationId })

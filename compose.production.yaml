@@ -197,12 +197,20 @@ services:
       WEB_PUBLIC_ORIGIN: ${WEB_PUBLIC_ORIGIN:-}
       WEB_TRUST_PROXY: ${WEB_TRUST_PROXY:-}
       WEB_TIME_ZONE: ${WEB_TIME_ZONE:-}
+      WEB_ADMIN_EMAIL: ${WEB_ADMIN_EMAIL:-}
+      WEB_SMTP_HOST: ${WEB_SMTP_HOST:-}
+      WEB_SMTP_PORT: ${WEB_SMTP_PORT:-}
+      WEB_SMTP_USER: ${WEB_SMTP_USER:-}
+      WEB_SMTP_PASSWORD: ${WEB_SMTP_PASSWORD:-}
+      WEB_SMTP_FROM: ${WEB_SMTP_FROM:-}
       ATTACHMENT_RETENTION_DAYS: ${ATTACHMENT_RETENTION_DAYS:-}
       WEB_HOST: 0.0.0.0
       ATTACHMENTS_DIR: /data/attachments
     volumes:
       # The interface downloads the files the widget stored, and an administrator deletes them.
       - attachments:/data/attachments
+    # The time for an email about the accounts to leave when it stops, such as for an update.
+    stop_grace_period: 30s
     expose:
       - "4112"
     depends_on:

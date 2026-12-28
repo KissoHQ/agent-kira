@@ -20,6 +20,7 @@ const tables = [
   schema.slackCursors,
   schema.modelEnds,
   schema.staffSessions,
+  schema.staffLinks,
   schema.staffAccounts,
   schema.attachments,
   schema.filesToDelete,

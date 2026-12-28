@@ -9,6 +9,7 @@ flowchart LR
     subgraph External
         Slack["Slack<br/>Socket Mode"]
         Mail["Mail server<br/>IMAP and SMTP"]
+        Accounts["Mailbox of the accounts<br/>SMTP"]
         Apps["Client applications<br/>widget script"]
         Ollama["Ollama<br/>ornith:9b, qwen3-embedding:0.6b<br/>or an API of the OpenAI kind for the chat and the embedding models"]
     end
@@ -54,17 +55,18 @@ flowchart LR
     Knowledge --> DB
     Pages --> Requests
     Pages --> Staff
+    Pages -- "links of the accounts" --> Accounts
     Turn --> DB
     Requests --> DB
     Staff --> DB
 ```
 
-| Package         | Role                                                                                                                                                                                         | Depends on                 |
-| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
-| `packages/core` | Data model, migrations, request operations and the access rule, classification and duplicate calls to Ollama or the OpenAI API, knowledge base, team accounts. Knows no channel and no agent | PostgreSQL, Ollama         |
-| `apps/server`   | Server: the Slack, Email and widget adapters, the classification, the check of the answers, the retries and the recovery of unhandled messages                                               | `packages/core`, the agent |
-| `apps/agent`    | Agent built with eve, in its own process: its instructions, its tools and the internal route the server calls with the password of the agent                                                 | `packages/core`, Ollama    |
-| `apps/web`      | Web interface of the team: pages rendered on the server, sign-in, review actions                                                                                                             | `packages/core`            |
+| Package         | Role                                                                                                                                                                                         | Depends on                                                                            |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `packages/core` | Data model, migrations, request operations and the access rule, classification and duplicate calls to Ollama or the OpenAI API, knowledge base, team accounts. Knows no channel and no agent | PostgreSQL, Ollama                                                                    |
+| `apps/server`   | Server: the Slack, Email and widget adapters, the classification, the check of the answers, the retries and the recovery of unhandled messages                                               | `packages/core`, the agent                                                            |
+| `apps/agent`    | Agent built with eve, in its own process: its instructions, its tools and the internal route the server calls with the password of the agent                                                 | `packages/core`, Ollama                                                               |
+| `apps/web`      | Web interface of the team: pages rendered on the server, sign-in, review actions, links of the accounts sent by email                                                                        | `packages/core`, and optionally the SMTP server of the mailbox that sends these links |
 
 Dependencies only point to the business core: the adapters, the agent and the web interface can change without touching it, and the core is tested alone against a real database. The server and the agent are two processes: eve runs an agent as its own server, and the server reaches it over HTTP, on the internal network only ([decision 012](decisions/012-eve-agent.md)). What they send each other is defined once, in `packages/core/src/agent/protocol.ts`, and checked on both sides.
 

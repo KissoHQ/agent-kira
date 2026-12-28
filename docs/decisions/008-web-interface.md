@@ -20,13 +20,13 @@ The interface reads and changes the data through the business core only. Only `@
 
 ## Who may sign in
 
-| Option                                               | Assessment                                                                                                                                                    |
-| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| One shared password (HTTP Basic authentication)      | The history could not name who validated a request, there is no sign-out, and the password must be shared                                                     |
-| Sign-in with Slack or Google (OpenID Connect)        | The best for a company, but it needs an application registered with the provider and a public HTTPS address to come back to, which a local demo does not have |
-| **A personal account and a session in the database** | **Chosen.** Each action is recorded with the person who made it, a session can be ended, and nothing outside the project is needed                            |
+| Option                                               | Assessment                                                                                                                                                                       |
+| ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| One shared password (HTTP Basic authentication)      | The history could not name who validated a request, there is no sign-out, and the password must be shared                                                                        |
+| Sign-in with Slack or Google (OpenID Connect)        | The best for a company, but each company would register an application with its provider before anyone signs in, and a local install has no public HTTPS address to come back to |
+| **A personal account and a session in the database** | **Chosen.** Each action is recorded with the person who made it, a session can be ended, and nothing outside the project is needed                                               |
 
-An account belongs to a contact (`staff_accounts`), so the history names the person. Accounts are created with `pnpm staff:add`, which reads the password without showing it, never from the command line. Following the OWASP cheat sheets:
+An account belongs to a contact (`staff_accounts`), so the history names the person. The first administrator, the invitations and the forgotten passwords go through [links sent by email](#links-sent-by-email); without a mailbox to send them, accounts are created with `pnpm staff:add`, which reads the password without showing it, never from the command line. Following the OWASP cheat sheets:
 
 - Passwords have at least 15 characters (NIST SP 800-63B, for a password used alone). They are stored as Argon2id hashes with the minimum OWASP parameters (19 MiB, 2 passes, 1 lane), computed by Node.js itself (`crypto.argon2`, added in Node.js 24.7). No dependency is added.
 - An unknown email and a wrong password get the same answer, in the same time, so the answer does not tell which emails have an account.
@@ -51,6 +51,43 @@ A browser that signs in keeps the hash of its session token for 30 days, in a co
 During such an attack, a person who signs in from a new browser, from one unused for 30 days, or for the first time after a new password, still waits. A browser remembers the last account that signed in only: on a shared computer, the others wait too.
 
 Browsers keep `Secure` cookies over HTTPS. Over plain HTTP, Chrome and Firefox keep them on `localhost` only, and Safari never does (MDN): checked with Chrome 155 on `http://127.0.0.1`. Locally, the interface is therefore used with Chrome or Firefox. It listens on this machine only by default, and must only be opened to the network behind HTTPS.
+
+### Links sent by email
+
+- Added: 2026-12-28
+
+The first version needed a terminal on the server to create the first administrator, and to replace the forgotten password of the only one. A person who uses the interface cannot be asked that.
+
+The interface is public, so who may create the first administrator had to be decided:
+
+| Option                                                     | Assessment                                                                                                                            |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| The first person who opens the page                        | Any stranger could be faster than the team, and read every request                                                                    |
+| Anyone, after confirming their email                       | A confirmed email proves who owns a mailbox, not that they belong to the team                                                         |
+| An installation code, typed in the page                    | Safe, but one more secret to pass on, and it does nothing for a forgotten password                                                    |
+| **A link sent to the one address set at the installation** | **Chosen.** Nothing to copy: `WEB_ADMIN_EMAIL` names the person, the link proves it is them, and the same links serve the other cases |
+
+The next members are invited by an administrator, by email, and choose their own password: nobody else ever knows it. The links follow the OWASP Forgot Password Cheat Sheet and NIST SP 800-63B-4:
+
+- A link holds 256 random bits, of which only the hash is stored. It works once, for one hour, or 24 hours for an invitation, the most NIST allows for a code sent by email. Opening it changes nothing, since mail services open the links they receive: only the form uses it.
+- It stops working when the account is disabled, or when its email or its password changes. A link for the first administrator stops working once there is one, and an invitation once the administrator who sent it no longer manages the team or has a new password, or once its email is the one of a member or a contact. It then never works again, whatever changes next. All this is checked again when the link is used.
+- The page answers the same for every address, before the email leaves, so neither the answer nor its time tells who has an account.
+- One address has at most 3 open links of a kind, one network address asks for 8 at most in an hour, and at most 200 links for a forgotten password leave in a day: each one used sends a second email, a Gmail mailbox sends 500 a day, and the rest is kept for the invitations. These limits never stop anyone from signing in, and the links already sent keep working. A stranger with several network addresses can still use up the 200 links: until the next day, an administrator gives the new passwords.
+- The links start with `WEB_PUBLIC_ORIGIN`, never with an address read from the request, and must be in HTTPS. The pages send `Referrer-Policy: no-referrer`, and the interface never writes the token to its logs. A reverse proxy that logs addresses would: the README tells how to exclude them.
+- After a new password, every session ends, an email tells the person, and they sign in as usual.
+
+The mailbox has its own settings, `WEB_SMTP_*`. With those of the agent (`EMAIL_*`), KIRA would also have read and answered this mailbox, and the web interface would have held the password of the messages of the clients. An email is given up after 20 seconds, and what happens next depends on what is certain:
+
+- The server did not get the whole email, or refused it: nothing left. The email is tried once more when the server could not be reached or asked to wait, then its link is withdrawn.
+- The connection was lost, or the server stayed silent, once it got the whole email: it may have taken it. It is not sent again, and its link keeps working. For an invitation, the administrator is told that it is not confirmed.
+
+A banner tells the administrators that no email leaves. Before sending a link or an invitation, KIRA also signs in to the mail server, at most once a minute: when this fails, everyone who asks for one is told, whatever their email. A failure found only while sending, such as a refused `WEB_SMTP_FROM`, shows in the banner and the logs but not on the public page, or it would reveal who has an account. An administrator can still create an account with a first password.
+
+These emails carry `Auto-Submitted: auto-generated` (RFC 3834). One that reaches the mailbox of the agent, such as through a forwarded address, is therefore neither given to the model nor shown in a request.
+
+An administrator who changes the email of an account chooses who can recover it: the page says so, and the old address is told. The new address is not confirmed first.
+
+The emails leave over TLS only: from the start on port 465, and with STARTTLS required on the others. They are sent with Nodemailer, which the server already uses.
 
 ## Protection of the pages
 
@@ -84,6 +121,6 @@ To show the answers of the agent, which are stored in the conversation, a reques
 
 - [Hono `html` helper](https://hono.dev/docs/helpers/html), [CSRF middleware](https://hono.dev/docs/middleware/builtin/csrf), [Secure Headers middleware](https://hono.dev/docs/middleware/builtin/secure-headers), [Cookie helper](https://hono.dev/docs/helpers/cookie)
 - [Node.js 26 `crypto.argon2`](https://nodejs.org/docs/latest-v26.x/api/crypto.html#cryptoargon2algorithm-parameters-callback)
-- [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html), [Session Management Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html), [Authentication Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html), [Slow Down Online Guessing Attacks with Device Cookies](https://owasp.org/www-community/Slow_Down_Online_Guessing_Attacks_with_Device_Cookies), [Cross-Site Request Forgery Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html)
-- [NIST SP 800-63B-4, section 3.1.1.2, password length](https://pages.nist.gov/800-63-4/sp800-63b.html)
+- [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html), [Session Management Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html), [Authentication Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html), [Slow Down Online Guessing Attacks with Device Cookies](https://owasp.org/www-community/Slow_Down_Online_Guessing_Attacks_with_Device_Cookies), [Forgot Password Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Forgot_Password_Cheat_Sheet.html), [Cross-Site Request Forgery Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html)
+- [NIST SP 800-63B-4, section 3.1.1.2, password length](https://pages.nist.gov/800-63-4/sp800-63b.html), [section 4.2, account recovery](https://pages.nist.gov/800-63-4/sp800-63b/events/)
 - [MDN, Using HTTP cookies: `Secure` and localhost](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Cookies)

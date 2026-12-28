@@ -1,5 +1,5 @@
 // Deletes the data the system no longer needs: sessions of the web interface that ended more than
-// a month ago, the original payload of messages handled more than a set number of days ago, 365 by
+// a month ago, links sent by email that ended more than a day ago, the original payload of messages handled more than a set number of days ago, 365 by
 // default, and the files attached through the widget whose request has been over for more than
 // ATTACHMENT_RETENTION_DAYS, 7 by default. The texts of the messages, and the name, type and size of
 // each file, stay. Files left in the folder that no message refers to are deleted too, at the same age.
@@ -46,7 +46,9 @@ const { PURGE_DATABASE_URL } = loadPurgeDatabaseEnv();
 const { db, close } = connectDatabase(PURGE_DATABASE_URL, { statementTimeoutMs: 0 });
 try {
   const purged = await purgeOldData(db, { sourceRetentionDays: sourceDays.data });
-  console.info(`Sessions deleted: ${purged.sessions}. Message sources emptied: ${purged.sources}.`);
+  console.info(
+    `Sessions deleted: ${purged.sessions}. Links deleted: ${purged.links}. Message sources emptied: ${purged.sources}.`,
+  );
   if (attachmentsDir === undefined || attachmentsDir === "") {
     console.info("ATTACHMENTS_DIR is not set: no file is kept, none to delete.");
   } else {

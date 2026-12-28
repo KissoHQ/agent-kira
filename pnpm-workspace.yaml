@@ -29,7 +29,7 @@ catalog:
   hono: 4.13.28
   imapflow: 2.15.2
   mailauth: 8.2.4
-  nodemailer: 11.3.0
+  nodemailer: 11.4.1
   ollama-ai-provider-v2: 4.1.0
   oxlint: 1.99.0
   oxlint-tsgolint: 7.1.2000
@@ -47,6 +47,9 @@ overrides:
   # vitest and eve accept any vite 8. Versions before 8.3.7 are flagged by GHSA-p4f5-76q4-ffq7; 8.3.8
   # keeps the rolldown 1.2 they were tested with.
   "vite@<8.3.7": 8.3.8
+  # mailauth reads the addresses of the emails received with nodemailer, and asks for 11.3.0. Before
+  # 11.4.1, a long address costs a time quadratic in its length (GHSA-vjpc-3v99-w874).
+  "mailauth>nodemailer": 11.4.1
 
 # Installed less than a day after its release, for its security fix (GHSA-w88m-fc5q-62jj).
 minimumReleaseAgeExclude:

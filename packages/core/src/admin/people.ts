@@ -5,6 +5,7 @@ import type { Database, Transaction } from "../db/client.ts";
 import { isForeignKeyViolation, isUniqueViolation } from "../db/errors.ts";
 import { contacts, organizations, projectContacts, projects, staffAccounts } from "../db/schema.ts";
 import { fail, type Result, succeed } from "../requests/views.ts";
+import { endInvitationsTo, lockLinks } from "../staff/end-links.ts";
 
 // The people of the clients who write to the agent, as an administrator manages them. The members
 // of the team are managed on the page of the team, which ends their sessions and keeps an
@@ -132,6 +133,7 @@ export async function saveContactRow(
           return fail("UNKNOWN_PROJECT");
         }
       }
+      await lockLinks(tx);
       const values = {
         email: input.email ?? null,
         name: input.name ?? null,
@@ -148,6 +150,9 @@ export async function saveContactRow(
               .returning({ id: contacts.id });
       if (row === undefined) {
         return fail("NOT_FOUND");
+      }
+      if (input.email !== undefined) {
+        await endInvitationsTo(tx, input.email);
       }
       await tx.delete(projectContacts).where(eq(projectContacts.contactId, row.id));
       if (input.projectIds.length > 0) {

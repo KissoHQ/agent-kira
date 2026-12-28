@@ -78,6 +78,11 @@ export const actorType = pgEnum("actor_type", ["AGENT", "HUMAN", "SYSTEM"]);
 // An administrator manages the clients, projects, contacts, channels and accounts; a member handles
 // the requests.
 export const staffRole = pgEnum("staff_role", ["ADMIN", "MEMBER"]);
+export const staffLinkPurpose = pgEnum("staff_link_purpose", [
+  "FIRST_ADMIN",
+  "INVITATION",
+  "NEW_PASSWORD",
+]);
 
 export const organizations = pgTable(
   "organizations",
@@ -390,6 +395,32 @@ export const staffSessions = pgTable(
     createdAt: createdAt(),
   },
   (t) => [index("staff_sessions_contact_id_idx").on(t.contactId)],
+);
+
+// A link sent by email, with which a person chooses the password of their account: it works once, for
+// a short time. Only a hash of its token is stored, like a session.
+export const staffLinks = pgTable(
+  "staff_links",
+  {
+    id: id(),
+    purpose: staffLinkPurpose("purpose").notNull(),
+    // Where the link was sent. A link to an account whose email changed since no longer works.
+    email: text("email").notNull(),
+    // Of the account to create, for an invitation.
+    name: text("name"),
+    role: staffRole("role"),
+    // Who invited the person: the invitation stops working when they no longer manage the team.
+    invitedBy: uuid("invited_by").references(() => staffAccounts.contactId),
+    tokenHash: text("token_hash").notNull().unique(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    // Set when the link is used or withdrawn: the application role cannot delete rows.
+    closedAt: timestamp("closed_at", { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("staff_links_email_idx").on(t.email),
+    check("staff_links_email_lowercase", sql`${t.email} = lower(${t.email})`),
+  ],
 );
 
 // How far the agent has read an IMAP mailbox: the last UID it handed over, valid as long as the

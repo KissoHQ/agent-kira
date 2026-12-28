@@ -97,6 +97,10 @@ jobs:
           WIDGET_ALLOWED_ORIGINS: https://portal.example
           WIDGET_IDENTITY_SECRETS: PORTAL=ci-deployment-secret-of-the-portal
           WEB_PUBLIC_ORIGIN: https://kira.example
+          WEB_ADMIN_EMAIL: admin@team.example
+          WEB_SMTP_HOST: 127.0.0.1
+          WEB_SMTP_USER: kira@team.example
+          WEB_SMTP_PASSWORD: ci-deployment-password-of-the-mailbox
         run: |
           docker compose up --detach --build --wait --wait-timeout 180 server agent web purge
           docker compose exec -T server node -e "
@@ -106,6 +110,13 @@ jobs:
               const { database, agent, model, channels } = state;
               const seen = [database, agent, model, channels.Widget].join(' ');
               process.exit(seen === 'ok ok down on' ? 0 : 1);
+            });"
+          # With its settings, the web interface offers to create the first administrator.
+          docker compose exec -T web node -e "
+            fetch('http://127.0.0.1:4112/first-admin').then(async (response) => {
+              const offered = (await response.text()).includes('action=\"/first-admin\"');
+              console.log('First administrator offered:', offered);
+              process.exit(offered ? 0 : 1);
             });"
           docker compose run --rm tools node packages/core/scripts/remove-knowledge.ts
           docker compose stop

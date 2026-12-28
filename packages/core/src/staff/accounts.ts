@@ -5,13 +5,14 @@ import type { Database, Transaction } from "../db/client.ts";
 import { isUniqueViolation } from "../db/errors.ts";
 import { contacts, staffAccounts, staffRole } from "../db/schema.ts";
 import { fail, type Result, succeed } from "../requests/views.ts";
+import { endInvitationsBy, endInvitationsTo, endPasswordLinks, lockLinks } from "./end-links.ts";
 import { hashPassword, verifyPassword } from "./password.ts";
 import { closeSessionsOf } from "./sessions.ts";
 
 // NIST SP 800-63B asks for at least 15 characters when the password is the only factor. The
 // maximum keeps a sign-in attempt from costing too much.
 export const minPasswordLength = 15;
-const maxPasswordLength = 128;
+export const maxPasswordLength = 128;
 
 export type StaffRole = (typeof staffRole.enumValues)[number];
 
@@ -52,6 +53,7 @@ export async function saveStaffAccount(
 ): Promise<Result<string, "LAST_ADMIN">> {
   const passwordHash = await hashPassword(input.password);
   return db.transaction(async (tx) => {
+    await lockLinks(tx);
     if (input.role === "MEMBER") {
       const administrators = await lockedAdministrators(tx);
       const [existing] = await tx
@@ -62,27 +64,54 @@ export async function saveStaffAccount(
         return fail("LAST_ADMIN");
       }
     }
-    const [contact] = await tx
-      .insert(contacts)
-      .values({ email: input.email, name: input.name })
-      .onConflictDoUpdate({ target: contacts.email, set: { name: sql`excluded.name` } })
-      .returning({ id: contacts.id });
-    if (contact === undefined) {
-      throw new Error("The contact of the account was not stored");
-    }
-    await tx
-      .insert(staffAccounts)
-      .values({ contactId: contact.id, passwordHash, role: input.role ?? "MEMBER" })
-      .onConflictDoUpdate({
-        target: staffAccounts.contactId,
-        set: {
-          ...withPassword(passwordHash),
-          ...(input.role === undefined ? {} : { role: input.role }),
-        },
-      });
-    await closeSessionsOf(tx, contact.id);
-    return succeed(contact.id);
+    return succeed(await storeAccount(tx, { ...input, passwordHash }));
   });
+}
+
+type StoredAccount = Omit<StaffAccountInput, "password"> & { passwordHash: string };
+
+// Writes the account of this email, whether the contact or the account exists or not. The caller holds
+// the lock of the links.
+export async function storeAccount(tx: Transaction, account: StoredAccount): Promise<string> {
+  const { email, name, role, passwordHash } = account;
+  const [contact] = await tx
+    .insert(contacts)
+    .values({ email, name })
+    .onConflictDoUpdate({ target: contacts.email, set: { name: sql`excluded.name` } })
+    .returning({ id: contacts.id });
+  if (contact === undefined) {
+    throw new Error("The contact of the account was not stored");
+  }
+  await tx
+    .insert(staffAccounts)
+    .values({ contactId: contact.id, passwordHash, role: role ?? "MEMBER" })
+    .onConflictDoUpdate({
+      target: staffAccounts.contactId,
+      set: { ...withPassword(passwordHash), ...(role === undefined ? {} : { role }) },
+    });
+  await closeSessionsOf(tx, contact.id);
+  await endPasswordLinks(tx, contact.id);
+  await endInvitationsBy(tx, contact.id);
+  await endInvitationsTo(tx, email);
+  return contact.id;
+}
+
+type NewAccountRefusal = "IDENTITY_TAKEN" | "CLIENT_CONTACT";
+
+// Why an email cannot be the one of a new account: it is already a member, or a contact of a client.
+export async function newAccountRefusal(
+  db: Database | Transaction,
+  email: string,
+): Promise<NewAccountRefusal | undefined> {
+  const [existing] = await db
+    .select({ staff: staffAccounts.contactId })
+    .from(contacts)
+    .leftJoin(staffAccounts, eq(staffAccounts.contactId, contacts.id))
+    .where(eq(contacts.email, email));
+  if (existing === undefined) {
+    return undefined;
+  }
+  return existing.staff === null ? "CLIENT_CONTACT" : "IDENTITY_TAKEN";
 }
 
 // Creates the account of a new team member from the web interface. Nothing existing is changed: an
@@ -91,27 +120,33 @@ export async function saveStaffAccount(
 export async function createStaffAccount(
   db: Database,
   input: StaffAccountInput,
-): Promise<Result<string, "IDENTITY_TAKEN" | "CLIENT_CONTACT">> {
+): Promise<Result<string, NewAccountRefusal>> {
   const passwordHash = await hashPassword(input.password);
   return db.transaction(async (tx) => {
-    const [contact] = await tx
-      .insert(contacts)
-      .values({ email: input.email, name: input.name })
-      .onConflictDoNothing({ target: contacts.email })
-      .returning({ id: contacts.id });
-    if (contact === undefined) {
-      const [existing] = await tx
-        .select({ staff: staffAccounts.contactId })
-        .from(contacts)
-        .leftJoin(staffAccounts, eq(staffAccounts.contactId, contacts.id))
-        .where(eq(contacts.email, input.email));
-      return fail(existing?.staff === null ? "CLIENT_CONTACT" : "IDENTITY_TAKEN");
-    }
-    await tx
-      .insert(staffAccounts)
-      .values({ contactId: contact.id, passwordHash, role: input.role ?? "MEMBER" });
-    return succeed(contact.id);
+    await lockLinks(tx);
+    return addAccount(tx, { ...input, passwordHash });
   });
+}
+
+// The caller holds the lock of the links.
+export async function addAccount(
+  tx: Transaction,
+  account: StoredAccount,
+): Promise<Result<string, NewAccountRefusal>> {
+  const { email, name, role, passwordHash } = account;
+  const [contact] = await tx
+    .insert(contacts)
+    .values({ email, name })
+    .onConflictDoNothing({ target: contacts.email })
+    .returning({ id: contacts.id });
+  if (contact === undefined) {
+    return fail((await newAccountRefusal(tx, email)) ?? "IDENTITY_TAKEN");
+  }
+  await tx
+    .insert(staffAccounts)
+    .values({ contactId: contact.id, passwordHash, role: role ?? "MEMBER" });
+  await endInvitationsTo(tx, email);
+  return succeed(contact.id);
 }
 
 export const staffIdentityInput = z.object({
@@ -128,6 +163,7 @@ export async function setStaffIdentity(
 ): Promise<Result<null, "NOT_FOUND" | "IDENTITY_TAKEN">> {
   try {
     return await db.transaction(async (tx) => {
+      await lockLinks(tx);
       const [current] = await tx
         .select({ email: contacts.email })
         .from(staffAccounts)
@@ -137,12 +173,16 @@ export async function setStaffIdentity(
       if (current === undefined) {
         return fail("NOT_FOUND");
       }
+      if (current.email !== input.email) {
+        await endPasswordLinks(tx, contactId);
+      }
       await tx
         .update(contacts)
         .set({ email: input.email, name: input.name })
         .where(eq(contacts.id, contactId));
       if (current.email !== input.email) {
         await closeSessionsOf(tx, contactId);
+        await endInvitationsTo(tx, input.email);
       }
       return succeed(null);
     });
@@ -244,7 +284,13 @@ export async function setStaffRole(
       .set({ role })
       .where(eq(staffAccounts.contactId, contactId))
       .returning({ contactId: staffAccounts.contactId });
-    return row === undefined ? fail("NOT_FOUND") : succeed(null);
+    if (row === undefined) {
+      return fail("NOT_FOUND");
+    }
+    if (role !== "ADMIN") {
+      await endInvitationsBy(tx, contactId);
+    }
+    return succeed(null);
   });
 }
 
@@ -268,6 +314,8 @@ export async function setStaffDisabled(
     }
     if (disabled) {
       await closeSessionsOf(tx, contactId);
+      await endPasswordLinks(tx, contactId);
+      await endInvitationsBy(tx, contactId);
     }
     return succeed(null);
   });
@@ -280,18 +328,26 @@ export async function setStaffPassword(
   newPassword: string,
 ): Promise<Result<null, "NOT_FOUND">> {
   const passwordHash = await hashPassword(newPassword);
-  return db.transaction(async (tx) => {
-    const [row] = await tx
-      .update(staffAccounts)
-      .set(withPassword(passwordHash))
-      .where(eq(staffAccounts.contactId, contactId))
-      .returning({ contactId: staffAccounts.contactId });
-    if (row === undefined) {
-      return fail("NOT_FOUND");
-    }
-    await closeSessionsOf(tx, contactId);
-    return succeed(null);
-  });
+  return db.transaction(async (tx) =>
+    (await storePassword(tx, contactId, passwordHash)) ? succeed(null) : fail("NOT_FOUND"),
+  );
+}
+
+// Whether the account exists. Its sessions end, and the invitations it sent.
+export async function storePassword(
+  tx: Transaction,
+  contactId: string,
+  passwordHash: string,
+): Promise<boolean> {
+  const [row] = await tx
+    .update(staffAccounts)
+    .set(withPassword(passwordHash))
+    .where(eq(staffAccounts.contactId, contactId))
+    .returning({ contactId: staffAccounts.contactId });
+  await closeSessionsOf(tx, contactId);
+  await endPasswordLinks(tx, contactId);
+  await endInvitationsBy(tx, contactId);
+  return row !== undefined;
 }
 
 // A team member changes their own password, giving the current one: their other sessions end, and
@@ -315,6 +371,8 @@ export async function changeOwnPassword(
       .set(withPassword(passwordHash))
       .where(eq(staffAccounts.contactId, member.contactId));
     await closeSessionsOf(tx, member.contactId, sessionToken);
+    await endPasswordLinks(tx, member.contactId);
+    await endInvitationsBy(tx, member.contactId);
   });
   return succeed(null);
 }

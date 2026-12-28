@@ -11,6 +11,7 @@ import {
   messages,
   requestEmbeddings,
   requests,
+  staffLinks,
   staffSessions,
 } from "../db/schema.ts";
 import { seedDatabase } from "../db/seed.ts";
@@ -325,6 +326,15 @@ describe("erasePerson", () => {
   });
 });
 
+// An invitation that ends, or was used, at these dates.
+const invitationTo = (email: string, expiresAt: string, closedAt?: string) => ({
+  purpose: "INVITATION" as const,
+  email,
+  tokenHash: email,
+  expiresAt: new Date(expiresAt),
+  closedAt: closedAt === undefined ? null : new Date(closedAt),
+});
+
 describe("purgeOldData", () => {
   it("deletes old sessions and old sources, and keeps the recent ones and the texts", async () => {
     const contactId = await staffAccount(getAppDatabase(), {
@@ -350,13 +360,34 @@ describe("purgeOldData", () => {
 
     const purged = await purgeOldData(getPurgeDatabase(), { sourceRetentionDays: 365, now });
 
-    expect(purged).toEqual({ sessions: 1, sources: 1 });
+    expect(purged).toEqual({ sessions: 1, links: 0, sources: 1 });
     expect(await getDatabase().select().from(staffSessions)).toHaveLength(2);
     const rows = await getDatabase()
       .select({ id: messages.id, raw: messages.raw, text: messages.bodyText })
       .from(messages);
     expect(rows.find((row) => row.id === oldMessage)).toMatchObject({ raw: {}, text: "Ancien" });
     expect(rows.find((row) => row.id === recentMessage)?.raw).toEqual({ source: "…" });
+  });
+
+  it("deletes the links ended for more than a day, with the address they were sent to", async () => {
+    const now = new Date("2026-11-19T12:00:00Z");
+    await getDatabase()
+      .insert(staffLinks)
+      .values([
+        invitationTo("expired@team.example", "2026-11-18T11:00:00Z"),
+        invitationTo("used@team.example", "2026-11-20T11:00:00Z", "2026-11-18T11:00:00Z"),
+        invitationTo("open@team.example", "2026-11-20T11:00:00Z"),
+        invitationTo("just-ended@team.example", "2026-11-19T11:00:00Z"),
+      ]);
+
+    const purged = await purgeOldData(getPurgeDatabase(), { sourceRetentionDays: 365, now });
+
+    expect(purged.links).toBe(2);
+    const kept = await getDatabase().select({ email: staffLinks.email }).from(staffLinks);
+    expect(kept.map(({ email }) => email).toSorted()).toEqual([
+      "just-ended@team.example",
+      "open@team.example",
+    ]);
   });
 
   it("empties the payload of old answers, which name their recipient", async () => {

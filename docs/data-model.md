@@ -187,7 +187,7 @@ The account of a member of the team on the web interface. It belongs to a contac
 | `role`                | `ADMIN`, who manages the clients, projects, contacts, channels and accounts, or `MEMBER`, who handles the requests                                                      |
 | `disabled_at`         | When the account was disabled. It can then no longer be signed in, and its sessions end                                                                                 |
 
-The first administrator is created with `pnpm staff:add --role admin`. The other accounts are managed by an administrator in the web interface. A new password, given by the command or by an administrator, ends every session of the person; it never enables a disabled account again. At least one enabled administrator always remains.
+The first administrator is created from the sign-in page with a link sent by email ([`staff_links`](#staff_links)), or with `pnpm staff:add --role admin`. The other accounts are managed by an administrator in the web interface. A new password, given by the command, by an administrator or with a link, ends every session of the person; it never enables a disabled account again. At least one enabled administrator always remains.
 
 ### `staff_sessions`
 
@@ -202,6 +202,22 @@ A signed-in session of the web interface.
 | `last_seen_at` | Last use of the session. A session not used for 1 hour ends             |
 
 The web interface never deletes a row: a session that signed out is marked as revoked. The daily purge (`pnpm db:purge`, or the service `purge` on the server), which has a role of its own, deletes the sessions that ended more than 30 days ago.
+
+### `staff_links`
+
+A link sent by email, with which a person chooses the password of their account ([decision 008](decisions/008-web-interface.md#links-sent-by-email)).
+
+| Column         | Description                                                                                                                                              |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `purpose`      | `FIRST_ADMIN`, `INVITATION` or `NEW_PASSWORD`                                                                                                            |
+| `email`        | Where the link was sent. A link to an account whose email changed no longer works                                                                        |
+| `name`, `role` | Of the account to create, for an invitation                                                                                                              |
+| `invited_by`   | The administrator who invited the person. The invitation ends when they no longer manage the team, or have a new password                                |
+| `token_hash`   | SHA-256 hash of the token of the link. The token is never stored                                                                                         |
+| `expires_at`   | End of the link: 1 hour after it was created, 24 hours for an invitation                                                                                 |
+| `closed_at`    | When the link was used, withdrawn or replaced, could not be sent, or lost its reason, such as an invitation to an email that became the one of a contact |
+
+An account exists only once the person used their link. The daily purge deletes the links that ended more than a day ago.
 
 ### `mailbox_cursors`
 

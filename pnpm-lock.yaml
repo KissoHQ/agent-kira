@@ -207,8 +207,8 @@ catalogs:
       specifier: 8.2.4
       version: 8.2.4
     nodemailer:
-      specifier: 11.3.0
-      version: 11.3.0
+      specifier: 11.4.1
+      version: 11.4.1
     ollama-ai-provider-v2:
       specifier: 4.1.0
       version: 4.1.0
@@ -240,6 +240,7 @@ catalogs:
 overrides:
   '@esbuild-kit/core-utils>esbuild': 0.25.12
   vite@<8.3.7: 8.3.8
+  mailauth>nodemailer: 11.4.1
 
 importers:
 
@@ -326,7 +327,7 @@ importers:
         version: 8.2.4
       nodemailer:
         specifier: 'catalog:'
-        version: 11.3.0
+        version: 11.4.1
       postal-mime:
         specifier: 'catalog:'
         version: 4.3.0
@@ -358,6 +359,9 @@ importers:
       hono:
         specifier: 'catalog:'
         version: 4.13.28
+      nodemailer:
+        specifier: 'catalog:'
+        version: 11.4.1
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -2011,8 +2015,8 @@ packages:
     engines: {node: '>=22.22.0'}
     hasBin: true
 
-  nodemailer@11.3.0:
-    resolution: {integrity: sha512-00pNn/8K3BI7rff7NzXkxNfzZ5c9mjqgsgQ0nzRzTE9IvrZgTwxWwrB8SRTdKnsH+vtmcQIRo2e9f+xlx088jA==}
+  nodemailer@11.4.1:
+    resolution: {integrity: sha512-Vfj6SpGMgdMBoWm9YD3Z90aNNc8Aln5fUYFeaBebKzcAsgTJ1oBqqW/QqtQOHVbBlyMkl+6W/1ms2B7tz7K+zg==}
     engines: {node: '>=20.0.0'}
 
   obug@2.2.1:
@@ -3441,7 +3445,7 @@ snapshots:
       ipaddr.js: 2.5.0
       joi: 18.3.2
       libmime: 5.6.5
-      nodemailer: 11.3.0
+      nodemailer: 11.4.1
       punycode.js: 2.3.1
       tldts: 7.6.10
       undici: 7.30.5
@@ -3804,7 +3808,7 @@ snapshots:
       rou3: 1.0.0
       srvx: 1.0.8
 
-  nodemailer@11.3.0: {}
+  nodemailer@11.4.1: {}
 
   obug@2.2.1: {}
 

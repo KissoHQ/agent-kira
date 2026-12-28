@@ -18,6 +18,7 @@ import {
   findSession,
   getRequestRecord,
   getStoredAttachment,
+  hasAdministrator,
   isKnownDevice,
   listModelAlerts,
   listProjects,
@@ -46,6 +47,7 @@ import { HTTPException } from "hono/http-exception";
 import { secureHeaders } from "hono/secure-headers";
 import { z } from "zod";
 
+import { type AccountMail, registerAccountLinks } from "./account-links.ts";
 import { registerAdministration } from "./admin.ts";
 import { createCheckQueue } from "./password-checks.ts";
 import {
@@ -61,7 +63,7 @@ import { type Fragment, problemPage, type ViewContext } from "./views/layout.ts"
 import { type Notice, notices, requestPage } from "./views/request.ts";
 import { requestListPage, reviewQueuePage } from "./views/requests.ts";
 import { script } from "./views/script.ts";
-import { signInPage } from "./views/sign-in.ts";
+import { signInNotices, signInPage, type SignInView } from "./views/sign-in.ts";
 import { stylesheet } from "./views/style.ts";
 
 export interface WebAppOptions {
@@ -83,6 +85,12 @@ export interface WebAppOptions {
   // Days the daily purge keeps the attached files once their request is over, as told to the team. 7
   // by default.
   attachmentRetentionDays?: number;
+  // Sends the links of the accounts by email. Without it, an administrator gives the passwords.
+  accountMail?: AccountMail;
+  // The only email that can create the first administrator.
+  adminEmail?: string;
+  // Called with the work that goes on after an answer, such as an email that leaves. It never fails.
+  onBackground?: (work: Promise<void>) => void;
 }
 
 export type WebEnv = {
@@ -125,6 +133,8 @@ const maxFormBytes = 64 * 1024;
 // No account can have a longer email (RFC 5321), so a longer one is refused without the cost of
 // checking a password, and is not kept by the sign-in limiter.
 const maxEmailLength = 254;
+
+const signInNotice = z.enum(["created", "password"] satisfies (keyof typeof signInNotices)[]);
 
 const isNotice = (value: string): value is Notice => Object.hasOwn(notices, value);
 
@@ -272,12 +282,15 @@ export function createWebApp(options: WebAppOptions) {
     formatDate,
     modelAlerts: c.get("modelAlerts"),
   });
+  const reportError = (error: unknown) => {
+    options.onError?.(error instanceof Error ? error : new Error(String(error)));
+  };
   // The pages stay usable when this notice cannot be read.
   const modelAlerts = async (): Promise<ModelAlert[]> => {
     try {
       return await listModelAlerts(db, options.timeZone);
     } catch (error) {
-      options.onError?.(error instanceof Error ? error : new Error(String(error)));
+      reportError(error);
       return [];
     }
   };
@@ -295,6 +308,10 @@ export function createWebApp(options: WebAppOptions) {
   const audit = (event: string) => {
     options.onAudit?.(event);
   };
+  const inBackground = (work: Promise<void>) => {
+    const settled = work.catch(reportError);
+    options.onBackground?.(settled);
+  };
   const refuse = (
     c: Context<Env>,
     admission: Admission & { allowed: false },
@@ -303,7 +320,11 @@ export function createWebApp(options: WebAppOptions) {
   ) => {
     audit(`Sign-in refused for ${quoted(email)}: too many attempts`);
     c.header("Retry-After", String(Math.ceil(admission.retryAfterMs / 1000)));
-    return render(c, signInPage(tooManyAttempts(admission.retryAfterMs), email, next), 429);
+    return render(
+      c,
+      signInPage({ error: tooManyAttempts(admission.retryAfterMs), email, next }),
+      429,
+    );
   };
 
   // Only the script and stylesheet of this site: nothing inline and no resource from elsewhere
@@ -349,14 +370,33 @@ export function createWebApp(options: WebAppOptions) {
     c.body(script, 200, { "Content-Type": "text/javascript; charset=utf-8" }),
   );
 
-  app.get("/login", (c) => render(c, signInPage(undefined, "", safeNext(c.req.query("next")))));
+  // The last administrator cannot be removed: once there is one, the database is not asked again. The
+  // page stays usable when it does not answer.
+  let hasAdmin = false;
+  const lacksAdmin = async (): Promise<boolean> => {
+    try {
+      hasAdmin ||= await hasAdministrator(db);
+      return !hasAdmin;
+    } catch (error) {
+      reportError(error);
+      return false;
+    }
+  };
+  app.get("/login", async (c) => {
+    const shown: SignInView = {
+      notice: signInNotice.safeParse(c.req.query("done")).data,
+      next: safeNext(c.req.query("next")),
+      firstAdmin: await lacksAdmin(),
+    };
+    return render(c, signInPage(shown));
+  });
   app.post("/login", async (c) => {
     const form = await c.req.parseBody();
     const email = formValue(form, "email") ?? "";
     const password = formValue(form, "password") ?? "";
     const next = safeNext(formValue(form, "next"));
     if (email.length > maxEmailLength) {
-      return render(c, signInPage(invalidCredentials, "", next), 401);
+      return render(c, signInPage({ error: invalidCredentials, next }), 401);
     }
     const address = clientAddress(c, trustProxy);
     const device = getCookie(c, deviceCookie, cookiePrefix) ?? "";
@@ -385,12 +425,12 @@ export function createWebApp(options: WebAppOptions) {
         limiter.giveBack(key);
       }
       c.header("Retry-After", String(busyRetryAfterSeconds));
-      return render(c, signInPage(busy, email, next), 503);
+      return render(c, signInPage({ error: busy, email, next }), 503);
     }
     const staff = check.value;
     if (staff === undefined) {
       audit(`Sign-in refused for ${quoted(email)} from ${address}: wrong email or password`);
-      return render(c, signInPage(invalidCredentials, email, next), 401);
+      return render(c, signInPage({ error: invalidCredentials, email, next }), 401);
     }
     audit(`Signed in: ${quoted(email)} from ${address}`);
     // The attempt of the address is not given back: otherwise someone with an account could
@@ -421,6 +461,20 @@ export function createWebApp(options: WebAppOptions) {
       maxAge: deviceLifetimeMs / 1000,
     });
     return c.redirect(next, 303);
+  });
+
+  registerAccountLinks(app, {
+    db,
+    mail: options.accountMail,
+    adminEmail: options.adminEmail,
+    render,
+    audit,
+    passwordChecks,
+    clientAddress: (c) => clientAddress(c, trustProxy),
+    inBackground,
+    onNewPassword: (email) => {
+      emailLimiter.clear(email);
+    },
   });
 
   // Every other page needs an open session.
@@ -654,6 +708,8 @@ export function createWebApp(options: WebAppOptions) {
     render,
     audit,
     passwordChecks,
+    accountMail: options.accountMail,
+    onError: reportError,
     attachmentsDir: options.attachmentsDir,
     attachmentRetentionDays: options.attachmentRetentionDays ?? defaultAttachmentRetentionDays,
   });

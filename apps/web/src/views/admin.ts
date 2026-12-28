@@ -3,6 +3,7 @@ import {
   type ChannelLinkRow,
   type ContactRow,
   filesPageSize,
+  type Invitation,
   minPasswordLength,
   type OrganizationRow,
   type ProjectRow,
@@ -508,7 +509,63 @@ const confirmField = html`<label>
   <input type="password" name="confirm" autocomplete="current-password" maxlength="128" required />
 </label>`;
 
-export function staffPage(view: ViewContext, rows: StaffRow[], feedback: Feedback = {}): Fragment {
+const accountFields = html`<label
+    >E-mail <input type="email" name="email" maxlength="254" required
+  /></label>
+  <label>Nom <input name="name" maxlength="120" required /></label>
+  <label>
+    Rôle
+    <select name="role">
+      ${options(["MEMBER", "ADMIN"] as const, roleLabels, "MEMBER")}
+    </select>
+  </label>`;
+
+// Invites a person by email, with the invitations not used yet.
+const invitationSection = (view: ViewContext, invitations: Invitation[]) =>
+  html`<section class="card">
+    <h2>Inviter une personne</h2>
+    <p class="muted">
+      Elle reçoit un e-mail avec un lien, valable 24 heures, pour choisir elle-même son mot de
+      passe.
+    </p>
+    <form method="post" action="/admin/invitations">
+      ${accountFields} ${confirmField}
+      <button class="primary" type="submit">Envoyer l'invitation</button>
+    </form>
+    ${
+      invitations.length === 0
+        ? ""
+        : html`<h2>Invitations en attente</h2>
+            <ul>
+              ${invitations.map(
+                (row) =>
+                  html`<li>
+                    ${row.name} (${row.email}), ${roleLabels[row.role ?? "MEMBER"]}, jusqu'au
+                    ${view.formatDate(row.expiresAt)}
+                    ${actionButton(`/admin/invitations/${row.id}/withdraw`, "Annuler")}
+                  </li>`,
+              )}
+            </ul>`
+    }
+  </section>`;
+
+// Where no email can be sent, the administrator gives the first password.
+const newAccountSection = () =>
+  html`<section class="card">
+    <h2>Nouveau compte</h2>
+    <form method="post" action="/admin/staff">
+      ${accountFields} ${passwordField("password", "Mot de passe initial")} ${confirmField}
+      <button class="primary" type="submit">Créer le compte</button>
+    </form>
+  </section>`;
+
+// Without invitations when no email can be sent.
+export function staffPage(
+  view: ViewContext,
+  rows: StaffRow[],
+  invitations: Invitation[] | undefined,
+  feedback: Feedback = {},
+): Fragment {
   return adminPage(
     view,
     "staff",
@@ -543,21 +600,7 @@ export function staffPage(view: ViewContext, rows: StaffRow[], feedback: Feedbac
         Un compte désactivé ne peut plus se connecter et ses sessions se ferment aussitôt. Il reste
         toujours au moins un administrateur actif.
       </p>
-      <section class="card">
-        <h2>Nouveau compte</h2>
-        <form method="post" action="/admin/staff">
-          <label>E-mail <input type="email" name="email" required /></label>
-          <label>Nom <input name="name" maxlength="120" required /></label>
-          <label>
-            Rôle
-            <select name="role">
-              ${options(["MEMBER", "ADMIN"] as const, roleLabels, "MEMBER")}
-            </select>
-          </label>
-          ${passwordField("password", "Mot de passe initial")} ${confirmField}
-          <button class="primary" type="submit">Créer le compte</button>
-        </form>
-      </section>`,
+      ${invitations === undefined ? newAccountSection() : invitationSection(view, invitations)}`,
   );
 }
 

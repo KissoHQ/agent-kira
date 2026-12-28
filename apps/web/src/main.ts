@@ -3,6 +3,7 @@ import { closeServer, connectDatabase, describeError, describeFailure } from "@r
 import { createWebApp } from "./app.ts";
 import { loadWebEnv } from "./config.ts";
 import { listen } from "./listen.ts";
+import { createMailer } from "./mailer.ts";
 
 const env = loadWebEnv();
 const { db, close } = connectDatabase(env.APP_DATABASE_URL, {
@@ -10,6 +11,8 @@ const { db, close } = connectDatabase(env.APP_DATABASE_URL, {
     console.error("Database connection lost:", describeError(error));
   },
 });
+// The emails still leaving, which a stop waits for.
+const background = new Set<Promise<void>>();
 const app = createWebApp({
   db,
   timeZone: env.WEB_TIME_ZONE,
@@ -17,6 +20,15 @@ const app = createWebApp({
   attachmentsDir: env.ATTACHMENTS_DIR,
   attachmentRetentionDays: env.ATTACHMENT_RETENTION_DAYS,
   publicOrigin: env.WEB_PUBLIC_ORIGIN,
+  adminEmail: env.WEB_ADMIN_EMAIL,
+  accountMail:
+    env.accountMail === undefined
+      ? undefined
+      : { send: createMailer(env.accountMail), origin: env.accountMail.origin },
+  onBackground: (work) => {
+    background.add(work);
+    void work.finally(() => background.delete(work));
+  },
   onError: (error) => {
     console.error("Request failed:", describeFailure(error));
   },
@@ -41,6 +53,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.once(signal, () => {
     setTimeout(() => process.exit(1), shutdownTimeoutMs).unref();
     void closeServer(server)
+      .then(() => Promise.all(background))
       .then(close)
       .then(() => process.exit(0));
   });

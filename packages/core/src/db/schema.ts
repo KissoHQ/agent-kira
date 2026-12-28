@@ -510,6 +510,13 @@ export const channelSettings = pgTable(
     options: jsonb("options").notNull(),
     // Null when the channel was unplugged, even if the installation has settings for it.
     sealedKeys: text("sealed_keys"),
+    // For the web interface, which cannot read the keys.
+    hasKeys: boolean("has_keys")
+      .generatedAlwaysAs(sql`sealed_keys is not null`)
+      .notNull(),
+    // What was written before was left to the team, such as while the channel was unplugged. Null when
+    // the agent goes on from where it was.
+    answersSince: timestamp("answers_since", { withTimezone: true }),
     updatedAt: updatedAt(),
   },
   // The widget has no account to sign in to: see widgetSites.
@@ -537,7 +544,12 @@ export const widgetKeys = pgTable("widget_keys", {
   projectId: uuid("project_id")
     .primaryKey()
     .references(() => projects.id),
-  sealedKey: text("sealed_key").notNull(),
+  // Null once cancelled: a key of the installation for this project does not take over.
+  sealedKey: text("sealed_key"),
+  // For the web interface, which cannot read the keys.
+  hasKey: boolean("has_key")
+    .generatedAlwaysAs(sql`sealed_key is not null`)
+    .notNull(),
   updatedAt: updatedAt(),
 });
 
@@ -550,7 +562,7 @@ export const channelStates = pgTable("channel_states", {
   // What it is connected to, such as the address of the mailbox.
   label: text("label"),
   problem: text("problem", {
-    enum: ["KEY_REFUSED", "SECOND_KEY_REFUSED", "UNREACHABLE", "UNREADABLE"],
+    enum: ["KEY_REFUSED", "SECOND_KEY_REFUSED", "UNREACHABLE", "UNREADABLE", "INVALID_SETTINGS"],
   }),
   // Of the settings in use: older than those saved while the server takes them.
   settingsAt: timestamp("settings_at", { withTimezone: true }),

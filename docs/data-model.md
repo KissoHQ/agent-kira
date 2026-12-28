@@ -248,16 +248,18 @@ It is not linked to the other tables.
 
 The account of Slack and of the mailbox, given in the web interface: one row per channel, which wins over the environment of the installation. The web interface writes `sealed_keys` and cannot read it.
 
-| Column        | Description                                                                                                         |
-| ------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `channel`     | `SLACK` or `EMAIL`                                                                                                  |
-| `options`     | What is not secret: for the mailbox, its address, its provider and its servers. Empty once unplugged                |
-| `sealed_keys` | The keys, encrypted with `SETTINGS_SECRET` for these options: they do not open next to others. Empty once unplugged |
-| `updated_at`  | When it was saved. The server compares it with the settings it runs with                                            |
+| Column          | Description                                                                                                                   |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `channel`       | `SLACK` or `EMAIL`                                                                                                            |
+| `options`       | What is not secret: for the mailbox, its address, its provider and its servers. Empty once unplugged                          |
+| `sealed_keys`   | The keys, encrypted with `SETTINGS_SECRET` for these options: they do not open next to others. Empty once unplugged           |
+| `updated_at`    | When it was saved. The server compares it with the settings it runs with                                                      |
+| `has_keys`      | Whether there are keys, for the web interface, which cannot read them                                                         |
+| `answers_since` | Set when the channel is plugged in again after an unplug, or for another mailbox: what was written before is left to the team |
 
 ### `channel_states`
 
-What the server tells about each channel, for the web interface: `state` (`OFF`, `CONNECTING`, `ON` or `PROBLEM`) with its `problem` and since when (`since`), `source` of the settings (`SITE` or `INSTALLATION`), `label` (the Slack workspace or the address), `settings_at`, the `updated_at` of the settings in use, and `seen_at`, when the server last wrote. Only the server writes there.
+What the server tells about each channel, for the web interface: `state` (`OFF`, `CONNECTING`, `ON` or `PROBLEM`) with its `problem` and since when (`since`), `source` of the settings (`SITE` or `INSTALLATION`), `label` (the Slack workspace or the address), `settings_at`, the `updated_at` of the settings in use, and `seen_at`, when the server last wrote. Only the server writes there, with the database role it shares with the agent.
 
 ### `widget_sites`
 
@@ -265,7 +267,7 @@ The sites allowed to show the widget, given in the web interface: `project_id` a
 
 ### `widget_keys`
 
-The key that signs who is signed in to the applications of a project: `project_id` and `sealed_key`, encrypted like those above. The web interface writes it and cannot read it.
+The key that signs who is signed in to the applications of a project: `project_id` and `sealed_key`, encrypted like those above. The web interface writes it and cannot read it, but for `has_key`, which tells whether there is one. `sealed_key` is empty once the last site of the project is removed: the row stays, so a key of the installation it replaced does not count again.
 
 ### `account_mailbox`
 

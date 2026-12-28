@@ -337,6 +337,8 @@ export {
   openChannelAccounts,
   type OpenedAccount,
   type OpenedAccounts,
+  mailPorts,
+  renewMailboxPassword,
   saveChannelAccount,
   type SavedChannel,
   type SlackKeys,
@@ -370,4 +372,4 @@ export {
   saveAccountMailbox,
 } from "./settings/account-mailbox.ts";
 export { slackAppLink } from "./settings/slack-app.ts";
-export { isRefusedMailbox, isRefusedSlackKey } from "./settings/refusals.ts";
+export { isRefusedMailbox, isRefusedSlackKey, isSignInRefused } from "./settings/refusals.ts";

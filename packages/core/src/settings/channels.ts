@@ -1,4 +1,4 @@
-import { asc } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "../db/client.ts";
@@ -41,6 +41,9 @@ export type EmailOptions = z.infer<typeof emailOptions>;
 const emailKeys = z.object({ password: z.string().min(1).max(500) });
 export type EmailKeys = z.infer<typeof emailKeys>;
 
+// The TLS ports of every mail server (RFC 8314).
+export const mailPorts = { imap: 993, smtp: 465 } as const;
+
 // The servers of Gmail (https://developers.google.com/workspace/gmail/imap/imap-smtp).
 const gmail = { imapHost: "imap.gmail.com", smtpHost: "smtp.gmail.com" };
 
@@ -82,28 +85,66 @@ export const sealingContext = (name: string, options: object) =>
     ...Object.entries(options).toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
   ]);
 
+const seal = <Channel extends AccountChannel>(
+  sealer: Sealer,
+  channel: Channel,
+  { options, keys }: ChannelAccounts[Channel],
+) => sealer.seal(JSON.stringify(keys), sealingContext(channel, options));
+
+// Plugs the channel in. After it was unplugged, or into another account, the agent leaves to the team
+// what was written before.
 export async function saveChannelAccount<Channel extends AccountChannel>(
   db: Database,
   sealer: Sealer,
   channel: Channel,
-  { options, keys }: ChannelAccounts[Channel],
+  account: ChannelAccounts[Channel],
+  { isAnotherAccount = false }: { isAnotherAccount?: boolean } = {},
 ): Promise<void> {
-  const sealedKeys = sealer.seal(JSON.stringify(keys), sealingContext(channel, options));
-  await write(db, channel, options, sealedKeys);
+  const now = new Date();
+  const values = {
+    options: account.options,
+    sealedKeys: seal(sealer, channel, account),
+    updatedAt: now,
+  };
+  await db
+    .insert(channelSettings)
+    .values({ channel, ...values, answersSince: isAnotherAccount ? now : null })
+    .onConflictDoUpdate({
+      target: channelSettings.channel,
+      set: {
+        ...values,
+        answersSince: isAnotherAccount
+          ? now
+          : sql`case when ${channelSettings.hasKeys} then ${channelSettings.answersSince} else ${now.toISOString()}::timestamptz end`,
+      },
+    });
+}
+
+// A new password for the mailbox saved then: what arrived meanwhile is still to be answered. False when
+// someone changed or unplugged the mailbox since.
+export async function renewMailboxPassword(
+  db: Database,
+  sealer: Sealer,
+  account: ChannelAccounts["EMAIL"],
+  savedAt: Date,
+): Promise<boolean> {
+  const renewed = await db
+    .update(channelSettings)
+    .set({ sealedKeys: seal(sealer, "EMAIL", account), updatedAt: new Date() })
+    .where(
+      and(
+        eq(channelSettings.channel, "EMAIL"),
+        eq(channelSettings.updatedAt, savedAt),
+        channelSettings.hasKeys,
+      ),
+    )
+    .returning({ channel: channelSettings.channel });
+  return renewed.length > 0;
 }
 
 // The keys are erased, and the settings of the installation do not take over.
 export async function unplugChannel(db: Database, channel: AccountChannel): Promise<void> {
-  await write(db, channel, {}, null);
-}
-
-async function write(
-  db: Database,
-  channel: AccountChannel,
-  options: object,
-  sealedKeys: string | null,
-): Promise<void> {
-  const values = { options, sealedKeys, updatedAt: new Date() };
+  const values = { options: {}, sealedKeys: null, updatedAt: new Date() };
   await db
     .insert(channelSettings)
     .values({ channel, ...values })
@@ -135,7 +176,13 @@ export async function listSavedChannels(db: Database): Promise<SavedChannel[]> {
 }
 
 export type OpenedAccount<Channel extends AccountChannel> =
-  | { kind: "ACCOUNT"; updatedAt: Date; account: ChannelAccounts[Channel] }
+  | {
+      kind: "ACCOUNT";
+      updatedAt: Date;
+      // What was written before is left to the team.
+      answersSince: Date | null;
+      account: ChannelAccounts[Channel];
+    }
   | { kind: "UNPLUGGED"; updatedAt: Date }
   // Sealed with another secret than the one of this installation, or not as they should be.
   | { kind: "UNREADABLE"; updatedAt: Date };
@@ -152,14 +199,14 @@ export async function openChannelAccounts(
 ): Promise<OpenedAccounts> {
   const rows = await db.select().from(channelSettings);
   const accounts: OpenedAccounts = {};
-  for (const { channel, options, sealedKeys, updatedAt } of rows) {
+  for (const { channel, options, sealedKeys, ...dates } of rows) {
     if (channel === "SLACK") {
-      accounts.SLACK = opened<"SLACK">(sealedKeys, updatedAt, () => {
+      accounts.SLACK = opened<"SLACK">(sealedKeys, dates, () => {
         const keys = openKeys(sealer, sealedKeys, sealingContext(channel, {}), slackKeys);
         return keys && { options: {}, keys };
       });
     } else if (channel === "EMAIL") {
-      accounts.EMAIL = opened<"EMAIL">(sealedKeys, updatedAt, () => {
+      accounts.EMAIL = opened<"EMAIL">(sealedKeys, dates, () => {
         const { data } = emailOptions.safeParse(options);
         const keys = data && openKeys(sealer, sealedKeys, sealingContext(channel, data), emailKeys);
         return data && keys && { options: data, keys };
@@ -171,7 +218,7 @@ export async function openChannelAccounts(
 
 function opened<Channel extends AccountChannel>(
   sealedKeys: string | null,
-  updatedAt: Date,
+  { updatedAt, answersSince }: { updatedAt: Date; answersSince: Date | null },
   read: () => ChannelAccounts[Channel] | undefined,
 ): OpenedAccount<Channel> {
   if (sealedKeys === null) {
@@ -180,7 +227,7 @@ function opened<Channel extends AccountChannel>(
   const account = read();
   return account === undefined
     ? { kind: "UNREADABLE", updatedAt }
-    : { kind: "ACCOUNT", updatedAt, account };
+    : { kind: "ACCOUNT", updatedAt, answersSince, account };
 }
 
 export function openKeys<Keys>(

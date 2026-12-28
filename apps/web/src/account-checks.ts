@@ -2,13 +2,15 @@ import {
   type ChannelAccounts,
   isRefusedMailbox,
   isRefusedSlackKey,
+  isSignInRefused,
+  mailPorts,
   type Result,
   type SlackKeys,
 } from "@request-agent/core";
 import { ImapFlow } from "imapflow";
 import { z } from "zod";
 
-import { createMailer, isSignInRefused, type MailerSettings } from "./mailer.ts";
+import { createMailer, type MailerSettings } from "./mailer.ts";
 
 // Tries the keys that an administrator gives before they are saved: a wrong one never replaces the one in
 // use. Nothing is read, sent or answered.
@@ -37,8 +39,6 @@ export interface AccountCheckOptions {
   timeoutMs?: number;
 }
 
-const imapsPort = 993;
-export const submissionsPort = 465;
 const defaultTimeoutMs = 10_000;
 
 // Every method of Slack answers with ok, then the reason of a refusal
@@ -119,7 +119,7 @@ export function createAccountChecks(options: AccountCheckOptions): AccountChecks
   async function unreadOf({ options: given, keys }: ChannelAccounts["EMAIL"]): Promise<number> {
     const client = new ImapFlow({
       host: given.imapHost,
-      port: options.imapPort ?? imapsPort,
+      port: options.imapPort ?? mailPorts.imap,
       secure: !allowClear,
       auth: { user: given.address, pass: keys.password },
       connectionTimeout: timeoutMs,
@@ -157,7 +157,7 @@ export function createAccountChecks(options: AccountCheckOptions): AccountChecks
     const { address, smtpHost } = account.options;
     const sending = await sender({
       host: smtpHost,
-      port: options.smtpPort ?? submissionsPort,
+      port: options.smtpPort ?? mailPorts.smtp,
       user: address,
       password: account.keys.password,
       from: address,

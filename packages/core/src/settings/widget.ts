@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 
-import { and, asc, eq, isNull } from "drizzle-orm";
+import { and, asc, eq, isNull, notExists } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "../db/client.ts";
@@ -44,19 +44,13 @@ export async function listWidgetSites(db: Database): Promise<WidgetSiteRow[]> {
       origin: widgetSites.origin,
       projectId: projects.id,
       projectKey: projects.key,
-      keyOf: widgetKeys.projectId,
+      hasKey: widgetKeys.hasKey,
     })
     .from(widgetSites)
     .innerJoin(projects, eq(projects.id, widgetSites.projectId))
     .leftJoin(widgetKeys, eq(widgetKeys.projectId, widgetSites.projectId))
     .orderBy(asc(projects.key), asc(widgetSites.origin));
-  return rows.map(({ id, origin, projectId, projectKey, keyOf }) => ({
-    id,
-    origin,
-    projectId,
-    projectKey,
-    hasKey: keyOf !== null,
-  }));
+  return rows.map((row) => Object.assign(row, { hasKey: row.hasKey === true }));
 }
 
 // Lets a site show the widget, and makes its messages lead to the project.
@@ -89,15 +83,38 @@ export async function addWidgetSite(
   });
 }
 
+// The last site of a project takes its key away: whoever kept it can no longer write as its people.
 export async function removeWidgetSite(
   db: Database,
   id: string,
-): Promise<Result<string, "NOT_FOUND">> {
-  const [removed] = await db
-    .delete(widgetSites)
-    .where(eq(widgetSites.id, id))
-    .returning({ origin: widgetSites.origin });
-  return removed === undefined ? fail("NOT_FOUND") : succeed(removed.origin);
+): Promise<Result<{ origin: string; isKeyCancelled: boolean }, "NOT_FOUND">> {
+  return db.transaction(async (tx) => {
+    const [removed] = await tx
+      .delete(widgetSites)
+      .where(eq(widgetSites.id, id))
+      .returning({ origin: widgetSites.origin, projectId: widgetSites.projectId });
+    if (removed === undefined) {
+      return fail("NOT_FOUND");
+    }
+    const { origin, projectId } = removed;
+    const cancelled = await tx
+      .update(widgetKeys)
+      .set({ sealedKey: null, updatedAt: new Date() })
+      .where(
+        and(
+          eq(widgetKeys.projectId, projectId),
+          widgetKeys.hasKey,
+          notExists(
+            tx
+              .select({ id: widgetSites.id })
+              .from(widgetSites)
+              .where(eq(widgetSites.projectId, projectId)),
+          ),
+        ),
+      )
+      .returning({ projectId: widgetKeys.projectId });
+    return succeed({ origin, isKeyCancelled: cancelled.length > 0 });
+  });
 }
 
 const keyContext = (projectId: string) => `WIDGET ${projectId}`;
@@ -130,6 +147,9 @@ export interface OpenedWidget {
   keys: Map<string, string>;
   // The projects whose key was sealed with another secret than the one of this installation.
   unreadable: string[];
+  // Every project that was given a key here, even cancelled or unreadable: its key of the installation no
+  // longer counts.
+  replaced: string[];
 }
 
 // For the server, the only one that can read the keys.
@@ -140,20 +160,24 @@ export async function openWidget(db: Database, sealer: Sealer | undefined): Prom
       .select({
         projectId: projects.id,
         projectKey: projects.key,
+        archivedAt: projects.archivedAt,
         sealedKey: widgetKeys.sealedKey,
       })
       .from(widgetKeys)
       .innerJoin(projects, eq(projects.id, widgetKeys.projectId)),
   ]);
-  const opened = sealed.map(({ projectId, projectKey, sealedKey }) => ({
-    projectKey,
-    key: sealer?.open(sealedKey, keyContext(projectId)),
-  }));
+  // The people of a project that ended are no longer recognized: its key has no use.
+  const opened = sealed.flatMap(({ projectId, projectKey, archivedAt, sealedKey }) =>
+    sealedKey === null || archivedAt !== null
+      ? []
+      : [{ projectKey, key: sealer?.open(sealedKey, keyContext(projectId)) }],
+  );
   return {
     origins: sites.map(({ origin }) => origin).toSorted(),
     keys: new Map(
       opened.flatMap(({ projectKey, key }) => (key === undefined ? [] : [[projectKey, key]])),
     ),
     unreadable: opened.flatMap(({ projectKey, key }) => (key === undefined ? [projectKey] : [])),
+    replaced: sealed.map(({ projectKey }) => projectKey),
   };
 }

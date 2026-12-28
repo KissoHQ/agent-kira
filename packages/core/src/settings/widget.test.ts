@@ -86,7 +86,10 @@ describe("the sites of the widget", () => {
     const added = await addWidgetSite(getAppDatabase(), { projectId: await projectId(), origin });
     const id = added.ok ? added.value : "";
 
-    expect(await removeWidgetSite(getAppDatabase(), id)).toEqual({ ok: true, value: origin });
+    expect(await removeWidgetSite(getAppDatabase(), id)).toEqual({
+      ok: true,
+      value: { origin, isKeyCancelled: false },
+    });
     expect(await removeWidgetSite(getAppDatabase(), id)).toEqual({ ok: false, error: "NOT_FOUND" });
     expect((await openWidget(getServerDatabase(), sealer)).origins).toEqual([]);
   });
@@ -134,6 +137,43 @@ describe("the key of the application of a project", () => {
       origins: [],
       keys: new Map(),
       unreadable: ["PORTAL"],
+      replaced: ["PORTAL"],
     });
+  });
+
+  it("is cancelled with the last site of the project, and works again only once renewed", async () => {
+    const id = await projectId();
+    const sites = [origin, "https://autre.exemple.fr"].map(async (address) => {
+      const added = await addWidgetSite(getAppDatabase(), { projectId: id, origin: address });
+      return added.ok ? added.value : "";
+    });
+    const [first = "", last = ""] = await Promise.all(sites);
+    await renewWidgetKey(getAppDatabase(), sealer, id);
+
+    expect(await removeWidgetSite(getAppDatabase(), first)).toMatchObject({
+      value: { isKeyCancelled: false },
+    });
+    expect((await openWidget(getServerDatabase(), sealer)).keys.size).toBe(1);
+
+    expect(await removeWidgetSite(getAppDatabase(), last)).toMatchObject({
+      value: { isKeyCancelled: true },
+    });
+    const cancelled = { keys: new Map(), unreadable: [], replaced: ["PORTAL"] };
+    expect(await openWidget(getServerDatabase(), sealer)).toMatchObject(cancelled);
+
+    await addWidgetSite(getAppDatabase(), { projectId: id, origin });
+    expect((await listWidgetSites(getAppDatabase()))[0]?.hasKey).toBe(false);
+    await renewWidgetKey(getAppDatabase(), sealer, id);
+    expect((await openWidget(getServerDatabase(), sealer)).keys.size).toBe(1);
+  });
+
+  it("has no use once its project ended, readable or not", async () => {
+    const id = await projectId();
+    await renewWidgetKey(getAppDatabase(), sealer, id);
+    await setProjectArchived(getAppDatabase(), id, true);
+
+    const unused = { keys: new Map(), unreadable: [], replaced: ["PORTAL"] };
+    expect(await openWidget(getServerDatabase(), sealer)).toMatchObject(unused);
+    expect(await openWidget(getServerDatabase(), undefined)).toMatchObject(unused);
   });
 });

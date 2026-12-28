@@ -1,11 +1,11 @@
 import {
   type AccountMailbox,
   type Database,
+  mailPorts,
   openAccountMailbox,
   type Sealer,
 } from "@request-agent/core";
 
-import { submissionsPort } from "./account-checks.ts";
 import { type MailWatch, watchMail } from "./mail-watch.ts";
 import type { Mailer, MailerSettings } from "./mailer.ts";
 
@@ -58,7 +58,7 @@ export const senderSettings = ({
   password,
 }: AccountMailbox): MailerSettings => ({
   host: smtpHost,
-  port: submissionsPort,
+  port: mailPorts.smtp,
   user: address,
   password,
   from: address,

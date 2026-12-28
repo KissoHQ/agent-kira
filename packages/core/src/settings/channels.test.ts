@@ -7,6 +7,7 @@ import {
   emailAccountInput,
   listSavedChannels,
   openChannelAccounts,
+  renewMailboxPassword,
   saveChannelAccount,
   slackKeysInput,
   unplugChannel,
@@ -31,10 +32,16 @@ describe("the accounts of the channels", () => {
     await saveChannelAccount(getAppDatabase(), sealer, "EMAIL", email);
 
     expect(await openChannelAccounts(getServerDatabase(), sealer)).toEqual({
-      SLACK: { kind: "ACCOUNT", updatedAt: expect.any(Date), account: slack },
+      SLACK: {
+        kind: "ACCOUNT",
+        updatedAt: expect.any(Date),
+        answersSince: null,
+        account: slack,
+      },
       EMAIL: {
         kind: "ACCOUNT",
         updatedAt: expect.any(Date),
+        answersSince: null,
         account: {
           options: {
             provider: "GMAIL",
@@ -73,6 +80,54 @@ describe("the accounts of the channels", () => {
     expect((await openChannelAccounts(getServerDatabase(), sealer)).SLACK?.kind).toBe("UNPLUGGED");
     const [row] = await getDatabase().select().from(channelSettings);
     expect(row?.sealedKeys).toBeNull();
+  });
+
+  it("leave to the team what came while the channel was unplugged, not while its key was refused", async () => {
+    const since = async (channel: "SLACK" | "EMAIL") => {
+      const saved = (await openChannelAccounts(getServerDatabase(), sealer))[channel];
+      return saved?.kind === "ACCOUNT" ? saved.answersSince : undefined;
+    };
+    await saveChannelAccount(getAppDatabase(), sealer, "SLACK", slack);
+    await saveChannelAccount(getAppDatabase(), sealer, "SLACK", slack);
+    expect(await since("SLACK")).toBeNull();
+
+    const unpluggedAt = new Date();
+    await unplugChannel(getAppDatabase(), "SLACK");
+    await saveChannelAccount(getAppDatabase(), sealer, "SLACK", slack);
+    const pluggedAgain = await since("SLACK");
+    expect(pluggedAgain?.getTime()).toBeGreaterThanOrEqual(unpluggedAt.getTime());
+    // New keys later change nothing to it.
+    await saveChannelAccount(getAppDatabase(), sealer, "SLACK", slack);
+    expect(await since("SLACK")).toEqual(pluggedAgain);
+
+    const another = { isAnotherAccount: true };
+    await saveChannelAccount(getAppDatabase(), sealer, "EMAIL", email, another);
+    expect(await since("EMAIL")).toBeInstanceOf(Date);
+  });
+
+  it("take a new password only for the mailbox that is still plugged in", async () => {
+    await saveChannelAccount(getAppDatabase(), sealer, "EMAIL", email, { isAnotherAccount: true });
+    const [saved] = await listSavedChannels(getAppDatabase());
+    const savedAt = saved?.updatedAt ?? new Date(0);
+    const renewed = { ...email, keys: { password: "renewed" } };
+
+    expect(await renewMailboxPassword(getAppDatabase(), sealer, renewed, new Date(0))).toBe(false);
+    expect(await renewMailboxPassword(getAppDatabase(), sealer, renewed, savedAt)).toBe(true);
+    expect((await openChannelAccounts(getServerDatabase(), sealer)).EMAIL).toMatchObject({
+      answersSince: savedAt,
+      account: { keys: { password: "renewed" } },
+    });
+
+    await unplugChannel(getAppDatabase(), "EMAIL");
+    const [unplugged] = await listSavedChannels(getAppDatabase());
+    expect(
+      await renewMailboxPassword(
+        getAppDatabase(),
+        sealer,
+        renewed,
+        unplugged?.updatedAt ?? new Date(0),
+      ),
+    ).toBe(false);
   });
 
   it("cannot be read without the secret, nor sent to another mail server", async () => {

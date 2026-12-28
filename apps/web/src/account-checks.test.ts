@@ -92,6 +92,13 @@ describe("the check of the keys of Slack", () => {
     expect(await slack(keys)).toEqual({ ok: false, error: "UNREACHABLE" });
     expect(String(onError.mock.lastCall?.[0])).not.toMatch(/xoxb|xapp/);
   });
+
+  it("does not wait for a service that takes the call and says nothing", async () => {
+    const port = await listen(createServer((socket) => socket.unref()));
+    const { slack } = checksWith({ slackApi: `http://127.0.0.1:${port}/api/`, timeoutMs: 200 });
+
+    expect(await slack(keys)).toEqual({ ok: false, error: "UNREACHABLE" });
+  });
 });
 
 describe("the check of a mailbox", () => {

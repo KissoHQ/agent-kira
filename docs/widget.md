@@ -4,11 +4,17 @@ The widget lets the people of a client application write to the agent from the a
 
 The widget has no business logic: it sends what the person writes to the server, and shows what the server answers. The agent handles a widget message like a Slack message or an email.
 
+## Adding a site in the web interface
+
+Under Administration → Canaux → Widget, an administrator adds the address of a site and its project, copies the code to put on its pages, and creates the key of the project with a notice for the developer of the site. The key is shown once. A site is allowed within seconds, without a restart, but for the first one, which starts the widget. This needs `SETTINGS_SECRET` for the keys, and `WIDGET_PUBLIC_ORIGIN`, such as `https://widget.example.com`, to write the code ([decision 008](decisions/008-web-interface.md#revision-the-channels-plugged-in-from-the-pages-december-2026)).
+
 ## Configuration of the server
+
+The sites can also be set by the installation. The widget allows those of both. For a project with a key in both, the one of the web interface counts.
 
 | Variable                      | Role                                                                                                                                                                                                                                                       | Example value                                              |
 | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| `WIDGET_ALLOWED_ORIGINS`      | Origins of the applications that embed the widget, separated by commas. Without it, the server runs without the widget                                                                                                                                     | `https://portal.example.com`                               |
+| `WIDGET_ALLOWED_ORIGINS`      | Origins of the applications that embed the widget, separated by commas. Without a site here or in the web interface, the server runs without the widget                                                                                                    | `https://portal.example.com`                               |
 | `WIDGET_IDENTITY_SECRETS`     | Optional. One secret per project, `PROJECT=secret` separated by commas, each at least 32 characters and given only to the application of that project, to sign the identity of the person signed in. A project without a secret has only unverified people | `PORTAL=` followed by the output of `openssl rand -hex 32` |
 | `ATTACHMENTS_DIR`             | Absolute path of the folder where the files people attach are written. The web interface of the team uses the same folder to download and delete them                                                                                                      | `/var/lib/request-agent/attachments`                       |
 | `WIDGET_ATTACHMENTS_QUOTA_MB` | Optional. Most space the attached files may take, in megabytes. Beyond, files are refused and messages without files are still taken                                                                                                                       | `2048` (default)                                           |

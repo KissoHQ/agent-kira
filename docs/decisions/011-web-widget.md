@@ -63,6 +63,10 @@ The whole path was run in headless Chrome on the demo page (`pnpm demo:widget`),
 - [OWASP File Upload Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html)
 - [RFC 6266, `Content-Disposition`](https://www.rfc-editor.org/rfc/rfc6266)
 
+## Revision: the sites given in the web interface (December 2026)
+
+An administrator can add the sites and create the keys in the web interface ([decision 008](008-web-interface.md#revision-the-channels-plugged-in-from-the-pages-december-2026)). They are added to those of the installation, and the widget takes them while it runs: the first site of the web interface must not switch off those already online.
+
 ## Revision: places of their own (December 2026)
 
 Seven addresses could fill the 20 waiting places, and four slow clients the 4 places for files: everyone else, clients included, was then told to come back later. A body without an announced size was also read whole, up to 15 MB, before any limit. The options compared:

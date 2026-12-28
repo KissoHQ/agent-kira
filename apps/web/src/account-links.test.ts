@@ -10,6 +10,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { createWebApp, type WebAppOptions } from "./app.ts";
 import type { Email } from "./mailer.ts";
+import { maxRunningChecks, maxWaitingChecks } from "./password-checks.ts";
 import { accountLimits, linkRequestLimits } from "./sign-in-limiter.ts";
 
 const getDatabase = useTestDatabase();
@@ -27,6 +28,12 @@ let audited: string[];
 let failures: Error[];
 let background: Promise<void>[];
 let mailServerIsDown: boolean;
+
+// As nodemailer tells them.
+const unreachable = () =>
+  Object.assign(new Error("connect ECONNREFUSED"), { code: "ESOCKET", syscall: "connect" });
+const lostConnection = () =>
+  Object.assign(new Error("Connection closed unexpectedly"), { code: "ECONNECTION" });
 // Every email given to the mail server, sent or not.
 let attempted: Email[];
 
@@ -41,7 +48,7 @@ function start(options: Partial<WebAppOptions> = {}) {
       send: async (email) => {
         attempted.push(email);
         if (mailServerIsDown) {
-          throw new Error("Connection refused");
+          throw unreachable();
         }
         sent.push(email);
       },
@@ -117,6 +124,23 @@ describe("the first administrator", () => {
     ]);
     expect(await (await app.request("/login")).text()).not.toContain('href="/first-admin"');
     expect((await post(link, { ...chosen, name: "Eve" })).status).toBe(404);
+  });
+
+  it.each([
+    ["a name", { name: " " }, "Indiquez votre nom"],
+    [
+      "a password short enough",
+      { password: "x".repeat(129), repeat: "x".repeat(129) },
+      "trop long",
+    ],
+  ])("is not created without %s, and the link stays", async (_, wrong, told) => {
+    await post("/first-admin", { email: eve });
+    const refused = await post(linkSent(), { ...chosen, name: "Eve", ...wrong });
+
+    expect(refused.status).toBe(400);
+    expect(await refused.text()).toContain(told);
+    expect(await listStaff(getAppDatabase())).toHaveLength(0);
+    expect((await post(linkSent(), { ...chosen, name: "Eve" })).status).toBe(303);
   });
 
   it("signs in at once after trying before the account existed", async () => {
@@ -272,6 +296,52 @@ describe("a forgotten password", () => {
     expect((day / lockDurationMs) * maxAttempts).toBeLessThan(maxDailyPasswordLinks);
   });
 
+  it("keeps the link of an email the mail server may have taken", async () => {
+    start({
+      accountMail: {
+        origin,
+        send: (email) => {
+          sent.push(email);
+          return Promise.reject(lostConnection());
+        },
+      },
+    });
+
+    await post("/forgot-password", { email: dana });
+
+    expect((await post(linkSent(), chosen)).status).toBe(303);
+  });
+
+  it("is told that no email leaves, whatever the email and before any is tried", async () => {
+    start({
+      accountMail: {
+        origin,
+        send: async (email) => void attempted.push(email),
+        check: () => Promise.reject(new Error("Invalid login")),
+      },
+    });
+
+    const known = await post("/forgot-password", { email: dana });
+    const unknown = await post("/forgot-password", { email: "nobody@team.example" });
+
+    expect([known.status, unknown.status]).toEqual([503, 503]);
+    const page = await known.text();
+    expect(page).toContain("arrive pas à envoyer");
+    expect(await unknown.text()).toBe(page);
+    expect(attempted).toHaveLength(0);
+  });
+
+  it("is told to try later when too many passwords are being checked", async () => {
+    await post("/forgot-password", { email: dana });
+    const answers = await repeat(maxRunningChecks + maxWaitingChecks + 1, () =>
+      post(linkSent(), chosen),
+    );
+
+    const statuses = answers.map(({ status }) => status);
+    expect(statuses).toContain(503);
+    expect(statuses.filter((status) => status === 303)).toHaveLength(1);
+  });
+
   it("logs an email that could not leave, never the link, and lets the person ask again", async () => {
     mailServerIsDown = true;
     await repeat(maxRecentLinks, () => post("/forgot-password", { email: dana }));
@@ -297,11 +367,35 @@ describe("a forgotten password", () => {
     const answers = [
       await post("/forgot-password", { email: dana }),
       await post("/forgot-password", { email: "nobody@team.example" }),
+      await app.request("/first-admin"),
+      await post("/first-admin", { email: eve }),
     ];
 
-    expect(answers.map(({ status }) => status)).toEqual([503, 503]);
+    expect(answers.map(({ status }) => status)).toEqual([503, 503, 503, 503]);
+    expect(await answers.at(-1)?.text()).toContain("KIRA ne répond pas");
+    // The page to sign in still shows.
+    expect((await app.request("/login")).status).toBe(200);
+    // The reason is in the logs.
+    expect(failures.map(({ message }) => message).join()).toContain("select 1");
     await down.close();
     expect(attempted).toHaveLength(0);
+  });
+
+  it("still sees the page to sign in when the database is stuck", async () => {
+    const locked = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const held = getDatabase().transaction(async (tx) => {
+      await tx.execute("lock table staff_accounts in access exclusive mode");
+      locked.resolve();
+      await release.promise;
+    });
+    await locked.promise;
+
+    const answer = await app.request("/login");
+    release.resolve();
+    await held;
+
+    expect(answer.status).toBe(200);
   });
 
   it("sends to the administrator when no email can leave", async () => {
@@ -373,6 +467,26 @@ describe("an invitation", () => {
     expect(failures).toHaveLength(1);
   });
 
+  it("stays when the mail server may have taken it, and the administrator is told", async () => {
+    start({
+      accountMail: {
+        origin,
+        send: (email) => {
+          sent.push(email);
+          return Promise.reject(sent.length === 1 ? lostConnection() : unreachable());
+        },
+      },
+    });
+
+    const answer = await invite();
+
+    expect(answer.status).toBe(503);
+    expect(await answer.text()).toContain("pas confirmé");
+    expect(await team()).toContain("Invitations en attente");
+    expect(audited.join("\n")).toContain("UNCONFIRMED");
+    expect((await app.request(linkSent())).status).toBe(200);
+  });
+
   it("keeps working when the next one cannot leave", async () => {
     await invite();
     const first = linkSent();
@@ -414,10 +528,13 @@ describe("an invitation", () => {
 
   it("can be withdrawn even once no email can be sent, and an account created without one", async () => {
     await invite();
+    const action = /action="(\/admin\/invitations\/[^"]+)"/.exec(await team())?.[1] ?? "";
     start({ accountMail: undefined });
 
-    expect(await team()).toContain("Invitations en attente");
-    expect(await team()).toContain('action="/admin/staff"');
+    expect((await post(action, {}, { cookie })).status).toBe(303);
+    expect((await app.request(linkSent())).status).toBe(404);
+    await post("/admin/staff", { ...fred, password: newPassword, confirm: password }, { cookie });
+    expect((await signIn(fred.email, newPassword)).status).toBe(303);
   });
 
   it("tells the administrators alone that no email leaves, until one does", async () => {
@@ -438,7 +555,11 @@ describe("an invitation", () => {
   });
 
   it("does not take one refused address for a failure of the mailbox", async () => {
-    const refused = Object.assign(new Error("No such user"), { command: "RCPT TO" });
+    const refused = Object.assign(new Error("No such user"), {
+      command: "RCPT TO",
+      responseCode: 550,
+      response: "550 5.1.1 No such user",
+    });
     start({ accountMail: { origin, send: () => Promise.reject(refused) } });
 
     expect((await invite()).status).toBe(503);

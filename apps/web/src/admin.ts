@@ -121,6 +121,8 @@ const errors = {
   BUSY: "Trop de vérifications en cours. Réessayez dans quelques secondes.",
   NOT_SENT:
     "L'e-mail n'a pas pu partir : cette invitation ne compte pas. Réessayez dans un moment, ou créez le compte sans e-mail, plus bas.",
+  UNCONFIRMED:
+    "L'envoi n'est pas confirmé : la personne a peut-être reçu l'invitation, qui reste valable. Demandez-lui, et invitez-la de nouveau si elle n'a rien reçu.",
   INVALID: "Valeurs invalides : vérifiez le formulaire.",
 } as const;
 
@@ -481,7 +483,8 @@ export function registerAdministration(app: Hono<AdminEnv>, deps: AdminDependenc
     return done(c, "/admin/files", "deleted", `deleted the file ${target.data}`);
   });
 
-  // Accounts of the team. Each change asks the own password of the administrator again.
+  // Accounts of the team. Each change asks the own password of the administrator again, except to
+  // withdraw an invitation, which gives no access to anyone.
   const showStaff = async (c: Context<AdminEnv>, feedback: Feedback, status: Status) =>
     deps.render(
       c,
@@ -535,8 +538,10 @@ export function registerAdministration(app: Hono<AdminEnv>, deps: AdminDependenc
       return showStaff(c, failure(token.error), 409);
     }
     const invitation = invitationEmail(email, linkAddress(accountMail, token.value));
-    if (!(await sendOrWithdraw(db, accountMail, token.value, invitation, deps.onError))) {
-      return showStaff(c, failure("NOT_SENT"), 503);
+    const sending = await sendOrWithdraw(db, accountMail, token.value, invitation, deps.onError);
+    if (sending !== "SENT") {
+      deps.audit(`Invitation of ${JSON.stringify(email)} by ${actor(c)}: ${sending}`);
+      return showStaff(c, failure(sending), 503);
     }
     // Sent and valid, whatever happens to the earlier ones.
     await replaceInvitations(db, email, token.value).catch(deps.onError);
@@ -572,7 +577,6 @@ export function registerAdministration(app: Hono<AdminEnv>, deps: AdminDependenc
     if (refused !== undefined) {
       return showMember(c, failure(refused), statusOf(refused));
     }
-    const before = await memberName(target.data);
     const oldEmail = (await listStaff(db)).find((row) => row.contactId === target.data)?.email;
     const result = await setStaffIdentity(db, target.data, input.data);
     if (!result.ok) {
@@ -581,7 +585,10 @@ export function registerAdministration(app: Hono<AdminEnv>, deps: AdminDependenc
     if (accountMail !== undefined && oldEmail != null && oldEmail !== input.data.email) {
       deps.inBackground(accountMail.send(emailChangedEmail(oldEmail)));
     }
-    record(c, `set the email of ${before} to ${JSON.stringify(input.data.email)}`);
+    record(
+      c,
+      `set the email of ${JSON.stringify(oldEmail ?? target.data)} to ${JSON.stringify(input.data.email)}`,
+    );
     return done(c, "/admin/staff", "saved");
   });
   app.post("/admin/staff/:id/role", async (c) => {

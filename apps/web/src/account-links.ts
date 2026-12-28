@@ -14,7 +14,8 @@ import { z } from "zod";
 
 import { firstAdminEmail, newPasswordEmail, passwordChangedEmail } from "./account-emails.ts";
 import type { WebEnv as Env } from "./app.ts";
-import type { Email, Mailer } from "./mailer.ts";
+import type { MailWatch } from "./mail-watch.ts";
+import { type Email, isNotSent, type Mailer } from "./mailer.ts";
 import type { CheckQueue } from "./password-checks.ts";
 import { createAttemptLimiter, linkRequestLimits } from "./sign-in-limiter.ts";
 import {
@@ -34,9 +35,12 @@ export interface AccountMail {
   // Start of the links. Set by the installation, never read from a request, whose Host header a
   // stranger chooses (OWASP Forgot Password Cheat Sheet).
   origin: string;
+  // Whether the mail server signs KIRA in, whoever the next email is for.
+  answers: MailWatch["answers"];
 }
 
-export const linkAddress = (mail: AccountMail, token: string) => `${mail.origin}/link/${token}`;
+export const linkAddress = (mail: Pick<AccountMail, "origin">, token: string) =>
+  `${mail.origin}/link/${token}`;
 
 export interface AccountLinksDependencies {
   db: Database;
@@ -72,6 +76,8 @@ const texts = {
   BUSY: "Trop de vérifications en cours. Réessayez dans quelques secondes.",
   UNAVAILABLE: "KIRA ne répond pas en ce moment. Réessayez dans quelques minutes.",
   TOO_MANY: "Trop de demandes. Réessayez dans une heure.",
+  MAIL_DOWN:
+    "KIRA n'arrive pas à envoyer d'e-mails en ce moment : aucun lien n'est parti. Réessayez dans quelques minutes. Si cela dure, prévenez la personne qui gère le serveur.",
   NO_MAIL:
     "KIRA ne peut pas encore envoyer d'e-mails. Demandez un nouveau mot de passe à votre administrateur.",
   HAS_ADMIN:
@@ -80,22 +86,29 @@ const texts = {
     "Pour créer le compte ici, la personne qui installe KIRA doit d'abord remplir ces réglages : WEB_ADMIN_EMAIL (l'e-mail de l'administrateur) et ceux qui commencent par WEB_SMTP_ (la boîte qui envoie les e-mails).",
 } as const;
 
-// Sends a link. One that could not leave is withdrawn, so it neither counts among those of the person nor
-// shows as pending. The failure of the mail server is the one to tell, whatever the database does.
+// What is known of an email once the mail server was asked to send it.
+export type Sending = "SENT" | "NOT_SENT" | "UNCONFIRMED";
+
+// Sends a link. One that did not leave is withdrawn, so it neither counts among those of the person nor
+// shows as pending. One the mail server may have taken keeps working: the person may receive it. The
+// failure of the mail server is the one to tell, whatever the database does.
 export async function sendOrWithdraw(
   db: Database,
   mail: AccountMail,
   token: string,
   email: Email,
   onError: (error: unknown) => void,
-): Promise<boolean> {
+): Promise<Sending> {
   try {
     await mail.send(email);
-    return true;
+    return "SENT";
   } catch (error) {
     onError(error);
+    if (!isNotSent(error)) {
+      return "UNCONFIRMED";
+    }
     await withdrawLink(db, token).catch(onError);
-    return false;
+    return "NOT_SENT";
   }
 }
 
@@ -115,20 +128,20 @@ export function registerAccountLinks(app: Hono<Env>, deps: AccountLinksDependenc
     const token = await create();
     if (token === undefined) {
       deps.audit(
-        `No link sent to ${JSON.stringify(email)}: no account it can serve, or enough links already open`,
+        `No link sent to ${JSON.stringify(email)}: no account it can serve, or enough links already sent`,
       );
       return;
     }
     const link = write(email, linkAddress(sender, token));
-    if (await sendOrWithdraw(db, sender, token, link, deps.onError)) {
-      deps.audit(`Link sent to ${JSON.stringify(email)}`);
-    }
+    const sending = await sendOrWithdraw(db, sender, token, link, deps.onError);
+    deps.audit(`Link to ${JSON.stringify(email)}: ${sending}`);
   }
 
   // Reads the email of a form that asks for a link, and answers the same whatever the email is.
   async function answerRequest(
     c: Context<Env>,
     kind: LinkRequest,
+    sender: AccountMail,
     start: (email: string) => void,
   ): Promise<Response> {
     if (!addressLimiter.begin(deps.clientAddress(c)).allowed) {
@@ -141,6 +154,9 @@ export function registerAccountLinks(app: Hono<Env>, deps: AccountLinksDependenc
     // The same for every address: nothing could be sent to any of them.
     if (!(await deps.databaseAnswers())) {
       return render(c, linkRequestPage(kind, texts.UNAVAILABLE), 503);
+    }
+    if (!(await sender.answers())) {
+      return render(c, linkRequestPage(kind, texts.MAIL_DOWN), 503);
     }
     deps.audit(
       `Link asked for ${JSON.stringify(email.data)} from ${deps.clientAddress(c)} (${kind})`,
@@ -158,7 +174,7 @@ export function registerAccountLinks(app: Hono<Env>, deps: AccountLinksDependenc
   app.post("/forgot-password", async (c) =>
     mail === undefined
       ? render(c, noLinkPage("password", texts.NO_MAIL))
-      : answerRequest(c, "password", (email) => {
+      : answerRequest(c, "password", mail, (email) => {
           deps.inBackground(
             sendLink(mail, email, () => createPasswordLink(db, email), newPasswordEmail),
           );
@@ -172,7 +188,12 @@ export function registerAccountLinks(app: Hono<Env>, deps: AccountLinksDependenc
       : mail === undefined || adminEmail === undefined
         ? texts.NO_SETTINGS
         : undefined;
+  const firstAdminUnavailable = (c: Context<Env>) =>
+    render(c, linkRequestPage("first-admin", texts.UNAVAILABLE), 503);
   app.get("/first-admin", async (c) => {
+    if (!(await deps.databaseAnswers())) {
+      return firstAdminUnavailable(c);
+    }
     const refusal = await firstAdminRefusal();
     return render(
       c,
@@ -180,11 +201,14 @@ export function registerAccountLinks(app: Hono<Env>, deps: AccountLinksDependenc
     );
   });
   app.post("/first-admin", async (c) => {
+    if (!(await deps.databaseAnswers())) {
+      return firstAdminUnavailable(c);
+    }
     const refusal = await firstAdminRefusal();
     if (refusal !== undefined || mail === undefined) {
       return render(c, noLinkPage("first-admin", refusal ?? texts.NO_SETTINGS));
     }
-    return answerRequest(c, "first-admin", (email) => {
+    return answerRequest(c, "first-admin", mail, (email) => {
       if (email === adminEmail) {
         deps.inBackground(
           sendLink(mail, email, () => createFirstAdminLink(db, email), firstAdminEmail),

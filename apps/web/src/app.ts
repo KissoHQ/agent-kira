@@ -50,7 +50,7 @@ import { z } from "zod";
 
 import { type AccountMail, registerAccountLinks } from "./account-links.ts";
 import { registerAdministration } from "./admin.ts";
-import { isAddressRefused } from "./mailer.ts";
+import { watchMail } from "./mail-watch.ts";
 import { createCheckQueue } from "./password-checks.ts";
 import {
   type Admission,
@@ -88,8 +88,8 @@ export interface WebAppOptions {
   // by default.
   attachmentRetentionDays?: number;
   // Sends the links of the accounts by email. Without it, an administrator gives the passwords.
-  accountMail?: AccountMail & {
-    // Signs in to the mail server when the interface starts, so a wrong password shows at once.
+  accountMail?: Pick<AccountMail, "send" | "origin"> & {
+    // Signs in to the mail server without sending anything, so a wrong password shows at once.
     check?: () => Promise<void>;
   };
   // The only email that can create the first administrator.
@@ -283,13 +283,11 @@ export function createWebApp(options: WebAppOptions) {
   const trustProxy = options.trustProxy ?? false;
   const formatDate = dateFormatter(options.timeZone);
   const app = new Hono<Env>();
-  // Since the last email that could leave. Kept in memory: a restart checks the mail server again.
-  let mailFailingSince: string | undefined;
   const view = (c: Context<Env>): ViewContext => ({
     staff: c.get("staff"),
     formatDate,
     modelAlerts: c.get("modelAlerts"),
-    mailFailingSince: c.get("staff").role === "ADMIN" ? mailFailingSince : undefined,
+    mailFailingSince: c.get("staff").role === "ADMIN" ? mailWatch?.failingSince() : undefined,
   });
   const reportError = (error: unknown) => {
     options.onError?.(error instanceof Error ? error : new Error(String(error)));
@@ -321,24 +319,12 @@ export function createWebApp(options: WebAppOptions) {
     const settled = work.catch(reportError);
     options.onBackground?.(settled);
   };
-  const watched = async (mailWork: Promise<void>) => {
-    try {
-      await mailWork;
-      mailFailingSince = undefined;
-    } catch (error) {
-      if (!isAddressRefused(error)) {
-        mailFailingSince ??= new Date().toISOString();
-      }
-      throw error;
-    }
-  };
   const { accountMail: givenMail } = options;
-  const accountMail: AccountMail | undefined = givenMail && {
-    origin: givenMail.origin,
-    send: (email) => watched(givenMail.send(email)),
-  };
-  if (givenMail?.check !== undefined) {
-    inBackground(watched(givenMail.check()));
+  const mailWatch = givenMail && watchMail(givenMail, reportError);
+  const accountMail: AccountMail | undefined = givenMail &&
+    mailWatch && { origin: givenMail.origin, send: mailWatch.send, answers: mailWatch.answers };
+  if (mailWatch !== undefined) {
+    inBackground(mailWatch.answers().then(() => undefined));
   }
   const refuse = async (
     c: Context<Env>,
@@ -386,7 +372,7 @@ export function createWebApp(options: WebAppOptions) {
   app.get("/health", (c) => c.text("ok"));
   // Ready only when the database answers, so an orchestrator sends no one to a broken interface.
   // The route is public: the database is asked at most once per period, whatever the requests.
-  const databaseAnswers = cachedCheck(() => pingDatabase(db), readinessCheckPeriodMs);
+  const databaseAnswers = cachedCheck(() => pingDatabase(db, reportError), readinessCheckPeriodMs);
   app.get("/ready", async (c) =>
     (await databaseAnswers()) ? c.text("ready") : c.text("database unreachable", 503),
   );

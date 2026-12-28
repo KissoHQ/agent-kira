@@ -37,6 +37,7 @@ export {
   loadPurgeDatabaseEnv,
   loadServerDatabaseEnv,
   loadChatModel,
+  loadSealer,
   loadClassifierEnv,
   ollamaApiKey,
   ollamaBaseUrl,
@@ -325,3 +326,44 @@ export {
 } from "./agent/protocol.ts";
 export { describeError, describeFailure } from "./describe-error.ts";
 export { isToolOutcome, type ToolOutcome } from "./agent/tool-outcome.ts";
+export { createSealer, type Sealer } from "./settings/seal.ts";
+export {
+  type AccountChannel,
+  type ChannelAccounts,
+  emailAccountInput,
+  type EmailOptions,
+  listSavedChannels,
+  openChannelAccounts,
+  type OpenedAccount,
+  type OpenedAccounts,
+  saveChannelAccount,
+  type SavedChannel,
+  type SlackKeys,
+  slackKeysInput,
+  unplugChannel,
+} from "./settings/channels.ts";
+export {
+  type ChannelProblem,
+  type ChannelReport,
+  channelStatePeriodMs,
+  listChannelStates,
+  saveChannelStates,
+  type ToldState,
+} from "./settings/states.ts";
+export {
+  addWidgetSite,
+  listWidgetSites,
+  type OpenedWidget,
+  openWidget,
+  removeWidgetSite,
+  renewWidgetKey,
+  widgetSiteInput,
+  type WidgetSiteRow,
+} from "./settings/widget.ts";
+export {
+  type AccountMailbox,
+  forgetAccountMailbox,
+  openAccountMailbox,
+  type OpenedMailbox,
+  saveAccountMailbox,
+} from "./settings/account-mailbox.ts";

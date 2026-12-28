@@ -611,6 +611,14 @@ export function staffMemberPage(
     feedback,
     html`<p><a href="/admin/staff">← Toute l'équipe</a></p>
       <p class="muted">Chaque action demande votre propre mot de passe.</p>
+      ${
+        row.role === "ADMIN"
+          ? html`<p class="muted">
+              Changer le rôle, désactiver le compte ou donner un nouveau mot de passe annule aussi
+              les invitations en attente envoyées par cette personne.
+            </p>`
+          : ""
+      }
       <section class="card">
         <h2>Identité</h2>
         <form method="post" action="/admin/staff/${row.contactId}">
@@ -680,6 +688,13 @@ export function accountPage(view: ViewContext, feedback: Feedback = {}): Fragmen
           <button class="primary" type="submit">Changer le mot de passe</button>
         </form>
         <p class="muted">Vos autres sessions se ferment ; celle-ci reste ouverte.</p>
+        ${
+          view.staff.role === "ADMIN"
+            ? html`<p class="muted">
+                Les invitations en attente que vous avez envoyées s'annulent.
+              </p>`
+            : ""
+        }
       </section>`,
     view,
     "account",

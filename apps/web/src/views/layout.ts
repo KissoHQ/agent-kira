@@ -75,7 +75,7 @@ const mailNotice = (since: string): Fragment =>
     <strong>KIRA n'arrive plus à envoyer d'e-mails depuis le ${since}.</strong><br />
     Les invitations et les liens « Mot de passe oublié » ne partent pas. À faire : demander à la
     personne qui gère le serveur de vérifier les réglages WEB_SMTP_, surtout le mot de passe de la
-    boîte d'envoi.
+    boîte d'envoi et l'adresse d'expédition.
   </div>`;
 
 export function page(

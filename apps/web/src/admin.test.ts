@@ -382,6 +382,19 @@ describe("accounts of the team", () => {
     expect(promoted.status).toBe(303);
   });
 
+  it("tells which changes cancel the invitations sent by an administrator", async () => {
+    const cookie = await signIn(admin);
+    const [dana, eve] = await listStaff(getAppDatabase());
+    const pageOf = async (path: string, by = cookie) => (await get(path, by)).text();
+    const told = /invitations en attente/i;
+
+    expect(await pageOf(`/admin/staff/${eve?.contactId}`)).toMatch(told);
+    expect(await pageOf("/account")).toMatch(told);
+    // A member sends none.
+    expect(await pageOf(`/admin/staff/${dana?.contactId}`)).not.toMatch(told);
+    expect(await pageOf("/account", await signIn(member))).not.toMatch(told);
+  });
+
   it("changes the sign-in email of a member, which ends their sessions", async () => {
     const adminCookie = await signIn(admin);
     const memberCookie = await signIn(member);

@@ -85,6 +85,15 @@ async function endPasswordLinks(tx: Transaction, contactId: string): Promise<voi
     );
 }
 
+// Ends the invitations sent by someone who no longer manages the team, so they do not work again if
+// this person comes back.
+async function endInvitationsBy(tx: Transaction, contactId: string): Promise<void> {
+  await tx
+    .update(staffLinks)
+    .set({ closedAt: sql`now()` })
+    .where(and(eq(staffLinks.invitedBy, contactId), isNull(staffLinks.closedAt)));
+}
+
 type StoredAccount = Omit<StaffAccountInput, "password"> & { passwordHash: string };
 
 // Writes the account of this email, whether the contact or the account exists or not.
@@ -291,7 +300,13 @@ export async function setStaffRole(
       .set({ role })
       .where(eq(staffAccounts.contactId, contactId))
       .returning({ contactId: staffAccounts.contactId });
-    return row === undefined ? fail("NOT_FOUND") : succeed(null);
+    if (row === undefined) {
+      return fail("NOT_FOUND");
+    }
+    if (role !== "ADMIN") {
+      await endInvitationsBy(tx, contactId);
+    }
+    return succeed(null);
   });
 }
 
@@ -316,6 +331,7 @@ export async function setStaffDisabled(
     if (disabled) {
       await closeSessionsOf(tx, contactId);
       await endPasswordLinks(tx, contactId);
+      await endInvitationsBy(tx, contactId);
     }
     return succeed(null);
   });

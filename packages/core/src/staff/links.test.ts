@@ -10,6 +10,7 @@ import {
   setStaffDisabled,
   setStaffIdentity,
   setStaffPassword,
+  setStaffRole,
 } from "./accounts.ts";
 import {
   createFirstAdminLink,
@@ -285,6 +286,31 @@ describe("an invitation", () => {
 
     expect(await findStaffLink(db, first)).toBeUndefined();
     expect(await findStaffLink(db, second)).toBeDefined();
+  });
+
+  it.each([
+    [
+      "disabled",
+      async (id: string) => {
+        await setStaffDisabled(getAppDatabase(), id, true);
+        await setStaffDisabled(getAppDatabase(), id, false);
+      },
+    ],
+    [
+      "made a member",
+      async (id: string) => {
+        await setStaffRole(getAppDatabase(), id, "MEMBER");
+        await setStaffRole(getAppDatabase(), id, "ADMIN");
+      },
+    ],
+  ])("does not work again once its author was %s, then put back", async (_, leaveAndReturn) => {
+    await account("other.admin@team.example", "ADMIN");
+    const by = await account(eve, "ADMIN");
+    const token = await invite(dana, by);
+
+    await leaveAndReturn(by);
+
+    expect(await findStaffLink(getAppDatabase(), token)).toBeUndefined();
   });
 
   it("ends with the administrator who sent it", async () => {

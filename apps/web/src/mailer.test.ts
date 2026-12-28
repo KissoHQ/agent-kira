@@ -2,7 +2,14 @@ import { createServer, type Server } from "node:net";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { createMailer, isAddressRefused } from "./mailer.ts";
+import {
+  connectionTo,
+  createMailer,
+  isAddressRefused,
+  isEmailRefused,
+  isNotSent,
+  type MailerDelays,
+} from "./mailer.ts";
 
 let server: Server | undefined;
 
@@ -10,16 +17,33 @@ afterEach(() => {
   server?.close();
 });
 
-// A mail server that keeps what it receives, and does not offer TLS. It asks to try again later as many
-// times as told, and never answers when silent.
+interface Behaviour {
+  // Asks to try again later this many times, when the email comes or before greeting.
+  busyTimes?: number;
+  busyGreetings?: number;
+  // Never says a word.
+  silent?: boolean;
+  // Takes the whole email, then says nothing or leaves.
+  onceTaken?: "SILENT" | "LEAVES";
+  // The answer to one command.
+  refusal?: { command: "AUTH" | "MAIL" | "RCPT"; answer: string };
+}
+
+// A mail server that keeps what it receives, and does not offer TLS.
 async function clearMailServer(
-  options: { busyTimes?: number; silent?: boolean; refused?: "MAIL" | "RCPT" } = {},
+  options: Behaviour = {},
 ): Promise<{ port: number; received: string[] }> {
   const received: string[] = [];
   let busyTimes = options.busyTimes ?? 0;
+  let busyGreetings = options.busyGreetings ?? 0;
   const started = createServer((socket) => {
     let inBody = false;
     if (options.silent === true) {
+      return;
+    }
+    if (busyGreetings > 0) {
+      busyGreetings -= 1;
+      socket.end("421 too many connections\r\n");
       return;
     }
     socket.write("220 mail\r\n");
@@ -28,7 +52,13 @@ async function clearMailServer(
       received.push(text);
       if (inBody) {
         inBody = !text.endsWith("\r\n.\r\n");
-        socket.write(inBody ? "" : "250 ok\r\n");
+        if (!inBody && options.onceTaken === "LEAVES") {
+          socket.end();
+        } else if (!inBody && options.onceTaken === undefined) {
+          socket.write("250 ok\r\n");
+        }
+      } else if (options.refusal !== undefined && text.startsWith(options.refusal.command)) {
+        socket.write(`${options.refusal.answer}\r\n`);
       } else if (text.startsWith("EHLO")) {
         socket.write("250-mail\r\n250 AUTH PLAIN\r\n");
       } else if (text.startsWith("AUTH")) {
@@ -36,8 +66,6 @@ async function clearMailServer(
       } else if (text.startsWith("MAIL") && busyTimes > 0) {
         busyTimes -= 1;
         socket.write("451 try again later\r\n");
-      } else if (options.refused !== undefined && text.startsWith(options.refused)) {
-        socket.write("550 refused\r\n");
       } else if (text.startsWith("DATA")) {
         inBody = true;
         socket.write("354 go on\r\n");
@@ -64,6 +92,8 @@ const settings = {
   password: "app-password",
   from: "kira@team.example",
 };
+// Short enough for the tests, and long enough for a busy machine.
+const delays: MailerDelays = { sendMs: 5_000, openingMs: 5_000, retryMs: 10 };
 const email = { to: "dana@team.example", subject: "Lien", text: "https://kira.example/link/abc" };
 
 describe("createMailer", () => {
@@ -76,6 +106,18 @@ describe("createMailer", () => {
     expect(sent).toContain("RCPT TO:<dana@team.example>");
     expect(sent).toContain("From: KIRA <kira@team.example>");
     expect(sent).toContain("https://kira.example/link/abc");
+    // The agent handles no email sent by a program.
+    expect(sent).toContain("Auto-Submitted: auto-generated");
+  });
+
+  it.each([
+    [465, true],
+    [587, false],
+  ])("asks for TLS on the port %i of a real server", (port, secure) => {
+    expect(connectionTo({ ...settings, port, allowClear: false })).toMatchObject({
+      secure,
+      requireTLS: true,
+    });
   });
 
   it("gives neither the password nor the link to a server without TLS", async () => {
@@ -88,46 +130,106 @@ describe("createMailer", () => {
     expect(received.join("")).not.toMatch(/AUTH|DATA|link/);
   });
 
-  it("tries once more when the server asks to come back later", async () => {
-    const { port, received } = await clearMailServer({ busyTimes: 1 });
+  it.each<[string, Behaviour]>([
+    ["asks to come back later", { busyTimes: 1 }],
+    ["has too many connections", { busyGreetings: 1 }],
+  ])("tries once more when the server %s", async (_, behaviour) => {
+    const { port, received } = await clearMailServer(behaviour);
 
-    await createMailer({ ...settings, port, allowClear: true }).send(email);
+    await createMailer({ ...settings, port, allowClear: true }, delays).send(email);
 
-    expect(received.join("").match(/MAIL FROM/g)).toHaveLength(2);
-    expect(received.join("")).toContain("https://kira.example/link/abc");
+    expect(received.join("").match(/https:\/\/kira.example\/link\/abc/g)).toHaveLength(1);
   });
 
   it.each([
-    ["the person", "RCPT", true],
-    ["KIRA", "MAIL", false],
-  ] as const)("tells a refused address of %s from the others", async (_, refused, isPerson) => {
-    const { port, received } = await clearMailServer({ refused });
+    // Nothing listens on this port.
+    ["refuses the connection", "127.0.0.1"],
+    // Kept for the documentations (RFC 5737): no machine has it.
+    ["is not there", "192.0.2.1"],
+    ["has no address", "mail.invalid"],
+  ])("knows that nothing left when the server %s", async (_, host) => {
+    const failure = await createMailer(
+      { ...settings, host, port: 1, allowClear: true },
+      { ...delays, openingMs: 200 },
+    )
+      .send(email)
+      .catch((error: unknown) => error);
 
-    const failure = await createMailer({ ...settings, port, allowClear: true })
+    expect(isNotSent(failure)).toBe(true);
+  });
+
+  it.each<[string, Behaviour["refusal"], boolean]>([
+    ["the person", { command: "RCPT", answer: "550 5.1.1 no such user" }, true],
+    ["KIRA, told late", { command: "RCPT", answer: "553 5.7.1 sender not allowed" }, false],
+    ["KIRA", { command: "MAIL", answer: "550 5.7.1 sender not allowed" }, false],
+  ])("tells a refused address of %s from the others", async (_, refusal, isPerson) => {
+    const { port, received } = await clearMailServer({ refusal });
+
+    const failure = await createMailer({ ...settings, port, allowClear: true }, delays)
       .send(email)
       .catch((error: unknown) => error);
 
     expect(isAddressRefused(failure)).toBe(isPerson);
+    expect(isEmailRefused(failure)).toBe(true);
+    expect(isNotSent(failure)).toBe(true);
     // A refusal for good is not tried again.
     expect(received.join("").match(/MAIL FROM/g)).toHaveLength(1);
   });
 
-  it("gives up a server that does not answer, within the time given", async () => {
-    const { port } = await clearMailServer({ silent: true });
+  it("tells a refused password from a refused email", async () => {
+    const refusal = { command: "AUTH", answer: "535 5.7.8 wrong password" } as const;
+    const { port } = await clearMailServer({ refusal });
 
-    const mailer = createMailer({ ...settings, port, allowClear: true }, 100);
+    const failure = await createMailer({ ...settings, port, allowClear: true }, delays)
+      .send(email)
+      .catch((error: unknown) => error);
 
-    await expect(mailer.send(email)).rejects.toThrow(/abort|timed out|timeout|greeting/i);
-    await expect(mailer.check()).rejects.toThrow(/timed out|timeout|greeting/i);
+    expect(isEmailRefused(failure)).toBe(false);
+    expect(isNotSent(failure)).toBe(true);
   });
 
-  it("sends nothing any more once it gave up", async () => {
+  it.each(["SILENT", "LEAVES"] as const)(
+    "never sends again an email the server may have taken: %s",
+    async (onceTaken) => {
+      const { port, received } = await clearMailServer({ onceTaken });
+
+      const failure = await createMailer(
+        { ...settings, port, allowClear: true },
+        { ...delays, sendMs: 1_000 },
+      )
+        .send(email)
+        .catch((error: unknown) => error);
+
+      expect(failure).toBeInstanceOf(Error);
+      expect(isNotSent(failure)).toBe(false);
+      expect(received.join("").match(/link\/abc/g)).toHaveLength(1);
+    },
+  );
+
+  it("gives up a server that does not answer", async () => {
+    const { port } = await clearMailServer({ silent: true });
+
+    const mailer = createMailer(
+      { ...settings, port, allowClear: true },
+      { sendMs: 300, openingMs: 100, retryMs: 10 },
+    );
+
+    await expect(mailer.send(email)).rejects.toThrow(/abort|timed out|timeout|greeting/i);
+    await expect(mailer.check()).rejects.toThrow(/too long|timed out|timeout|greeting/i);
+  });
+
+  it("sends nothing any more once it gave up, and tells the first failure", async () => {
     const { port, received } = await clearMailServer({ busyTimes: 1 });
 
     // Given up while waiting for the second try.
-    const sending = createMailer({ ...settings, port, allowClear: true }, 500).send(email);
+    const failure = await createMailer(
+      { ...settings, port, allowClear: true },
+      { ...delays, sendMs: 1_000, retryMs: 60_000 },
+    )
+      .send(email)
+      .catch((error: unknown) => error);
 
-    await expect(sending).rejects.toThrow(/abort/i);
+    expect(isNotSent(failure)).toBe(true);
     expect(received.join("").match(/MAIL FROM/g)).toHaveLength(1);
   });
 

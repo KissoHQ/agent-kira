@@ -17,6 +17,7 @@ import {
   prepareTurn,
   projectChannels,
   projects,
+  requests,
   storeInboundMessage,
   type TurnInput,
   unclassifiedTurn,
@@ -398,6 +399,23 @@ describe("startEmailAdapter", () => {
     expect(mail.sent).toHaveLength(0);
     expect(mail.infos.filter((info) => info.includes("was sent by a program"))).toHaveLength(2);
     expect(await getDatabase().select().from(messages)).toHaveLength(2);
+  });
+
+  it("never shows nor handles the link of an account that reaches its mailbox", async () => {
+    const mail = await fakeMail(answered("ok"));
+
+    // As the web interface sends it, from an address that is not the one of the agent.
+    await mail.receive({
+      from: "accounts@requests.example",
+      headers: { "Auto-Submitted": "auto-generated" },
+      text: "Pour choisir un nouveau mot de passe : https://kira.example/link/abc",
+    });
+
+    expect(mail.handled).toHaveLength(0);
+    expect(mail.sent).toHaveLength(0);
+    // The team sees the messages of the requests only: this one has none, now or after a restart.
+    expect(await getDatabase().select().from(requests)).toHaveLength(0);
+    expect(await listUnhandledMessages(getAppDatabase(), "EMAIL")).toHaveLength(0);
   });
 
   it("sends nothing when no answer is needed, such as for thanks", async () => {

@@ -213,6 +213,14 @@ describe("role of the agent server", () => {
     await expect(
       db.insert(contacts).values({ email: "intruder@evil.example" }),
     ).rejects.toMatchObject(permissionDenied);
+    await expect(db.update(contacts).set({ disabledAt: null })).rejects.toMatchObject(
+      permissionDenied,
+    );
+    await expect(
+      db.execute(
+        sql`insert into contacts (email, organization_id) values ('a@evil.example', null)`,
+      ),
+    ).rejects.toMatchObject(permissionDenied);
   });
 
   it("cannot change what a message said, nor delete anything", async () => {

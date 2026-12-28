@@ -49,6 +49,7 @@ import { HTTPException } from "hono/http-exception";
 import { secureHeaders } from "hono/secure-headers";
 import { z } from "zod";
 
+import { type AccountChecks, createAccountChecks } from "./account-checks.ts";
 import { registerAccountLinks } from "./account-links.ts";
 import { createAccountMail, type InstalledMail } from "./account-mail.ts";
 import { registerAdministration } from "./admin.ts";
@@ -97,6 +98,10 @@ export interface WebAppOptions {
   linkOrigin?: string;
   // Encrypts the keys of the accounts that an administrator gives. Without it, the pages take none.
   sealer?: Sealer;
+  // Tries these keys before they are saved.
+  accountChecks?: AccountChecks;
+  // Where the browsers load the widget from, to write the code that a site copies.
+  widgetOrigin?: string;
   // The only email that can create the first administrator.
   adminEmail?: string;
   // Called with the work that goes on after an answer, such as an email that leaves. It never fails.
@@ -742,6 +747,10 @@ export function createWebApp(options: WebAppOptions) {
     audit,
     passwordChecks,
     accountMail,
+    accountChecks: options.accountChecks ?? createAccountChecks({ onError: reportError }),
+    sealer: options.sealer,
+    linkOrigin: options.linkOrigin,
+    widgetOrigin: options.widgetOrigin,
     onError: reportError,
     inBackground,
     attachmentsDir: options.attachmentsDir,

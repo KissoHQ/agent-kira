@@ -1,8 +1,6 @@
 import {
-  addChannelLink,
   authenticateStaff,
   changeOwnPassword,
-  channelLinkInput,
   contactAdminInput,
   createStaffAccount,
   type Database,
@@ -10,7 +8,6 @@ import {
   forgetStoredFile,
   invitationInput,
   inviteStaff,
-  listChannelLinks,
   listContactRows,
   listInvitations,
   listOrganizations,
@@ -21,10 +18,10 @@ import {
   passwordInput,
   projectInput,
   replaceInvitations,
-  removeChannelLink,
   saveContactRow,
   saveOrganization,
   saveProject,
+  type Sealer,
   setContactDisabled,
   setOrganizationArchived,
   setProjectArchived,
@@ -41,7 +38,6 @@ import { z } from "zod";
 
 import {
   accountPage,
-  channelsPage,
   contactPage,
   contactsPage,
   type Feedback,
@@ -57,13 +53,25 @@ import {
 import type { Fragment, ViewContext } from "./views/layout.ts";
 
 import { emailChangedEmail, invitationEmail } from "./account-emails.ts";
+import type { AccountChecks } from "./account-checks.ts";
 import { linkAddress, sendOrWithdraw } from "./account-links.ts";
 import type { AccountMailChoice } from "./account-mail.ts";
+import {
+  back,
+  failure,
+  feedbackOf,
+  flag,
+  formOf,
+  id,
+  listOf,
+  type Notice,
+  type Status,
+  statusOf,
+} from "./admin-forms.ts";
 import type { WebEnv as AdminEnv } from "./app.ts";
+import { registerChannels } from "./channels.ts";
 import type { CheckQueue } from "./password-checks.ts";
 import { accountLimits, createAttemptLimiter } from "./sign-in-limiter.ts";
-
-type Status = 200 | 400 | 403 | 404 | 409 | 429 | 503;
 
 export interface AdminDependencies {
   db: Database;
@@ -84,85 +92,19 @@ export interface AdminDependencies {
   passwordChecks: CheckQueue;
   // Sends the invitations. Without it, the administrator chooses the first password of each account.
   accountMail: AccountMailChoice;
+  // Tries the keys of a channel before they are saved.
+  accountChecks: AccountChecks;
+  // Encrypts these keys. Without it, the pages of the channels take none.
+  sealer?: Sealer;
+  // Start of the links to the accounts, needed to send them from another mailbox.
+  linkOrigin?: string;
+  // Where the browsers load the widget from, to write the code that a site copies.
+  widgetOrigin?: string;
   // Folder of the files attached through the widget, to delete them. Without it, none is kept.
   attachmentsDir?: string;
   // Days the daily purge keeps them, as the page of the files tells.
   attachmentRetentionDays: number;
 }
-
-const notices = {
-  saved: "Modification enregistrée.",
-  archived: "Archivage mis à jour.",
-  disabled: "État du compte mis à jour.",
-  added: "Ajout enregistré.",
-  invited: "Invitation envoyée par e-mail. Elle est valable 24 heures.",
-  withdrawn: "Invitation annulée.",
-  removed: "Canal retiré.",
-  deleted: "Fichier supprimé.",
-  password: "Mot de passe changé.",
-} as const;
-type Notice = keyof typeof notices;
-const isNotice = (value: string): value is Notice => Object.hasOwn(notices, value);
-
-const errors = {
-  DOMAIN_TAKEN: "Ce domaine est déjà celui d'un autre client.",
-  KEY_TAKEN: "Ce code est déjà celui d'un autre projet.",
-  KEY_LOCKED: "Le code d'un projet ne change pas : le widget et les canaux le désignent.",
-  UNKNOWN_ORGANIZATION: "Ce client n'existe plus.",
-  STAFF_ACCOUNT: "Ce contact est un compte de l'équipe : modifiez-le depuis la page Équipe.",
-  CLIENT_CONTACT:
-    "Cet e-mail est celui d'un contact d'un client : un compte de l'équipe ne peut pas le reprendre.",
-  IDENTITY_TAKEN: "Cet e-mail ou cet identifiant Slack est déjà celui d'un autre contact.",
-  UNKNOWN_PROJECT: "Un des projets n'existe plus.",
-  ALREADY_LINKED: "Ce canal mène déjà à un projet.",
-  LAST_ADMIN: "Il doit rester au moins un administrateur actif.",
-  NOT_FOUND: "Élément introuvable.",
-  WRONG_PASSWORD: "Mot de passe actuel incorrect.",
-  TOO_MANY: "Trop de mots de passe incorrects. Réessayez dans quelques minutes.",
-  BUSY: "Trop de vérifications en cours. Réessayez dans quelques secondes.",
-  NOT_SENT:
-    "L'e-mail n'a pas pu partir : cette invitation ne compte pas. Réessayez dans un moment, ou créez le compte sans e-mail, plus bas.",
-  UNCONFIRMED:
-    "L'envoi n'est pas confirmé : la personne a peut-être reçu l'invitation, qui reste valable. Demandez-lui, et invitez-la de nouveau si elle n'a rien reçu.",
-  INVALID: "Valeurs invalides : vérifiez le formulaire.",
-} as const;
-
-// The status of a refusal: a wrong password is a bad form, too many of them or a full queue are
-// limits.
-const statusOf = (code: "WRONG_PASSWORD" | "TOO_MANY" | "BUSY"): Status =>
-  code === "TOO_MANY" ? 429 : code === "BUSY" ? 503 : 400;
-type ErrorCode = keyof typeof errors;
-
-const id = z.uuid();
-const flag = z.enum(["true", "false"]).transform((value) => value === "true");
-
-// The fields of a form, a repeated field such as checkboxes kept as a list.
-async function formOf(c: Context<AdminEnv>): Promise<Record<string, string | string[]>> {
-  const body = await c.req.parseBody({ all: true });
-  const fields: Record<string, string | string[]> = {};
-  for (const [name, value] of Object.entries(body)) {
-    if (typeof value === "string") {
-      fields[name] = value;
-    } else if (Array.isArray(value)) {
-      fields[name] = value.filter((item): item is string => typeof item === "string");
-    }
-  }
-  return fields;
-}
-
-const listOf = (value: string | string[] | undefined): string[] =>
-  value === undefined ? [] : Array.isArray(value) ? value : [value];
-
-// After an action, the browser goes back to the list, so reloading does not repeat it.
-const back = (c: Context<AdminEnv>, path: string, notice: Notice) =>
-  c.redirect(`${path}?done=${notice}`, 303);
-
-const feedbackOf = (c: Context<AdminEnv>): Feedback => {
-  const notice = c.req.query("done");
-  return notice !== undefined && isNotice(notice) ? { notice: notices[notice] } : {};
-};
-
-const failure = (code: ErrorCode): Feedback => ({ error: errors[code] });
 
 const contactFields = (form: Record<string, string | string[]>) => ({
   ...form,
@@ -401,37 +343,7 @@ export function registerAdministration(app: Hono<AdminEnv>, deps: AdminDependenc
       : showContacts(c, failure(result.error), result.error === "NOT_FOUND" ? 404 : 409);
   });
 
-  // Channels.
-  const showChannels = async (c: Context<AdminEnv>, feedback: Feedback, status: Status) => {
-    const [rows, projects] = await Promise.all([listChannelLinks(db), listProjectRows(db)]);
-    return deps.render(c, channelsPage(deps.view(c), rows, projects, feedback), status);
-  };
-  app.get("/admin/channels", (c) => showChannels(c, feedbackOf(c), 200));
-  app.post("/admin/channels", async (c) => {
-    const input = channelLinkInput.safeParse(await formOf(c));
-    if (!input.success) {
-      return showChannels(c, failure("INVALID"), 400);
-    }
-    const added = await addChannelLink(db, input.data);
-    return added.ok
-      ? done(
-          c,
-          "/admin/channels",
-          "added",
-          `linked ${input.data.channel} ${JSON.stringify(input.data.externalId)} to the project ${input.data.projectId}`,
-        )
-      : showChannels(c, failure(added.error), 409);
-  });
-  app.post("/admin/channels/:id/remove", async (c) => {
-    const target = id.safeParse(c.req.param("id"));
-    if (!target.success) {
-      return showChannels(c, failure("INVALID"), 400);
-    }
-    const removed = await removeChannelLink(db, target.data);
-    return removed.ok
-      ? done(c, "/admin/channels", "removed", `removed the channel link ${target.data}`)
-      : showChannels(c, failure(removed.error), 404);
-  });
+  registerChannels(app, { ...deps, checkOwnPassword, record, done });
 
   // Files attached through the widget: an administrator frees their space before the purge does.
   const page = z.coerce.number().int().min(1).max(100_000).catch(1);

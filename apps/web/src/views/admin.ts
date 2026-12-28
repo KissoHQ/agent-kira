@@ -1,6 +1,4 @@
 import {
-  channel,
-  type ChannelLinkRow,
   type ContactRow,
   filesPageSize,
   type Invitation,
@@ -12,7 +10,6 @@ import {
 } from "@request-agent/core";
 import { html } from "hono/html";
 
-import { channelLabels } from "./labels.ts";
 import { type Fragment, options, page, passwordField, type ViewContext } from "./layout.ts";
 
 // Pages of the administration, open to administrators only: the clients, their projects, the
@@ -47,7 +44,7 @@ function feedbackOf(feedback: Feedback): Fragment {
   ${feedback.error === undefined ? "" : html`<p class="error" role="alert">${feedback.error}</p>`}`;
 }
 
-function adminPage(
+export function adminPage(
   view: ViewContext,
   section: AdminSection,
   title: string,
@@ -72,7 +69,7 @@ function adminPage(
 }
 
 // A button that sends one action, such as archiving, as a form of its own.
-function actionButton(
+export function actionButton(
   action: string,
   label: string,
   fields: Record<string, string> = {},
@@ -423,76 +420,10 @@ export function contactPage(
   );
 }
 
-export function channelsPage(
-  view: ViewContext,
-  rows: ChannelLinkRow[],
-  projects: ProjectRow[],
-  feedback: Feedback = {},
-): Fragment {
-  const projectLabels = Object.fromEntries(projects.map((project) => [project.id, project.key]));
-  return adminPage(
-    view,
-    "channels",
-    "Canaux",
-    feedback,
-    html`<p class="muted">
-        Un canal dédié à un projet l'identifie sans le modèle : un canal Slack (son identifiant, par
-        exemple C012AB3CD), une adresse e-mail transférée à l'agent, ou le widget d'une application
-        (le code du projet).
-      </p>
-      <div class="table">
-        <table>
-          <thead>
-            <tr>
-              <th>Projet</th>
-              <th>Canal</th>
-              <th>Identifiant</th>
-              <th>Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${rows.map(
-              (row) =>
-                html`<tr>
-                  <td>${row.projectKey}</td>
-                  <td>${channelLabels[row.channel]}</td>
-                  <td>${row.externalId}</td>
-                  <td>${actionButton(`/admin/channels/${row.id}/remove`, "Retirer")}</td>
-                </tr>`,
-            )}
-          </tbody>
-        </table>
-      </div>
-      <section class="card">
-        <h2>Nouveau canal</h2>
-        <form method="post" action="/admin/channels">
-          <label>
-            Projet
-            <select name="projectId" required>
-              ${options(
-                projects.map((project) => project.id),
-                projectLabels,
-                undefined,
-              )}
-            </select>
-          </label>
-          <label>
-            Canal
-            <select name="channel">
-              ${options(channel.enumValues, channelLabels, undefined)}
-            </select>
-          </label>
-          <label>Identifiant <input name="externalId" maxlength="254" required /></label>
-          <button class="primary" type="submit">Ajouter le canal</button>
-        </form>
-      </section>`,
-  );
-}
-
-// The own password of the administrator, asked again before any change to an account of the team,
-// so a session left open is not enough to take over the accounts.
-const confirmField = html`<label>
-  Votre mot de passe
+// The own password of the administrator, asked again before any change to an account of the team
+// or to a channel, so a session left open is not enough to take them over.
+export const confirmField = html`<label>
+  Votre mot de passe KIRA
   <input
     type="password"
     name="confirm"

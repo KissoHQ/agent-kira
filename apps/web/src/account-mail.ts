@@ -32,6 +32,8 @@ export interface AccountMailChoice {
   // The mailbox in use. Undefined when there is none: no email is sent, and an administrator gives the
   // passwords.
   current: () => Promise<AccountMail | undefined>;
+  // Whether the installation gave one, used when none is given in the web interface.
+  isInstalled: boolean;
   // Whether the one saved in the web interface cannot be read: the one of the installation is used.
   isUnreadable: () => boolean;
   // Since when no email could leave.
@@ -122,6 +124,7 @@ export function createAccountMail(options: AccountMailOptions): AccountMailChoic
         return last.mail;
       }
     },
+    isInstalled: installed !== undefined,
     isUnreadable: () => last.isUnreadable,
     failingSince: () => last.mail?.failingSince(),
     changed: () => {

@@ -25,7 +25,7 @@ catalog:
   drizzle-kit: 0.31.11
   drizzle-orm: 0.45.4
   email-reply-parser: 3.0.1
-  eve: 1.5.0
+  eve: 1.27.0
   hono: 4.13.28
   imapflow: 2.15.2
   mailauth: 8.2.4

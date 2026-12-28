@@ -22,6 +22,8 @@ erDiagram
     projects ||--o{ knowledge_articles : "documented by"
     contacts ||--o| staff_accounts : "signs in with"
     staff_accounts ||--o{ staff_sessions : opens
+    projects ||--o{ widget_sites : "embedded in"
+    projects ||--o| widget_keys : "signs with"
 ```
 
 A message arrives in a conversation (a Slack thread or an email thread). The agent links it to a request: a new one, or an existing one when the message is a follow-up. Each action on a request adds an event to its history.
@@ -241,6 +243,33 @@ Until when every message sent to the agent on Slack was received, so the server 
 | `received_until` | Nothing written before this time is missing      |
 
 It is not linked to the other tables.
+
+### `channel_settings`
+
+The account of Slack and of the mailbox, given in the web interface: one row per channel, which wins over the environment of the installation. The web interface writes `sealed_keys` and cannot read it.
+
+| Column        | Description                                                                                                         |
+| ------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `channel`     | `SLACK` or `EMAIL`                                                                                                  |
+| `options`     | What is not secret: for the mailbox, its address, its provider and its servers. Empty once unplugged                |
+| `sealed_keys` | The keys, encrypted with `SETTINGS_SECRET` for these options: they do not open next to others. Empty once unplugged |
+| `updated_at`  | When it was saved. The server compares it with the settings it runs with                                            |
+
+### `channel_states`
+
+What the server tells about each channel, for the web interface: `state` (`OFF`, `CONNECTING`, `ON` or `PROBLEM`) with its `problem` and since when (`since`), `source` of the settings (`SITE` or `INSTALLATION`), `label` (the Slack workspace or the address), `settings_at`, the `updated_at` of the settings in use, and `seen_at`, when the server last wrote. Only the server writes there.
+
+### `widget_sites`
+
+The sites allowed to show the widget, given in the web interface: `project_id` and `origin`, such as `https://portal.example.com`, unique together. A row is deleted when the site is removed.
+
+### `widget_keys`
+
+The key that signs who is signed in to the applications of a project: `project_id` and `sealed_key`, encrypted like those above. The web interface writes it and cannot read it.
+
+### `account_mailbox`
+
+The mailbox that sends the links of the accounts, when an administrator gave another one than the installation: a single row, with `options` (its address and its server) and `sealed_keys`. Only the web interface has rights on it, and it reads the password back to send the emails.
 
 ### `model_ends`
 

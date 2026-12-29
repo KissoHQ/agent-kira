@@ -46,6 +46,23 @@ const explained = (outcome: ToolOutcome) => ({
   value: JSON.stringify(explainForModel(outcome.result)),
 });
 
+// The request may be an earlier one, which the team has classified since: an unverified sender only
+// learns its reference, its title and its status, as the widget shows them.
+const explainedToStranger = (outcome: Outcome<"create_request">) => {
+  const { result } = outcome;
+  if (!result.ok) {
+    return explained(outcome);
+  }
+  const { request, ...filed } = result.value;
+  const { reference, title, status } = request;
+  return {
+    type: "text" as const,
+    value: JSON.stringify(
+      explainForModel({ ok: true, value: { ...filed, request: { reference, title, status } } }),
+    ),
+  };
+};
+
 // A failure of a tool goes to the model, to the session of the message and to the logs of eve: the
 // error of a query holds every value of it, such as the text of the message.
 async function safely<Output>(run: () => Promise<Output>): Promise<Output> {
@@ -95,7 +112,7 @@ export function createRequestTools(
         tool: "create_request",
         result: await createRequest(db, turn, input),
       })),
-    toModelOutput: explained,
+    toModelOutput: turn.actor.kind === "anonymous" ? explainedToStranger : explained,
   });
 
   const requestClarificationTool = defineTool({

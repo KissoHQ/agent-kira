@@ -198,6 +198,21 @@ describe("the route of the agent", () => {
     expect(unverified).toEqual(["create_request", "identify_contact", "identify_project"]);
   });
 
+  it("tells an unverified sender the reference, title and status of their request, nothing else", async () => {
+    await handle(await turnFor(alice, "UNVERIFIED"), [
+      { toolCalls: [{ tool: "create_request", input: {} }] },
+      { text: "Votre demande REQ-0001 est enregistrée." },
+    ]);
+
+    const results = JSON.stringify(agent.calls()[1]?.toolResults);
+    for (const told of ["REQ-0001", "Paiement refusé", "new: no one of the team"]) {
+      expect(results).toContain(told);
+    }
+    for (const kept of ["priority", "projectKey", "needsReview", "Les paiements par carte"]) {
+      expect(results).not.toContain(kept);
+    }
+  });
+
   it("stops the model at the step limit when it keeps calling tools", async () => {
     const request = await turnFor(bruno);
 

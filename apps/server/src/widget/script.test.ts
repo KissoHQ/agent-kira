@@ -376,6 +376,25 @@ describe("a message written in the widget", () => {
     expect(page.read()).toContain(lost);
   });
 
+  it("shows the reply at once, then the answer of the agent", async () => {
+    const before = ["Le menu ne s'ouvre plus", "Votre demande REQ-0001."];
+    const server = serverWith(gives(thread(before, false)));
+    const page = await openConversation(server);
+    server.answer = (url, init) =>
+      init?.method === "POST"
+        ? accepted(url, init)
+        : gives(thread([...before, "Voici une capture"], true))();
+
+    await page.send("Voici une capture");
+    expect(page.read()).toContain("Voici une capture");
+    expect(page.read()).toContain("L'agent prépare sa réponse…");
+
+    server.answer = gives(thread([...before, "Voici une capture", "Capture ajoutée."], false));
+    await page.wait(5000);
+    expect(page.read()).toContain("Capture ajoutée.");
+    expect(page.read()).toContain("Répondre");
+  });
+
   it("is listed by its beginning, without cutting an emoji in two", async () => {
     const page = openWidget([], accepted);
     await page.click("Nouvelle demande");

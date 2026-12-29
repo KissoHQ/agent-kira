@@ -777,6 +777,8 @@ export const widgetScript = String.raw`(() => {
     const back = backButton();
     const conversation = element("div", { class: "conversation" });
     let reply;
+    // The panel may still show the same conversation as it was before a reply was sent.
+    let isAttached = false;
     // Until a reading tells otherwise.
     let isWaiting = true;
     let lastRead = 0;
@@ -809,7 +811,8 @@ export const widgetScript = String.raw`(() => {
       const isReadingAbove = shown !== undefined && scrollHeight - scrollTop - clientHeight > 40;
       shown = content;
       conversation.replaceChildren(...render(thread));
-      if (displayed !== token) {
+      if (!isAttached) {
+        isAttached = true;
         showHere(back, conversation);
         displayed = token;
       }

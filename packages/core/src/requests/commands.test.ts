@@ -41,9 +41,11 @@ async function turnFor(
     channelAddress?: string;
     classification?: Partial<Classification>;
     text?: string;
+    raw?: Record<string, unknown>;
   } = {},
 ) {
   const messageId = await storeMessage(getDatabase(), {
+    raw: options.raw,
     channel: options.channel,
     sender,
     bodyText: options.text ?? "Les paiements échouent.",
@@ -1225,6 +1227,19 @@ describe("a reply of an unverified visitor of the widget", () => {
     const reply = await createRequest(getAppDatabase(), await inWidget({}, bruno), {});
 
     expect(reply).toMatchObject({ value: { created: true, request: { reference: "REQ-0002" } } });
+  });
+
+  it("does not reach the request of a person who signed in, filed before they were a contact", async () => {
+    const signed = await inWidget({ trust: "VERIFIED", raw: { verified: true } });
+    await fileFailedMessage(getAppDatabase(), signed);
+
+    const reply = await inWidget({ raw: { verified: false } });
+    await createRequest(getAppDatabase(), reply, {});
+    const next = await inWidget({ raw: { verified: false } });
+    await createRequest(getAppDatabase(), next, {});
+
+    expect(await requestOf(reply.messageId)).toBe(2);
+    expect(await requestOf(next.messageId)).toBe(2);
   });
 
   it("does not follow a message that the team moved to the request of someone else", async () => {

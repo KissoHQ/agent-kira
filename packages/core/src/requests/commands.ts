@@ -148,8 +148,8 @@ async function joinRequest(
 
 // The request that a reply of an unverified visitor of the widget belongs to: the latest one that this
 // conversation created. Only the browser that started a conversation can write in it, unlike an email
-// thread, which anyone can name. The request of a person who signed in is theirs alone: a reply that is
-// not signed does not reach it.
+// thread, which anyone can name. The request of a person who signed in is theirs alone, even before they
+// are a contact: a reply that is not signed does not reach it.
 async function lockVisitorRequest(tx: Transaction, turn: Turn, message: TurnMessage) {
   if (turn.actor.kind !== "anonymous" || message.channel !== "WIDGET") {
     return undefined;
@@ -158,7 +158,13 @@ async function lockVisitorRequest(tx: Transaction, turn: Turn, message: TurnMess
     .select({ id: events.requestId })
     .from(events)
     .innerJoin(messages, eq(messages.id, events.messageId))
-    .where(and(eq(events.type, "CREATED"), eq(messages.conversationId, message.conversationId)));
+    .where(
+      and(
+        eq(events.type, "CREATED"),
+        eq(messages.conversationId, message.conversationId),
+        sql`${messages.raw} -> 'verified' is distinct from 'true'::jsonb`,
+      ),
+    );
   const [request] = await tx
     .select()
     .from(requests)

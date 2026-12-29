@@ -314,6 +314,10 @@ export async function handleMessage(
   // Thanks or an advertisement needs no action: the agent is not run, which saves its calls. A
   // question gets an answer, even when it is not a request.
   if (isNotARequest(assessed) && !asksAQuestion(assessed.messageText)) {
+    // The reply of a visitor stays with their request: it may be thanks with the file that it waited for.
+    if (input.trust === "UNVERIFIED") {
+      await fileVisitorReply(db, assessed);
+    }
     return { reply: null, filedBySystem: false };
   }
   const turn = await recognizeSender(db, assessed, input);

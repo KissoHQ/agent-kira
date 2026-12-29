@@ -375,7 +375,14 @@ describe("handleMessage", () => {
       text: "Où en est ma demande ?",
       classification: { type: "STATUS_REQUEST" },
     });
+    const thanked = await run([], alice, {
+      ...visit,
+      text: "Merci, voici.",
+      classification: { type: "OTHER", confidence: 0.95 },
+    });
 
+    expect(thanked.result).toEqual({ reply: null, filedBySystem: false });
+    expect(thanked.calls).toEqual([]);
     expect(joined.result).toEqual({
       reply: "Votre message a été ajouté à la demande REQ-0001.",
       filedBySystem: false,
@@ -384,7 +391,7 @@ describe("handleMessage", () => {
     const filed = await getDatabase().select({ requestId: messages.requestId }).from(messages);
     const [request, ...others] = await getDatabase().select({ id: requests.id }).from(requests);
     expect(others).toEqual([]);
-    expect(filed.map(({ requestId }) => requestId)).toEqual(Array(3).fill(request?.id));
+    expect(filed.map(({ requestId }) => requestId)).toEqual(Array(4).fill(request?.id));
   });
 
   it("keeps an unverified sender from changing a request, even through a tool it was not given", async () => {

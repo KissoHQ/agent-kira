@@ -146,6 +146,61 @@ async function joinRequest(
   }
 }
 
+// The request that a reply of an unverified visitor of the widget belongs to: the latest one that this
+// conversation created. Only the browser that started a conversation can write in it, unlike an email
+// thread, which anyone can name. The request of a person who signed in is theirs alone: a reply that is
+// not signed does not reach it.
+async function lockVisitorRequest(tx: Transaction, turn: Turn, message: TurnMessage) {
+  if (turn.actor.kind !== "anonymous" || message.channel !== "WIDGET") {
+    return undefined;
+  }
+  const created = tx
+    .select({ id: events.requestId })
+    .from(events)
+    .innerJoin(messages, eq(messages.id, events.messageId))
+    .where(and(eq(events.type, "CREATED"), eq(messages.conversationId, message.conversationId)));
+  const [request] = await tx
+    .select()
+    .from(requests)
+    .where(and(inArray(requests.id, created), isNull(requests.requesterContactId)))
+    .orderBy(desc(requests.number))
+    .limit(1)
+    .for("update");
+  return request;
+}
+
+// Files a reply of an unverified visitor in the request of its conversation, whatever it says: they
+// start another conversation for something else. Nothing tells who they are, so a person looks at the
+// request again. Returns undefined when the message needs a request of its own.
+async function joinVisitorRequest(
+  tx: Transaction,
+  turn: Turn,
+  message: TurnMessage,
+): Promise<string | undefined> {
+  const request = await lockVisitorRequest(tx, turn, message);
+  if (request === undefined) {
+    return undefined;
+  }
+  const status =
+    request.status === "WAITING_FOR_INFO"
+      ? await stopWaiting(tx, request.id, message)
+      : request.status;
+  await joinRequest(tx, message, { ...request, status });
+  // A request that was over already waits for a person, for that reason.
+  if (!request.needsReview && isOpen(status)) {
+    await tx.update(requests).set({ needsReview: true }).where(eq(requests.id, request.id));
+    await tx.insert(events).values({
+      requestId: request.id,
+      type: "REVIEW_REQUESTED",
+      actorType: "SYSTEM",
+      channel: message.channel,
+      messageId: message.id,
+      data: { reason: "UNVERIFIED_SENDER" },
+    });
+  }
+  return request.id;
+}
+
 // The project a new request is filed under: the one asked for, when the sender may use it, or the
 // one identified by the rules.
 async function resolveNewRequestProject(
@@ -245,6 +300,10 @@ export function createRequest(
         duplicate: false,
       });
     }
+    const joined = await joinVisitorRequest(tx, turn, message);
+    if (joined !== undefined) {
+      return succeed({ request: await loadView(tx, joined), created: false, duplicate: true });
+    }
     if (isNotARequest(turn)) {
       return fail("NOT_A_REQUEST");
     }
@@ -297,6 +356,17 @@ export function createRequest(
   });
 }
 
+// Adds a reply that the agent answered without filing it to the request of its conversation, when it
+// comes from an unverified visitor of the widget. Undefined for every other message.
+export function fileVisitorReply(db: Database, turn: Turn): Promise<RequestView | undefined> {
+  return db.transaction(async (tx) => {
+    const message = await lockTurnMessage(tx, turn);
+    const joined =
+      message.requestId === null ? await joinVisitorRequest(tx, turn, message) : undefined;
+    return joined === undefined ? undefined : loadView(tx, joined);
+  });
+}
+
 // Files a message the agent left unhandled, for a person to look at, so that no message is lost.
 // Returns undefined when the message is already filed or clearly not a request.
 export function fileUnhandledMessage(
@@ -308,6 +378,11 @@ export function fileUnhandledMessage(
     const message = await lockTurnMessage(tx, turn);
     if (message.requestId !== null || isNotARequest(turn)) {
       return undefined;
+    }
+    const joined = await joinVisitorRequest(tx, turn, message);
+    if (joined !== undefined) {
+      await giveToPerson(tx, joined, message, reason);
+      return loadView(tx, joined);
     }
     const project = turn.project.status === "identified" ? turn.project.projectId : null;
     const requestId = await insertRequest(tx, turn, message, project, "NEW", { reasons: [reason] });
@@ -421,15 +496,16 @@ export function fileMessageBeyondLimit(
 export function fileFailedMessage(db: Database, turn: ClassifiedTurn): Promise<RequestView> {
   return db.transaction(async (tx) => {
     const message = await lockTurnMessage(tx, turn);
-    if (message.requestId === null) {
+    const filed = message.requestId ?? (await joinVisitorRequest(tx, turn, message));
+    if (filed === undefined) {
       const project = turn.project.status === "identified" ? turn.project.projectId : null;
       const requestId = await insertRequest(tx, turn, message, project, "NEW", {
         reasons: ["UNHANDLED"],
       });
       return loadView(tx, requestId);
     }
-    await giveToPerson(tx, message.requestId, message, "UNHANDLED");
-    return loadView(tx, message.requestId);
+    await giveToPerson(tx, filed, message, "UNHANDLED");
+    return loadView(tx, filed);
   });
 }
 
@@ -438,7 +514,7 @@ async function giveToPerson(
   tx: Transaction,
   requestId: string,
   message: TurnMessage,
-  reason: "UNHANDLED" | "UNPLUGGED",
+  reason: "UNHANDLED" | "UNREADABLE" | "UNPLUGGED",
 ): Promise<void> {
   const [request] = await tx
     .update(requests)
@@ -622,6 +698,10 @@ async function requestForQuestion(
   message: TurnMessage,
   reference: string | undefined,
 ): Promise<string | undefined> {
+  const joined = await joinVisitorRequest(tx, turn, message);
+  if (joined !== undefined) {
+    return joined;
+  }
   let existing: RequestRow | undefined;
   if (reference !== undefined) {
     existing = await lockVisibleRequest(tx, turn, reference);

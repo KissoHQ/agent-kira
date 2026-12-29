@@ -316,7 +316,7 @@ cd "/etc/dokploy/compose/$APP/code" &&
   echo "Copie faite"
 ```
 
-Vous devez voir `Copie faite`. Sinon, une étape a échoué, rien n'est copié et la copie précédente reste en place. `No such file or directory` ou `no such volume` veut dire que `NOM` est faux.
+Vous devez voir `Copie faite`. Sinon, une étape a échoué et la copie précédente reste en place : supprimez alors les fichiers incomplets avec `rm -f ~/kira.sql.new ~/attachments.tgz.new`. `No such file or directory` ou `no such volume` veut dire que `NOM` est faux.
 
 Vérifiez ensuite les deux copies. La première commande doit afficher `PostgreSQL database dump complete`, la seconde la liste des fichiers joints :
 
@@ -359,6 +359,6 @@ Pour rendre KIRA vide, par exemple après des essais. **C'est définitif** : tou
    - Slack : <https://api.slack.com/apps> → l'application → **OAuth & Permissions** → **Revoke All OAuth Tokens**, puis **Basic Information** → **App-Level Tokens** → la clé → **Revoke**.
    - Autre fournisseur d'e-mail : changez le mot de passe de chaque boîte.
    - OpenAI : supprimez la clé si son propriétaire ne doit plus payer, et celle de `EMBEDDING_API_KEY` si elle est différente. KIRA ne répond plus tant qu'une autre n'est pas donnée.
-7. **Ce que KIRA n'efface pas.** Les messages restent dans Slack et dans les boîtes e-mail : supprimez-les là-bas. Supprimez aussi les copies devenues inutiles : `kira.sql`, `attachments.tgz` et `attachments-replaced.tgz` sur le serveur, celles des onglets **Backups** et **Volume Backups** de Dokploy, et la base `request_agent_replaced`, qui existe si une copie a déjà été remise en place.
+7. **Ce que KIRA n'efface pas.** Les messages restent dans Slack et dans les boîtes e-mail : supprimez-les là-bas. Supprimez aussi les copies devenues inutiles : `kira.sql`, `attachments.tgz`, les mêmes avec `.new` à la fin, et `attachments-replaced.tgz` sur le serveur, celles des onglets **Backups** et **Volume Backups** de Dokploy, et la base `request_agent_replaced`, qui existe si une copie a déjà été remise en place.
 
 Pour effacer une seule personne, et non tout, voir [Erasing a person](../README.md#erasing-a-person), en anglais.

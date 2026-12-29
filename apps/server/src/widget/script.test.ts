@@ -158,6 +158,132 @@ describe("a conversation in the widget", () => {
   });
 });
 
+const withStatus = (statusCode: string) =>
+  gives({
+    ...thread(["Ma facture est fausse", "Votre demande REQ-0001."], false),
+    requests: [{ reference: "REQ-0001", title: "Facture", status: "", statusCode }],
+  });
+
+async function openAnswered() {
+  const server = serverWith(withStatus("NEW"));
+  const page = await openConversation(server);
+  await page.toggle();
+  expect(page.read()).toContain("Enregistrée");
+  return { server, page };
+}
+
+describe("the status of a request in the widget", () => {
+  it("follows the team, without losing the reply being written", async () => {
+    const { server, page } = await openAnswered();
+    const field = page.field();
+    Object.assign(field ?? {}, { value: "Voici la suite" });
+
+    server.answer = withStatus("IN_PROGRESS");
+    await page.wait(60_000);
+
+    expect(page.read()).toContain("En cours");
+    expect(page.field()).toBe(field);
+    expect(page.field()?.value).toBe("Voici la suite");
+  });
+
+  it("keeps the reply and says nothing when a reading fails, then goes on", async () => {
+    const { server, page } = await openAnswered();
+    const field = page.field();
+
+    server.answer = isCut;
+    await page.wait(60_000);
+    expect(page.read()).not.toContain(lost);
+    expect(page.field()).toBe(field);
+
+    server.answer = withStatus("RESOLVED");
+    await page.wait(60_000);
+    expect(page.read()).toContain("Résolue");
+    expect(page.field()).toBe(field);
+  });
+
+  it("goes on at the pace of an answer when another tab replied and a reading fails", async () => {
+    const { server, page } = await openAnswered();
+    const field = page.field();
+    server.answer = gives(thread(["Ma facture est fausse", "Laquelle ?", "Celle de mai"], true));
+    await page.wait(60_000);
+    expect(page.read()).toContain("L'agent prépare sa réponse…");
+
+    server.answer = isCut;
+    await page.wait(5000);
+    server.answer = withStatus("NEW");
+    await page.wait(5000);
+
+    expect(page.read()).toContain("Votre demande REQ-0001.");
+    expect(page.read()).not.toContain(lost);
+    expect(page.field()).toBe(field);
+  });
+
+  it("keeps the reply being written when the conversation no longer exists", async () => {
+    const { server, page } = await openAnswered();
+    Object.assign(page.field() ?? {}, { value: "Voici la suite" });
+
+    server.answer = gives({}, 404);
+    await page.wait(60_000);
+    const { reads } = server;
+    await page.setVisible(true);
+    await page.wait(60_000);
+
+    expect(page.read()).toContain("Cette conversation est introuvable.");
+    expect(page.field()?.value).toBe("Voici la suite");
+    expect(server.reads).toBe(reads);
+  });
+
+  it("is not read while nobody sees it, and is read once at the return", async () => {
+    const { server, page } = await openAnswered();
+    const { reads } = server;
+
+    await page.toggle();
+    await page.wait(60_000);
+    await page.wait(60_000);
+    expect(server.reads).toBe(reads);
+    server.answer = withStatus("IN_PROGRESS");
+    await page.toggle();
+    expect(page.read()).toContain("En cours");
+    expect(server.reads).toBe(reads + 1);
+
+    await page.setVisible(false);
+    await page.wait(60_000);
+    expect(server.reads).toBe(reads + 1);
+    await page.setVisible(true);
+    expect(server.reads).toBe(reads + 2);
+    // One reading a minute, not one more for each return.
+    await page.wait(60_000);
+    expect(server.reads).toBe(reads + 3);
+  });
+
+  it("does not take a reply being sent for one of another page", async () => {
+    const { server, page } = await openAnswered();
+    const late = Promise.withResolvers<Response>();
+    server.answer = (_url, init) =>
+      init?.method === "POST" ? late.promise : withStatus("IN_PROGRESS")();
+    await page.send("Voici la suite");
+    await page.wait(60_000);
+
+    late.reject(new TypeError("Failed to fetch"));
+    await page.wait(0);
+
+    expect(page.read()).toContain("Connexion perdue.");
+    expect(page.read()).not.toContain("Votre message n'est pas parti.");
+    expect(page.field()?.value).toBe("Voici la suite");
+  });
+
+  it("is no longer read once the person went to another page", async () => {
+    const { server, page } = await openAnswered();
+    const { reads } = server;
+
+    await page.click("Nouvelle demande");
+    await page.wait(60_000);
+    await page.setVisible(true);
+
+    expect(server.reads).toBe(reads);
+  });
+});
+
 // The server takes the message, then does not answer when the conversation is read.
 const accepted: FakeFetch = (_url, init) =>
   init?.method === "POST"

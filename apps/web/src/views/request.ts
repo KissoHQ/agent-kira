@@ -16,6 +16,7 @@ import {
   statusLabels,
   typeLabels,
 } from "./labels.ts";
+import { fileLink } from "./file-link.ts";
 import { type Fragment, options, page, type ViewContext } from "./layout.ts";
 
 // Results of the actions, shown after the redirection that follows them.
@@ -380,12 +381,8 @@ function messageList(view: ViewContext, record: RequestRecord): Fragment {
                   ${message.attachments.map(
                     (file) =>
                       html`<li>
-                        ${
-                          file.stored
-                            ? html`<a href="/attachments/${file.id}">${file.filename}</a>`
-                            : file.filename
-                        }
-                        (${file.contentType}, ${Math.ceil(file.sizeBytes / 1024)}
+                        ${file.stored ? fileLink(file) : file.filename} (${file.contentType},
+                        ${Math.ceil(file.sizeBytes / 1024)}
                         Ko${file.stored ? "" : ", contenu non gardé"})
                       </li>`,
                   )}

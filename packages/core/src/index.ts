@@ -89,6 +89,7 @@ export {
   giveUpReply,
   fileMessageBeyondLimit,
   fileUnhandledMessage,
+  fileVisitorReply,
   forwardToTeam,
   maxClarifications,
   requestClarification,

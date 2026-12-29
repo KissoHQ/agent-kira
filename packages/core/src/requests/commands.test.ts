@@ -35,15 +35,17 @@ beforeEach(async () => {
 async function turnFor(
   sender: string,
   options: {
-    channel?: "SLACK" | "EMAIL";
+    channel?: "SLACK" | "EMAIL" | "WIDGET";
     trust?: Trust;
     thread?: string;
     channelAddress?: string;
     classification?: Partial<Classification>;
     text?: string;
+    raw?: Record<string, unknown>;
   } = {},
 ) {
   const messageId = await storeMessage(getDatabase(), {
+    raw: options.raw,
     channel: options.channel,
     sender,
     bodyText: options.text ?? "Les paiements échouent.",
@@ -1082,5 +1084,195 @@ describe("fileFailedMessage", () => {
     const request = await fileFailedMessage(getAppDatabase(), second);
 
     expect(request).toMatchObject({ needsReview: true, status: "WAITING_FOR_INFO" });
+  });
+});
+
+const conversationOf = async (messageId: string) => {
+  const [message] = await getDatabase()
+    .select({ id: messages.conversationId })
+    .from(messages)
+    .where(eq(messages.id, messageId));
+  if (message === undefined) {
+    throw new Error("The message was not stored");
+  }
+  return message.id;
+};
+
+const changeRequests = (values: Partial<typeof requests.$inferInsert>) =>
+  getDatabase().update(requests).set(values);
+const requestOf = async (messageId: string) => {
+  const [message] = await getDatabase()
+    .select({ number: requests.number })
+    .from(messages)
+    .leftJoin(requests, eq(requests.id, messages.requestId))
+    .where(eq(messages.id, messageId));
+  return message?.number ?? null;
+};
+const askedReasons = async () => {
+  const asked = await getDatabase()
+    .select({ data: events.data })
+    .from(events)
+    .where(eq(events.type, "REVIEW_REQUESTED"))
+    .orderBy(asc(events.createdAt));
+  return asked.map(({ data }) => data);
+};
+
+describe("a reply of an unverified visitor of the widget", () => {
+  const visitor = "visiteur@example.com";
+  const inWidget = (options: Parameters<typeof turnFor>[1] = {}, sender = visitor) =>
+    turnFor(sender, { channel: "WIDGET", trust: "UNVERIFIED", thread: "visit", ...options });
+
+  it.each(["FOLLOW_UP", "STATUS_REQUEST", "BUG", "OTHER"] as const)(
+    "joins the request of its conversation when it is a %s",
+    async (type) => {
+      await createRequest(getAppDatabase(), await inWidget(), {});
+      const reply = await inWidget({ classification: { type } });
+
+      const result = await createRequest(getAppDatabase(), reply, {});
+      const again = await createRequest(getAppDatabase(), reply, {});
+
+      expect(result).toMatchObject({
+        ok: true,
+        value: { created: false, duplicate: true, request: { reference: "REQ-0001" } },
+      });
+      expect(again).toMatchObject({ value: { created: false, duplicate: false } });
+      expect(await getDatabase().select().from(requests)).toHaveLength(1);
+      expect(await requestOf(reply.messageId)).toBe(1);
+      // It waits for a person since its first message.
+      expect(await askedReasons()).toEqual([]);
+    },
+  );
+
+  it("answers what the request waited for", async () => {
+    await createRequest(getAppDatabase(), await inWidget(), {});
+    await changeRequests({ status: "WAITING_FOR_INFO" });
+
+    await createRequest(getAppDatabase(), await inWidget(), {});
+
+    expect(await getDatabase().select().from(requests)).toMatchObject([{ status: "NEW" }]);
+  });
+
+  it("puts a request that was reviewed back in front of the team, once", async () => {
+    await createRequest(getAppDatabase(), await inWidget(), {});
+    await changeRequests({ needsReview: false, status: "IN_PROGRESS" });
+
+    await createRequest(getAppDatabase(), await inWidget(), {});
+    await createRequest(getAppDatabase(), await inWidget(), {});
+
+    expect(await getDatabase().select().from(requests)).toMatchObject([
+      { needsReview: true, status: "IN_PROGRESS" },
+    ]);
+    expect(await askedReasons()).toMatchObject([{ reason: "UNVERIFIED_SENDER" }]);
+  });
+
+  it("puts a request that is over back in front of the team, for that reason only", async () => {
+    await createRequest(getAppDatabase(), await inWidget(), {});
+    await changeRequests({ needsReview: false, status: "CLOSED" });
+
+    await createRequest(getAppDatabase(), await inWidget(), {});
+
+    expect(await getDatabase().select().from(requests)).toMatchObject([
+      { needsReview: true, status: "CLOSED" },
+    ]);
+    expect(await askedReasons()).toMatchObject([{ reason: "REPLY_AFTER_CLOSING" }]);
+  });
+
+  it("joins its request when the agent did not file it, failed, or left its question", async () => {
+    await createRequest(getAppDatabase(), await inWidget(), {});
+    const [unhandled, failed, asked] = [await inWidget(), await inWidget(), await inWidget()];
+
+    await fileUnhandledMessage(getAppDatabase(), unhandled);
+    await fileFailedMessage(getAppDatabase(), failed);
+    await forwardToTeam(getAppDatabase(), asked, { question: "Pour quand ?" });
+
+    expect(await getDatabase().select().from(requests)).toHaveLength(1);
+    expect(await askedReasons()).toMatchObject([
+      { reason: "UNHANDLED" },
+      { reason: "UNHANDLED" },
+      { reason: "QUESTION_FOR_TEAM" },
+    ]);
+  });
+
+  it("joins the latest request that its conversation created", async () => {
+    const [first, second] = [await inWidget({ thread: "before" }), await inWidget()];
+    await createRequest(getAppDatabase(), first, {});
+    await createRequest(getAppDatabase(), second, {});
+    // Two requests of one conversation, as this widget filed them before.
+    await getDatabase()
+      .update(messages)
+      .set({ conversationId: await conversationOf(second.messageId) })
+      .where(eq(messages.id, first.messageId));
+    const reply = await inWidget();
+
+    await createRequest(getAppDatabase(), reply, {});
+
+    expect(await requestOf(reply.messageId)).toBe(2);
+  });
+
+  it("gets its own request in another conversation, even under the same address", async () => {
+    await createRequest(getAppDatabase(), await inWidget(), {});
+
+    const other = await createRequest(
+      getAppDatabase(),
+      await inWidget({ thread: "another visit" }),
+      {},
+    );
+
+    expect(other).toMatchObject({ value: { created: true, request: { reference: "REQ-0002" } } });
+  });
+
+  it("does not reach the request of the person who signed in before", async () => {
+    await createRequest(getAppDatabase(), await inWidget({ trust: "VERIFIED" }, bruno), {});
+
+    const reply = await createRequest(getAppDatabase(), await inWidget({}, bruno), {});
+
+    expect(reply).toMatchObject({ value: { created: true, request: { reference: "REQ-0002" } } });
+  });
+
+  it("does not reach the request of a person who signed in, filed before they were a contact", async () => {
+    const signed = await inWidget({ trust: "VERIFIED", raw: { verified: true } });
+    await fileFailedMessage(getAppDatabase(), signed);
+
+    const reply = await inWidget({ raw: { verified: false } });
+    await createRequest(getAppDatabase(), reply, {});
+    const next = await inWidget({ raw: { verified: false } });
+    await createRequest(getAppDatabase(), next, {});
+
+    expect(await requestOf(reply.messageId)).toBe(2);
+    expect(await requestOf(next.messageId)).toBe(2);
+  });
+
+  it("does not follow a message that the team moved to the request of someone else", async () => {
+    const first = await inWidget();
+    await createRequest(getAppDatabase(), await inWidget({ thread: "someone else" }), {});
+    const [other] = await getDatabase().select({ id: requests.id }).from(requests);
+    await getDatabase()
+      .update(messages)
+      .set({ requestId: other?.id })
+      .where(eq(messages.id, first.messageId));
+
+    const reply = await createRequest(getAppDatabase(), await inWidget(), {});
+
+    expect(reply).toMatchObject({ value: { created: true, request: { reference: "REQ-0002" } } });
+  });
+
+  it("cannot change the request", async () => {
+    await createRequest(getAppDatabase(), await inWidget(), {});
+
+    const result = await updateRequest(getAppDatabase(), await inWidget(), {
+      reference: "REQ-0001",
+      changes: { title: "Autre titre" },
+    });
+
+    expect(result).toEqual({ ok: false, error: "NOT_FOUND" });
+  });
+
+  it("files a new request for an unverified email, whose thread anyone can name", async () => {
+    const byEmail = { channel: "EMAIL" as const };
+    await createRequest(getAppDatabase(), await inWidget(byEmail), {});
+
+    const reply = await createRequest(getAppDatabase(), await inWidget(byEmail), {});
+
+    expect(reply).toMatchObject({ value: { created: true, request: { reference: "REQ-0002" } } });
   });
 });

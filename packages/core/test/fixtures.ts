@@ -17,6 +17,8 @@ interface StoredMessage {
   subject?: string;
   // Messages with the same thread belong to the same conversation.
   thread?: string;
+  // What the channel keeps with the message.
+  raw?: Record<string, unknown>;
 }
 
 let sequence = 0;
@@ -47,7 +49,7 @@ export async function storeMessage(db: Database, message: StoredMessage): Promis
       sender: message.sender,
       subject: message.subject ?? null,
       bodyText: message.bodyText,
-      raw: {},
+      raw: message.raw ?? {},
       sentAt: new Date(Date.UTC(2026, 9, 26, 9, sequence)),
     })
     .returning({ id: messages.id });

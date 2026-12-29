@@ -96,7 +96,7 @@ A request waits for a person (`needs_review`) when at least one of these is true
 
 The threshold is 0.8 with Ollama and 0.99 with a service of the OpenAI kind; `CLASSIFICATION_REVIEW_THRESHOLD` changes it, between 0 and 1. The code decides the review, never the model.
 
-A message classified `OTHER` with a confidence above the threshold, such as thanks or an advertisement, is not filed as a request. When it asks nothing, the agent is not run, which saves its calls; when it asks a question, the agent answers it. The message stays stored with its conversation. Below the threshold, it is filed for a person to check.
+A message classified `OTHER` with a confidence above the threshold, such as thanks or an advertisement, is not filed as a request, but a reply of an unverified visitor of the widget is always added to the request of its conversation. When it asks nothing, the agent is not run, which saves its calls; when it asks a question, the agent answers it. The message stays stored with its conversation. Below the threshold, it is filed for a person to check.
 
 The team works through the review queue in the web interface (`pnpm web`, see [decision 008](decisions/008-web-interface.md)), with the operations of the business core: list the requests waiting for review, with their reasons; review a request, optionally correcting its type, priority, project or status; confirm or reject a duplicate; move a message filed in the wrong request; and close at once the requests left by too many messages. Each of them is recorded in the history as an action of a person (`REVIEWED`, `UPDATED`, `MARKED_DUPLICATE`, `DUPLICATE_REJECTED`, `MESSAGE_MOVED`, `STATUS_CHANGED`).
 
@@ -127,7 +127,7 @@ measures the judge again on these messages and their candidates, kept in [`packa
 Each inbound message records when it was handled (`handled_at`) and how many attempts started (`handling_attempts`):
 
 - A message is marked as handled only once the agent handled it, or once it was filed for a person. A message still unhandled when the server restarts is handled again, from what was stored at its reception.
-- A failed attempt is retried after 1 minute, then after 5 minutes. After the third failure, the request that an attempt filed for the message waits for a person, with the reason `UNHANDLED`; when no attempt filed it, it becomes an `OTHER` request with no confidence. The sender receives the reference either way, in a sentence written by code, without the model.
+- A failed attempt is retried after 1 minute, then after 5 minutes. After the third failure, the request that an attempt filed for the message waits for a person, with the reason `UNHANDLED`; when no attempt filed it, it becomes an `OTHER` request with no confidence, or joins the request of its conversation when it is a reply of an unverified visitor of the widget. The sender receives the reference either way, in a sentence written by code, without the model.
 - Automatic emails, such as out-of-office replies, are marked as handled as soon as they are stored.
 
 ## What the agent does
@@ -138,10 +138,10 @@ Each inbound message records when it was handled (`handled_at`) and how many att
 | Another type, project identified  | Files the message as a new request                                                                                                                                                                                                           |
 | Another type, project not clear   | `create_request` refuses to guess (`PROJECT_AMBIGUOUS`), and the agent asks the sender which project, with `request_clarification`                                                                                                           |
 | Repeats an open request           | `create_request` adds the message to it, when the model is confident enough                                                                                                                                                                  |
-| `OTHER`, confident, no question   | Nothing: the agent is not run, nothing is filed and no answer is sent                                                                                                                                                                        |
+| `OTHER`, confident, no question   | Nothing: the agent is not run, nothing is filed and no answer is sent. In the widget, the reply of an unverified visitor still joins their request                                                                                           |
 | `SUPPORT` on how to use a product | `search_knowledge_base` finds the help articles of the sender's projects. When one answers, the agent answers from it and files nothing; otherwise it files the message ([decision 010](decisions/010-knowledge-base.md))                    |
 | A question the data cannot answer | `forward_to_team` records it on the request it is about, which goes to the review queue                                                                                                                                                      |
-| Unverified sender                 | Only files the message, which waits for a review                                                                                                                                                                                             |
+| Unverified sender                 | Only files the message, which waits for a review. In the widget, a reply is added to the request of its conversation, which waits for a review again                                                                                         |
 
 When `create_request` files a message, the type, priority, title and summary come from the classification, and the description is the message itself. The agent cannot change them: it only chooses the project when none was identified.
 
@@ -149,7 +149,7 @@ When `create_request` files a message, the type, priority, title and summary com
 
 `request_clarification` records the question in the history of the request (`CLARIFICATION_REQUESTED`), sets its status to `WAITING_FOR_INFO` and sends it to review. The question is the answer sent to the sender.
 
-When the requester answers in the same conversation, the agent adds the answer to the request, and the status goes back to `NEW`. If the answer names a project the requester may use, such as "c'est le SHOP", a request filed without a project gets it, and the change is recorded in its history. Only an answer from the requester does that. The agent asks at most 2 questions per request: after that, the request is left to a person.
+When the requester answers in the same conversation, the agent adds the answer to the request, and the status goes back to `NEW`. If the answer names a project the requester may use, such as "c'est le SHOP", a request filed without a project gets it, and the change is recorded in its history. Only an answer from the requester does that, or, for the status, a reply in the conversation of the widget that created the request. The agent asks at most 2 questions per request: after that, the request is left to a person.
 
 ## Decision history
 
@@ -227,4 +227,4 @@ The same messages, the 24 of `classification-hard.json` and the 24 of the [dupli
 - The evaluation messages are fictitious and few: 104 in all. The best models make no mistake on them, so they no longer tell these models apart. The threshold is a starting point, to check again with real messages.
 - The boundary between `EVOLUTION` and `FEATURE_REQUEST` is the most frequent mistake. These mistakes usually have a low confidence, so they go to review.
 - A few short messages meant as vague pass for clear ones: 2 to 4 of the 12 of `classification-vague.json` at 0.99, depending on the run. On 2026-12-28, they were "La recherche ne trouve pas les anciens clients." and "On ne peut pas trier la liste des commandes.", which a team can act on.
-- A follow-up can still look like a new request: when its sender was not verified, when it is about the request of a colleague, or when the request is older than the 10 latest.
+- A follow-up can still look like a new request: when its sender was not verified and did not reply in the conversation of the widget that created it, when it is about the request of a colleague, or when the request is older than the 10 latest.

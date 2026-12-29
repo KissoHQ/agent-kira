@@ -17,6 +17,8 @@ export const widgetScript = String.raw`(() => {
   const pollMs = 5000;
   // While the server cannot be reached, each new try waits twice as long, up to this.
   const maxPollMs = 60_000;
+  // Once the agent answered, only the team can change something: the status of the request.
+  const idlePollMs = 60_000;
   const readTimeoutMs = 15_000;
   // Longer than the server waits for a message, which answers first.
   const sendTimeoutMs = 330_000;
@@ -192,14 +194,14 @@ export const widgetScript = String.raw`(() => {
     ".chips:empty { display: none; }",
     ".chip { display: flex; align-items: center; gap: 8px; padding: 6px 8px; background: #f3f1fe; border-radius: 10px; color: #4a4760; font-size: 13px; }",
     ".chip .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }",
-    ".chip .size { color: #77748a; font-size: 12px; }",
-    ".chip button { display: grid; place-items: center; width: 24px; height: 24px; border: none; border-radius: 8px; background: transparent; color: #77748a; }",
+    ".chip .size { flex: none; color: #77748a; font-size: 12px; }",
+    ".chip button { flex: none; display: grid; place-items: center; width: 24px; height: 24px; border: none; border-radius: 8px; background: transparent; color: #77748a; }",
     ".chip button:hover { background: #e6e2fd; color: #b3261e; }",
     ".chip button .icon { width: 14px; height: 14px; }",
     ".primary { display: flex; align-items: center; justify-content: center; gap: 8px; border: none; border-radius: 12px; padding: 12px 16px; background: linear-gradient(135deg, #7c6cf0, #5b4bd5); color: #fff; font-size: 15px; font-weight: 600; }",
     ".primary:hover:not(:disabled) { filter: brightness(1.07); }",
     ".primary:disabled { opacity: .65; cursor: wait; }",
-    ".error { margin: 0; padding: 8px 10px; border-radius: 10px; background: #fdecea; color: #b3261e; font-size: 13px; }",
+    ".error { overflow-wrap: anywhere; margin: 0; padding: 8px 10px; border-radius: 10px; background: #fdecea; color: #b3261e; font-size: 13px; }",
     ".error:empty { display: none; }",
     ".unsent { margin: 0 18px 12px; }",
     ".back { display: inline-flex; align-items: center; gap: 4px; align-self: flex-start; border: none; padding: 0; background: none; color: #5b4bd5; font-size: 13px; font-weight: 600; }",
@@ -208,13 +210,14 @@ export const widgetScript = String.raw`(() => {
     ".request { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; border: 1px solid #ebe9f3; border-radius: 14px; background: #fafafc; }",
     ".request .line { display: flex; align-items: center; justify-content: space-between; gap: 8px; }",
     ".ref { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; font-weight: 600; color: #5b4bd5; }",
-    ".request strong { font-size: 14px; }",
+    ".request strong { overflow-wrap: anywhere; font-size: 14px; }",
     ".badge { padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; }",
     ".badge-blue { background: #e7f0fe; color: #1a5fc4; }",
     ".badge-amber { background: #fdf3dc; color: #8a5a00; }",
     ".badge-orange { background: #fdebdd; color: #a3460e; }",
     ".badge-green { background: #e3f6e9; color: #1d7a3e; }",
     ".badge-gray { background: #eeedf3; color: #55526a; }",
+    ".conversation { display: contents; }",
     ".thread { display: flex; flex-direction: column; gap: 12px; }",
     ".message { display: flex; flex-direction: column; gap: 4px; max-width: 85%; }",
     ".message.mine { align-self: flex-end; align-items: flex-end; }",
@@ -223,8 +226,8 @@ export const widgetScript = String.raw`(() => {
     ".bubble { padding: 10px 13px; border-radius: 16px; white-space: pre-wrap; overflow-wrap: anywhere; }",
     ".mine .bubble { background: linear-gradient(135deg, #7c6cf0, #5b4bd5); color: #fff; border-bottom-right-radius: 5px; }",
     ".agent .bubble { background: #f1f0f6; color: #1f1d2b; border-bottom-left-radius: 5px; }",
-    ".message .chips { align-items: inherit; }",
-    ".message .chip { background: #f6f5fa; }",
+    ".message .chips { align-items: inherit; max-width: 100%; }",
+    ".message .chip { max-width: 100%; background: #f6f5fa; }",
     ".typing { display: flex; gap: 4px; align-self: flex-start; padding: 14px 16px; }",
     ".typing span { width: 7px; height: 7px; border-radius: 50%; background: #9a96b0; animation: blink 1.2s infinite ease-in-out; }",
     ".typing span:nth-child(2) { animation-delay: .2s; }",
@@ -232,7 +235,7 @@ export const widgetScript = String.raw`(() => {
     "@keyframes blink { 0%, 80%, 100% { opacity: .3; transform: translateY(0); } 40% { opacity: 1; transform: translateY(-3px); } }",
     ".footer { padding: 12px 18px 14px; border-top: 1px solid #ebe9f3; background: #fff; }",
     ".footer:empty { display: none; }",
-    ".reply { display: grid; grid-template-columns: 1fr auto; align-items: end; gap: 8px; }",
+    ".reply { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; }",
     ".reply textarea, .reply .error { grid-column: 1 / -1; }",
     ".reply .error { order: 1; }",
     ".reply .files { padding: 0; border: none; }",
@@ -307,8 +310,12 @@ export const widgetScript = String.raw`(() => {
   let view = 0;
   // The conversation the panel shows, if any.
   let displayed;
+  // Reads the conversation shown again, if any.
+  let readAgain;
+  const isSeen = () => !panel.hasAttribute("hidden") && document.visibilityState === "visible";
   function leaveView() {
     clearTimeout(poll);
+    readAgain = undefined;
     view += 1;
     return view;
   }
@@ -682,8 +689,8 @@ export const widgetScript = String.raw`(() => {
     );
   }
 
-  function render(thread, token) {
-    const items = [backButton()];
+  function render(thread) {
+    const items = [];
     // The requests and their status stay in sight while the messages scroll.
     if (thread.requests.length > 0) {
       items.push(
@@ -736,13 +743,13 @@ export const widgetScript = String.raw`(() => {
       );
     }
     items.push(element("div", { class: "thread" }, ...messages));
-    if (thread.waiting) {
-      return { items, reply: [] };
-    }
+    return items;
+  }
+
+  // A reply is signed again, so the server knows it comes from the same person.
+  function replyForm(token) {
     const url = base + "/widget/conversation/messages";
-    // A reply is signed again, so the server knows it comes from the same person.
-    const reply = messageForm([], messageField("Votre réponse…"), "Répondre", url, signedFields, token);
-    return { items, reply: [reply] };
+    return messageForm([], messageField("Votre réponse…"), "Répondre", url, signedFields, token);
   }
 
   // The conversation as the server has it now, or undefined when it does not exist.
@@ -760,17 +767,37 @@ export const widgetScript = String.raw`(() => {
     return response.json();
   }
 
-  // Shows a conversation, and reads it again while the agent works on it. When the server cannot be
-  // reached, what is shown stays, and the reading goes on.
+  // Shows a conversation, and reads it again: often while the agent works on it, then from time to time
+  // while it is seen, for the status of its requests. When the server cannot be reached, what is shown
+  // stays, and the reading goes on.
   function showConversation(token) {
     let current = leaveView();
     let shown;
+    // Kept as they are once shown: the person may be on the button, or writing the reply.
+    const back = backButton();
+    const conversation = element("div", { class: "conversation" });
+    let reply;
+    // Until a reading tells otherwise.
+    let isWaiting = true;
+    let lastRead = 0;
     let retryMs = pollMs;
     const notice = element("p", {
       class: "error",
       role: "status",
       text: "Réponse indisponible pour le moment. Nouvel essai automatique…",
     });
+
+    function showHere(...content) {
+      current = show(tabMine, ...content);
+      readAgain = refresh;
+    }
+
+    // Nobody looks at a closed panel or a hidden page: the reading starts again once it is seen.
+    function refreshIfSeen() {
+      if (isSeen()) {
+        void refresh();
+      }
+    }
 
     function display(thread) {
       const content = JSON.stringify(thread);
@@ -781,48 +808,69 @@ export const widgetScript = String.raw`(() => {
       const { scrollTop, scrollHeight, clientHeight } = body;
       const isReadingAbove = shown !== undefined && scrollHeight - scrollTop - clientHeight > 40;
       shown = content;
-      const { items, reply } = render(thread, token);
-      current = show(tabMine, ...items);
-      displayed = token;
-      footer.replaceChildren(...reply);
+      conversation.replaceChildren(...render(thread));
+      if (displayed !== token) {
+        showHere(back, conversation);
+        displayed = token;
+      }
+      if (reply === undefined && !thread.waiting) {
+        reply = replyForm(token);
+        footer.replaceChildren(reply);
+      }
       // The latest messages are at the bottom, above the reply.
       body.scrollTop = isReadingAbove ? scrollTop : body.scrollHeight;
     }
 
     async function refresh() {
+      clearTimeout(poll);
       const asked = current;
+      lastRead += 1;
+      const read = lastRead;
       const outcome = await readThread(token).then(
         (thread) => ({ thread }),
         () => ({ isLost: true }),
       );
-      if (asked !== view) {
+      // Someone who opens the panel again starts another reading: the latest one goes on.
+      if (asked !== view || read !== lastRead) {
         return;
       }
       if (outcome.isLost) {
         if (displayed !== token) {
-          current = show(tabMine, backButton());
+          showHere(back);
         }
-        footer.replaceChildren(notice);
-        poll = setTimeout(refresh, retryMs);
-        retryMs = Math.min(retryMs * 2, maxPollMs);
+        // Once the reply can be written, what is shown is still true: nothing to tell.
+        if (reply === undefined) {
+          footer.replaceChildren(notice);
+        }
+        if (isWaiting) {
+          poll = setTimeout(refresh, retryMs);
+          retryMs = Math.min(retryMs * 2, maxPollMs);
+        } else {
+          poll = setTimeout(refreshIfSeen, idlePollMs);
+        }
         return;
       }
       notice.remove();
       retryMs = pollMs;
       if (outcome.thread === undefined) {
-        show(
-          tabMine,
-          backButton(),
-          element("p", { class: "error", text: "Cette conversation est introuvable." }),
-        );
+        const missing = "Cette conversation est introuvable.";
+        if (reply === undefined) {
+          show(tabMine, back, element("p", { class: "error", text: missing }));
+        } else {
+          // The person can still copy what they were writing.
+          readAgain = undefined;
+          unsent.textContent = missing;
+        }
         return;
       }
       display(outcome.thread);
-      if (outcome.thread.waiting) {
-        poll = setTimeout(refresh, pollMs);
-      }
+      isWaiting = outcome.thread.waiting;
+      poll = isWaiting
+        ? setTimeout(refresh, pollMs)
+        : setTimeout(refreshIfSeen, idlePollMs);
     }
 
+    readAgain = refresh;
     void refresh();
   }
 
@@ -833,8 +881,16 @@ export const widgetScript = String.raw`(() => {
     launcherText.textContent = open ? "Fermer" : "Besoin d'aide ?";
     if (open && body.childElementCount === 0) {
       showForm();
+    } else if (open) {
+      readAgain?.();
     }
   }
+
+  document.addEventListener("visibilitychange", () => {
+    if (isSeen()) {
+      readAgain?.();
+    }
+  });
 
   launcher.addEventListener("click", () => setOpen(panel.hasAttribute("hidden")));
   closeButton.addEventListener("click", () => {

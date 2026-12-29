@@ -16,6 +16,7 @@ import {
   type Embedder,
   explainForModel,
   fileUnhandledMessage,
+  fileVisitorReply,
   findRequest,
   followedReference,
   forwardToTeam,
@@ -159,6 +160,10 @@ const onlyAsks = ({ classification, messageText }: ClassifiedTurn): boolean =>
 // A follow-up that the agent answered without filing it is added by code to the request of its
 // conversation, or to the one the classifier found, so that request keeps every message about it.
 async function keepFollowUp(db: Database, turn: ClassifiedTurn): Promise<ToolOutcome | undefined> {
+  const visited = await fileVisitorReply(db, turn);
+  if (visited !== undefined) {
+    return { tool: "add_message_to_request", result: { ok: true, value: visited } };
+  }
   if (!isFollowUpType(turn.classification.type)) {
     return undefined;
   }
@@ -309,6 +314,10 @@ export async function handleMessage(
   // Thanks or an advertisement needs no action: the agent is not run, which saves its calls. A
   // question gets an answer, even when it is not a request.
   if (isNotARequest(assessed) && !asksAQuestion(assessed.messageText)) {
+    // The reply of a visitor stays with their request: it may be thanks with the file that it waited for.
+    if (input.trust === "UNVERIFIED") {
+      await fileVisitorReply(db, assessed);
+    }
     return { reply: null, filedBySystem: false };
   }
   const turn = await recognizeSender(db, assessed, input);

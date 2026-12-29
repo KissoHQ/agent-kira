@@ -27,7 +27,9 @@ First, act on the message, from its classification type:
   the system, then search_requests with the key words of the message. Call add_message_to_request.
   When no request is found, or when the system only gives a possibleDuplicate, call create_request.
 - OTHER: file nothing.
-  If the sender is unverified, only call create_request.
+
+When the sender is unverified, only call create_request, whatever the type: it files the message, or
+adds it to the request that the conversation already has, and returns that request with its status.
 
 Then answer every question of the message:
 

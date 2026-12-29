@@ -63,6 +63,7 @@ import {
   knownBrowsersLimits,
 } from "./sign-in-limiter.ts";
 import { dateFormatter } from "./views/labels.ts";
+import { opensInTab } from "./views/file-link.ts";
 import { icon } from "./views/icon.ts";
 import { type Fragment, problemPage, type ViewContext } from "./views/layout.ts";
 import { channelNotices } from "./views/channels.ts";
@@ -234,10 +235,11 @@ const closeGatheredForm = z.object({
 // A page that is not one is the first.
 const pageQuery = z.coerce.number().int().min(1).max(100_000).catch(1);
 
-// A file name for the download, readable by every browser (RFC 6266 and RFC 8187).
-function contentDisposition(filename: string): string {
+// How the browser takes a file, with its name readable by every browser (RFC 6266 and RFC 8187).
+function contentDisposition({ filename, contentType }: { filename: string; contentType: string }) {
   const ascii = filename.replaceAll(/[^\x20-\x7e]|["\\]/g, "_");
-  return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(filename)}`;
+  const disposition = opensInTab(contentType) ? "inline" : "attachment";
+  return `${disposition}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(filename)}`;
 }
 
 // The content of a stored file, or undefined when it is missing or files are not kept. Any other
@@ -619,8 +621,9 @@ export function createWebApp(options: WebAppOptions) {
     });
   });
 
-  // A file attached through the widget. It is always downloaded, never shown in a page of the
-  // interface, so a file written by a sender cannot run in it.
+  // A file attached through the widget. A PNG or JPEG image opens in a tab of its own. Any other file is
+  // downloaded, and none is part of a page of the interface, so a file written by a sender cannot run
+  // in it.
   app.get("/attachments/:id", async (c) => {
     const id = z.uuid().safeParse(c.req.param("id"));
     const file = id.success ? await getStoredAttachment(db, id.data) : undefined;
@@ -633,7 +636,7 @@ export function createWebApp(options: WebAppOptions) {
     }
     return c.body(content, 200, {
       "Content-Type": file.contentType,
-      "Content-Disposition": contentDisposition(file.filename),
+      "Content-Disposition": contentDisposition(file),
       "Cache-Control": "no-store",
     });
   });

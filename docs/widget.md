@@ -81,8 +81,8 @@ The widget signs every message again with the attributes of the page, replies in
 - **Send a message**, choosing "Question", "Bug" or "Évolution". The choice is sent as the subject of the message, which the classifier reads.
 - **Attach files**, chosen or dropped on the form: at most 3 files of 5 MB, PNG, JPEG, PDF or plain text. The type is checked from the content of the file.
 - **Capture the screen**, where the browser offers it: the browser asks which screen, window or tab to share, and the widget keeps one image. The page must be served over HTTPS, or from `localhost`.
-- **Follow the conversation**: the answer of the agent arrives after a few minutes, and the widget shows it, with the reference and status of the request, which stay in sight while the messages scroll. "Mes demandes" lists the conversations sent from this browser.
-- **Reply** in the same conversation, as in an email thread.
+- **Follow the conversation**: the answer of the agent arrives after a few minutes, and the widget shows it, with the reference and status of the request, which stay in sight while the messages scroll. The status follows the team: it is read again about once a minute while the conversation is seen, and as soon as the person comes back to it. "Mes demandes" lists the conversations sent from this browser.
+- **Reply** in the same conversation, as in an email thread. The reply of a person who is not signed in is added to the request of the conversation, whatever it says: "Nouvelle demande" is for something else. An unverified reply in the conversation of a person who signed in gets a request of its own.
 
 ## API
 
@@ -111,7 +111,7 @@ The routes are public, so each sender gets a share of the server. A person signe
 | Size of a message with its files              | 3 files of 5 MB. The script refuses a larger file when it is chosen, and the server reads the announced size before anything else | `413`: "Les fichiers sont trop volumineux…"                     |
 | Messages with files received at the same time | 4 of people signed in, 4 of strangers, then 50 waiting for each. A message without files does not wait for them                   | `503`                                                           |
 | Time to send a message                        | 10 seconds, and 1 more for each 64 KB                                                                                             | `408`: "L'envoi a été interrompu…"                              |
-| Reads of conversations by one address         | 1,500 every 5 minutes (25 open conversations)                                                                                     | `429`, with `Retry-After`                                       |
+| Reads of conversations by one address         | 1,500 every 5 minutes: 25 conversations that wait for the agent, or 300 already answered                                          | `429`, with `Retry-After`                                       |
 | Space taken by the files                      | `WIDGET_ATTACHMENTS_QUOTA_MB`, files deleted `ATTACHMENT_RETENTION_DAYS` (7) after their request is over, or by an administrator  | `503`: "Les fichiers ne peuvent pas être reçus pour le moment…" |
 
 These counts are kept in memory: the server runs as one process.
@@ -128,7 +128,7 @@ These counts are kept in memory: the server runs as one process.
    Use `--email` for another contact, or `--anonymous` for a visitor who is not signed in.
 
 3. Open `http://localhost:4114` in Chrome or Firefox and click the bubble at the bottom right.
-4. The request appears in the web interface of the team with the source "Widget", and its files can be downloaded from its page.
+4. The request appears in the web interface of the team with the source "Widget", and its files are on its page: an image opens in a new tab, any other file is downloaded.
 
 ## Limits
 

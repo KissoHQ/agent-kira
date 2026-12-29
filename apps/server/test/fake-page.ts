@@ -90,6 +90,12 @@ export interface WidgetPage {
   // What the person reads in the panel.
   read: () => string;
   body: FakeElement;
+  // The reply or the message being written.
+  field: () => FakeElement | undefined;
+  // Opens the panel, or closes it.
+  toggle: () => Promise<void>;
+  // Goes to another tab of the browser, or comes back.
+  setVisible: (isVisible: boolean) => Promise<void>;
   click: (label: string) => Promise<void>;
   // Writes the message of the form shown, with files, and sends it.
   send: (text: string, files?: File[]) => Promise<void>;
@@ -122,14 +128,16 @@ export function openWidget(
     timers.set(lastTimer, { at: clock + ms, run });
     return lastTimer;
   }
+  const fakeDocument = Object.assign(new FakeElement("document"), {
+    currentScript: script,
+    body: page,
+    visibilityState: "visible",
+    createElement: (tag: string) => new FakeElement(tag),
+    createElementNS: (_namespace: string, tag: string) => new FakeElement(tag),
+  });
   const context = createContext({
     HTMLScriptElement: FakeElement,
-    document: {
-      currentScript: script,
-      body: page,
-      createElement: (tag: string) => new FakeElement(tag),
-      createElementNS: (_namespace: string, tag: string) => new FakeElement(tag),
-    },
+    document: fakeDocument,
     localStorage: {
       getItem: () => stored,
       setItem: (_key: string, value: string) => {
@@ -158,12 +166,23 @@ export function openWidget(
 
   const [body] = page.all((element) => element.attributes.get("class") === "body");
   const [panel] = page.all((element) => element.attributes.get("id") === "panel");
-  if (body === undefined || panel === undefined) {
+  const [launcher] = page.all((element) => element.attributes.get("class") === "launcher");
+  if (body === undefined || panel === undefined || launcher === undefined) {
     throw new Error("The widget did not start");
   }
   return {
     body,
     read: () => panel.textContent,
+    field: () => panel.all((element) => element.tag === "textarea")[0],
+    async toggle() {
+      launcher.listeners.get("click")?.({});
+      await settle();
+    },
+    async setVisible(isVisible) {
+      fakeDocument.visibilityState = isVisible ? "visible" : "hidden";
+      fakeDocument.listeners.get("visibilitychange")?.({});
+      await settle();
+    },
     async click(label) {
       const [button] = panel.all(
         (element) => element.tag === "button" && element.textContent === label,

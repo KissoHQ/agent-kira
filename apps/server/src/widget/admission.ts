@@ -11,7 +11,7 @@ export const messageRate: RateLimit = {
   forgetsOldest: true,
 };
 // An open conversation asks for its answer every 5 seconds, and a whole company can share one
-// address: this leaves room for 25 of them at once.
+// address: this leaves room for 25 of them at once. An answered one is read once a minute.
 export const readRate: RateLimit = {
   max: 1500,
   windowMs: 5 * 60 * 1000,

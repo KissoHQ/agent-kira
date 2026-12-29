@@ -255,6 +255,8 @@ To update, see [Updating](#updating).
 
 ### First administrator
 
+The steps from an empty installation to the three channels plugged in, for someone who does not know KIRA, are in [`docs/mise-en-service.md`](docs/mise-en-service.md), in French.
+
 It is created in the browser, with a link sent by email:
 
 1. Choose the mailbox that sends the links. On Gmail, turn on [2-Step Verification](https://myaccount.google.com/signinoptions/twosv), then create an [app password](https://myaccount.google.com/apppasswords): changing the password of the Google account revokes it. The agent does not read this mailbox.
@@ -765,6 +767,7 @@ agent-kira/
 │   ├── architecture.md             Parts, path of a message, adding a channel
 │   ├── demo.md                     Step-by-step demonstration of the three scenarios
 │   ├── widget.md                   Embedding the widget in an application
+│   ├── mise-en-service.md          Putting an empty installation in service, step by step, in French
 │   ├── agent.md                    How a message is handled, types, review, measured quality
 │   ├── data-model.md               Tables and their columns
 │   └── decisions/                  Technical choices and their reasons

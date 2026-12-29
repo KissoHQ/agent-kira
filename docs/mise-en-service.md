@@ -329,11 +329,13 @@ Mettez les deux fichiers sur une autre machine, puis supprimez-les du serveur : 
 
 Pour remettre une copie en place, suivez [Restoring a backup](../README.md#restoring-a-backup), en anglais. Avant de commencer, mettez `kira.sql` et `attachments.tgz` dans le dossier `/etc/dokploy/compose/NOM/code` et restez dans ce dossier. Dans chaque commande, ajoutez `-p NOM` après `docker compose`, et remplacez `kira_attachments` par `NOM_attachments`.
 
-À la fin, ne lancez pas la commande `up` : sortez d'abord les copies du dossier, que le déploiement vide, puis cliquez sur **Deploy** dans Dokploy.
+Au moment de démarrer KIRA, ne lancez pas la commande `up`. Sortez d'abord les copies du dossier, que le déploiement vide, puis cliquez sur **Deploy** dans Dokploy :
 
 ```bash
 mv kira.sql attachments.tgz attachments-replaced.tgz ~/
 ```
+
+Ce n'est pas fini : après le déploiement, tapez `cd /etc/dokploy/compose/NOM/code` pour revenir dans le nouveau dossier, puis suivez les dernières étapes du README.
 
 ## Tout débrancher et tout effacer
 

@@ -141,7 +141,7 @@ Each inbound message records when it was handled (`handled_at`) and how many att
 | `OTHER`, confident, no question   | Nothing: the agent is not run, nothing is filed and no answer is sent                                                                                                                                                                        |
 | `SUPPORT` on how to use a product | `search_knowledge_base` finds the help articles of the sender's projects. When one answers, the agent answers from it and files nothing; otherwise it files the message ([decision 010](decisions/010-knowledge-base.md))                    |
 | A question the data cannot answer | `forward_to_team` records it on the request it is about, which goes to the review queue                                                                                                                                                      |
-| Unverified sender                 | Only files the message, which waits for a review                                                                                                                                                                                             |
+| Unverified sender                 | Only files the message, which waits for a review. In the widget, a reply is added to the request of its conversation, which waits for a review again                                                                                         |
 
 When `create_request` files a message, the type, priority, title and summary come from the classification, and the description is the message itself. The agent cannot change them: it only chooses the project when none was identified.
 
@@ -149,7 +149,7 @@ When `create_request` files a message, the type, priority, title and summary com
 
 `request_clarification` records the question in the history of the request (`CLARIFICATION_REQUESTED`), sets its status to `WAITING_FOR_INFO` and sends it to review. The question is the answer sent to the sender.
 
-When the requester answers in the same conversation, the agent adds the answer to the request, and the status goes back to `NEW`. If the answer names a project the requester may use, such as "c'est le SHOP", a request filed without a project gets it, and the change is recorded in its history. Only an answer from the requester does that. The agent asks at most 2 questions per request: after that, the request is left to a person.
+When the requester answers in the same conversation, the agent adds the answer to the request, and the status goes back to `NEW`. If the answer names a project the requester may use, such as "c'est le SHOP", a request filed without a project gets it, and the change is recorded in its history. Only an answer from the requester does that, or, for the status, a reply in the conversation of the widget that created the request. The agent asks at most 2 questions per request: after that, the request is left to a person.
 
 ## Decision history
 
@@ -227,4 +227,4 @@ The same messages, the 24 of `classification-hard.json` and the 24 of the [dupli
 - The evaluation messages are fictitious and few: 104 in all. The best models make no mistake on them, so they no longer tell these models apart. The threshold is a starting point, to check again with real messages.
 - The boundary between `EVOLUTION` and `FEATURE_REQUEST` is the most frequent mistake. These mistakes usually have a low confidence, so they go to review.
 - A few short messages meant as vague pass for clear ones: 2 to 4 of the 12 of `classification-vague.json` at 0.99, depending on the run. On 2026-12-28, they were "La recherche ne trouve pas les anciens clients." and "On ne peut pas trier la liste des commandes.", which a team can act on.
-- A follow-up can still look like a new request: when its sender was not verified, when it is about the request of a colleague, or when the request is older than the 10 latest.
+- A follow-up can still look like a new request: when its sender was not verified and did not reply in the conversation of the widget that created it, when it is about the request of a colleague, or when the request is older than the 10 latest.

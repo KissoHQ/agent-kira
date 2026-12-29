@@ -82,7 +82,7 @@ The widget signs every message again with the attributes of the page, replies in
 - **Attach files**, chosen or dropped on the form: at most 3 files of 5 MB, PNG, JPEG, PDF or plain text. The type is checked from the content of the file.
 - **Capture the screen**, where the browser offers it: the browser asks which screen, window or tab to share, and the widget keeps one image. The page must be served over HTTPS, or from `localhost`.
 - **Follow the conversation**: the answer of the agent arrives after a few minutes, and the widget shows it, with the reference and status of the request, which stay in sight while the messages scroll. "Mes demandes" lists the conversations sent from this browser.
-- **Reply** in the same conversation, as in an email thread.
+- **Reply** in the same conversation, as in an email thread. The reply of a person who is not signed in is added to the request of the conversation, whatever it says: "Nouvelle demande" is for something else. An unverified reply in the conversation of a person who signed in gets a request of its own.
 
 ## API
 

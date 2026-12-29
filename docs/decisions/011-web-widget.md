@@ -25,6 +25,7 @@ The P2 bonus of the brief asks for a widget that the client applications embed a
 3. The agent handles it one message at a time, with the retries and the recovery after a restart of the other channels. Its answer is stored in the conversation.
 4. The widget shows the conversation: the messages, the answers of the agent, and the requests its messages created with their status. A request the message was only added to, such as the request of another person that it repeats, is not shown: it is not theirs.
 5. A reply in the same conversation keeps the person and the trust of its first message.
+6. The reply of a person who is not signed in joins the latest request that this conversation created, and the team looks at it again. An email cannot do that, since anyone can name a thread; here only the browser that holds the token can write. The request of a person who signed in stays out of reach of a reply that is not signed.
 
 ## Protections
 
@@ -37,7 +38,7 @@ The P2 bonus of the brief asks for a widget that the client applications embed a
 ## Consequences
 
 - The client applications get a support entry point without a business logic of their own.
-- A person not signed in can write, but the agent treats them as an unverified sender: the message is filed for a review, and they see the reference and status of the request their message created.
+- A person not signed in can write, but the agent treats them as an unverified sender: the message is filed for a review, and they see the reference and status of the request their message created. Their replies complete that request and change nothing else in it.
 - The conversations of a person are kept by their browser: another browser or cleared storage does not list them.
 - The widget must be reachable from the browsers of the applications. It listens on this machine only by default, and an HTTPS reverse proxy publishes `WIDGET_PORT`.
 

@@ -10,6 +10,7 @@ import {
 } from "@request-agent/core";
 import { html } from "hono/html";
 
+import { fileLink } from "./file-link.ts";
 import { type Fragment, options, page, passwordField, type ViewContext } from "./layout.ts";
 
 // Pages of the administration, open to administrators only: the clients, their projects, the
@@ -685,7 +686,7 @@ export function filesPage(
                   ${files.rows.map(
                     (row) =>
                       html`<tr>
-                        <td><a href="/attachments/${row.id}">${row.filename}</a></td>
+                        <td>${fileLink(row)}</td>
                         <td>
                           ${
                             row.reference === null

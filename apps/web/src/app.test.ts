@@ -1275,7 +1275,7 @@ describe("attachments", () => {
     expect(errors).toHaveLength(1);
   });
 
-  it("lets the team download a stored file, and links it from the request", async () => {
+  it("opens a stored image in a tab of its own, and links it from the request", async () => {
     const files = await requestWithFiles();
     app = createWebApp({
       db: getAppDatabase(),
@@ -1293,12 +1293,37 @@ describe("attachments", () => {
     expect(await response.text()).toBe("PNG!");
     expect(response.headers.get("content-type")).toBe("image/png");
     expect(response.headers.get("content-disposition")).toBe(
-      `attachment; filename="capture _cran.png"; filename*=UTF-8''capture%20%C3%A9cran.png`,
+      `inline; filename="capture _cran.png"; filename*=UTF-8''capture%20%C3%A9cran.png`,
     );
     expect(response.headers.get("x-content-type-options")).toBe("nosniff");
-    expect(page).toContain(`<a href="/attachments/${files.stored}">capture écran.png</a>`);
+    expect(page).toContain(
+      `<a href="/attachments/${files.stored}" target="_blank" rel="noopener">capture écran.png</a>`,
+    );
     expect(page).not.toContain(`href="/attachments/${files.described}"`);
   });
+
+  it.each(["application/pdf", "text/plain", "text/html", "image/svg+xml"])(
+    "only lets the team download a stored file of type %s",
+    async (contentType) => {
+      const files = await requestWithFiles();
+      await getDatabase().update(attachments).set({ contentType });
+      app = createWebApp({
+        db: getAppDatabase(),
+        timeZone: "Europe/Paris",
+        attachmentsDir: files.folder,
+      });
+      const cookie = await signIn();
+
+      const response = await app.request(`/attachments/${files.stored}`, { headers: { cookie } });
+      const page = await (
+        await app.request(`/requests/${files.reference}`, { headers: { cookie } })
+      ).text();
+
+      expect(response.headers.get("content-disposition")).toMatch(/^attachment; /);
+      expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(page).toContain(`<a href="/attachments/${files.stored}">capture écran.png</a>`);
+    },
+  );
 
   it("finds no file without a session, for a file only described, or without the folder", async () => {
     const files = await requestWithFiles();

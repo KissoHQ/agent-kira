@@ -307,24 +307,27 @@ Il faut un terminal **sur le serveur**, pas celui d'un conteneur. Remplacez `NOM
 
 ```bash
 APP=NOM
-cd "/etc/dokploy/compose/$APP/code"
-docker volume inspect "${APP}_attachments" --format '{{.Name}}'
-docker compose -p "$APP" -f compose.production.yaml exec -T postgres pg_dump -U request_agent request_agent > ~/kira.sql
-docker run --rm -v "${APP}_attachments":/data:ro -v "$HOME":/backup node:26.12.1-bookworm-slim@sha256:88e480776c6149ff1d098cd304f44bf18057fb5d284a3329b78162d29821e28c tar czf /backup/kira-fichiers.tgz -C /data .
+cd "/etc/dokploy/compose/$APP/code" &&
+  docker volume inspect "${APP}_attachments" --format '{{.Name}}' &&
+  docker compose -p "$APP" -f compose.production.yaml exec -T postgres pg_dump -U request_agent request_agent > ~/kira.sql.new &&
+  docker run --rm -v "${APP}_attachments":/data:ro -v "$HOME":/backup node:26.12.1-bookworm-slim@sha256:88e480776c6149ff1d098cd304f44bf18057fb5d284a3329b78162d29821e28c tar czf /backup/attachments.tgz.new -C /data . &&
+  mv ~/kira.sql.new ~/kira.sql &&
+  mv ~/attachments.tgz.new ~/attachments.tgz &&
+  echo "Copie faite"
 ```
 
-La troisième ligne doit afficher le nom du volume. Si elle répond `no such volume`, arrêtez-vous : `NOM` est faux, et la copie des fichiers serait vide sans erreur.
+Vous devez voir `Copie faite`. Sinon, une étape a échoué, rien n'est copié et la copie précédente reste en place. `No such file or directory` ou `no such volume` veut dire que `NOM` est faux.
 
 Vérifiez ensuite les deux copies. La première commande doit afficher `PostgreSQL database dump complete`, la seconde la liste des fichiers joints :
 
 ```bash
 grep "dump complete" ~/kira.sql
-tar tzf ~/kira-fichiers.tgz
+tar tzf ~/attachments.tgz
 ```
 
-Gardez les deux fichiers sur une autre machine : ils contiennent des données personnelles. Gardez aussi, dans votre gestionnaire de mots de passe, les réglages de la page **Environment**. Sans le même `SETTINGS_SECRET`, les clés des canaux contenues dans la copie sont illisibles.
+Mettez les deux fichiers sur une autre machine, puis supprimez-les du serveur : ils contiennent des données personnelles. Gardez aussi, dans votre gestionnaire de mots de passe, les réglages de la page **Environment**. Sans le même `SETTINGS_SECRET`, les clés des canaux contenues dans la copie sont illisibles.
 
-Pour remettre une copie en place, voir [Restoring a backup](../README.md#restoring-a-backup), en anglais.
+Pour remettre une copie en place, suivez [Restoring a backup](../README.md#restoring-a-backup), en anglais. Avant de commencer, mettez `kira.sql` et `attachments.tgz` dans le dossier `/etc/dokploy/compose/NOM/code` et restez dans ce dossier. Dans chaque commande, ajoutez `-p NOM` après `docker compose`, et remplacez `kira_attachments` par `NOM_attachments`.
 
 ## Tout débrancher et tout effacer
 
@@ -356,6 +359,6 @@ Pour rendre KIRA vide, par exemple après des essais. **C'est définitif** : tou
    - Slack : <https://api.slack.com/apps> → l'application → **OAuth & Permissions** → **Revoke All OAuth Tokens**, puis **Basic Information** → **App-Level Tokens** → la clé → **Revoke**.
    - Autre fournisseur d'e-mail : changez le mot de passe de chaque boîte.
    - OpenAI : supprimez la clé si son propriétaire ne doit plus payer, et celle de `EMBEDDING_API_KEY` si elle est différente. KIRA ne répond plus tant qu'une autre n'est pas donnée.
-7. **Ce que KIRA n'efface pas.** Les messages restent dans Slack et dans les boîtes e-mail : supprimez-les là-bas. Pensez aussi aux copies de la base, dont les onglets **Backups** et **Volume Backups** de Dokploy, et à la base `request_agent_replaced`, qui existe si une copie a déjà été remise en place.
+7. **Ce que KIRA n'efface pas.** Les messages restent dans Slack et dans les boîtes e-mail : supprimez-les là-bas. Supprimez aussi les copies devenues inutiles : `kira.sql`, `attachments.tgz` et `attachments-replaced.tgz` sur le serveur, celles des onglets **Backups** et **Volume Backups** de Dokploy, et la base `request_agent_replaced`, qui existe si une copie a déjà été remise en place.
 
 Pour effacer une seule personne, et non tout, voir [Erasing a person](../README.md#erasing-a-person), en anglais.

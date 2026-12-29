@@ -86,6 +86,8 @@ export function createRequestTools(
       "Files the message being handled as a new request, with the type, texts and priority of " +
       "its classification, under the identified project. No argument is needed. A message is " +
       "filed only once: calling it again returns the existing request with created set to false. " +
+      "A reply of an unverified visitor of the widget is added to the request of its conversation, " +
+      "which is returned with duplicate set to true. " +
       "Returns NOT_A_REQUEST for a message that is clearly not a request.",
     inputSchema: createRequestInput,
     execute: (input): Promise<Outcome<"create_request">> =>

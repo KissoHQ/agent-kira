@@ -8,6 +8,7 @@ import {
   type KnowledgeHit,
   maxAgentSteps,
   maxAnswerRetries,
+  messages,
   projects,
   requests,
 } from "@request-agent/core";
@@ -68,7 +69,7 @@ async function run(
     about?: ClassifierAnswer["about"];
     judgeDuplicate?: DuplicateJudge;
     text?: string;
-    channel?: "EMAIL" | "SLACK";
+    channel?: "EMAIL" | "SLACK" | "WIDGET";
     thread?: string;
     articles?: KnowledgeHit[];
     agentTimeoutMs?: number;
@@ -356,6 +357,34 @@ describe("handleMessage", () => {
     const { calls } = await run([{ text: "Bonjour" }], alice, { trust: "UNVERIFIED" });
 
     expect(calls[0]?.tools).toEqual(["create_request", "identify_contact", "identify_project"]);
+  });
+
+  it("keeps every reply of an unverified visitor of the widget with their request", async () => {
+    const visit = { trust: "UNVERIFIED", channel: "WIDGET", thread: "visit" } as const;
+    const file: ScriptedStep = { toolCalls: [{ tool: "create_request", input: {} }] };
+    await run([file, { text: "Votre demande REQ-0001 est enregistrée." }], alice, visit);
+
+    const joined = await run(
+      [file, { text: "Votre message a été ajouté à la demande REQ-0001." }],
+      alice,
+      { ...visit, text: "Voici une capture.", classification: { type: "FOLLOW_UP" } },
+    );
+    // Even when the model answers without filing the message.
+    const asked = await run([{ text: "L'équipe a bien votre demande." }], alice, {
+      ...visit,
+      text: "Où en est ma demande ?",
+      classification: { type: "STATUS_REQUEST" },
+    });
+
+    expect(joined.result).toEqual({
+      reply: "Votre message a été ajouté à la demande REQ-0001.",
+      filedBySystem: false,
+    });
+    expect(asked.result.reply).toBe("L'équipe a bien votre demande.");
+    const filed = await getDatabase().select({ requestId: messages.requestId }).from(messages);
+    const [request, ...others] = await getDatabase().select({ id: requests.id }).from(requests);
+    expect(others).toEqual([]);
+    expect(filed.map(({ requestId }) => requestId)).toEqual(Array(3).fill(request?.id));
   });
 
   it("keeps an unverified sender from changing a request, even through a tool it was not given", async () => {

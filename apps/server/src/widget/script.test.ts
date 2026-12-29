@@ -201,6 +201,38 @@ describe("the status of a request in the widget", () => {
     expect(page.field()).toBe(field);
   });
 
+  it("goes on at the pace of an answer when another tab replied and a reading fails", async () => {
+    const { server, page } = await openAnswered();
+    const field = page.field();
+    server.answer = gives(thread(["Ma facture est fausse", "Laquelle ?", "Celle de mai"], true));
+    await page.wait(60_000);
+    expect(page.read()).toContain("L'agent prépare sa réponse…");
+
+    server.answer = isCut;
+    await page.wait(5000);
+    server.answer = withStatus("NEW");
+    await page.wait(5000);
+
+    expect(page.read()).toContain("Votre demande REQ-0001.");
+    expect(page.read()).not.toContain(lost);
+    expect(page.field()).toBe(field);
+  });
+
+  it("keeps the reply being written when the conversation no longer exists", async () => {
+    const { server, page } = await openAnswered();
+    Object.assign(page.field() ?? {}, { value: "Voici la suite" });
+
+    server.answer = gives({}, 404);
+    await page.wait(60_000);
+    const { reads } = server;
+    await page.setVisible(true);
+    await page.wait(60_000);
+
+    expect(page.read()).toContain("Cette conversation est introuvable.");
+    expect(page.field()?.value).toBe("Voici la suite");
+    expect(server.reads).toBe(reads);
+  });
+
   it("is not read while nobody sees it, and is read once at the return", async () => {
     const { server, page } = await openAnswered();
     const { reads } = server;

@@ -217,6 +217,7 @@ export const widgetScript = String.raw`(() => {
     ".badge-orange { background: #fdebdd; color: #a3460e; }",
     ".badge-green { background: #e3f6e9; color: #1d7a3e; }",
     ".badge-gray { background: #eeedf3; color: #55526a; }",
+    ".conversation { display: contents; }",
     ".thread { display: flex; flex-direction: column; gap: 12px; }",
     ".message { display: flex; flex-direction: column; gap: 4px; max-width: 85%; }",
     ".message.mine { align-self: flex-end; align-items: flex-end; }",
@@ -689,7 +690,7 @@ export const widgetScript = String.raw`(() => {
   }
 
   function render(thread) {
-    const items = [backButton()];
+    const items = [];
     // The requests and their status stay in sight while the messages scroll.
     if (thread.requests.length > 0) {
       items.push(
@@ -772,8 +773,12 @@ export const widgetScript = String.raw`(() => {
   function showConversation(token) {
     let current = leaveView();
     let shown;
-    // Kept as it is once shown: the person may be writing in it.
+    // Kept as they are once shown: the person may be on the button, or writing the reply.
+    const back = backButton();
+    const conversation = element("div", { class: "conversation" });
     let reply;
+    // Until a reading tells otherwise.
+    let isWaiting = true;
     let lastRead = 0;
     let retryMs = pollMs;
     const notice = element("p", {
@@ -803,11 +808,10 @@ export const widgetScript = String.raw`(() => {
       const { scrollTop, scrollHeight, clientHeight } = body;
       const isReadingAbove = shown !== undefined && scrollHeight - scrollTop - clientHeight > 40;
       shown = content;
-      if (reply === undefined) {
-        showHere(...render(thread));
+      conversation.replaceChildren(...render(thread));
+      if (displayed !== token) {
+        showHere(back, conversation);
         displayed = token;
-      } else {
-        body.replaceChildren(...render(thread));
       }
       if (reply === undefined && !thread.waiting) {
         reply = replyForm(token);
@@ -830,32 +834,38 @@ export const widgetScript = String.raw`(() => {
       if (asked !== view || read !== lastRead) {
         return;
       }
-      if (outcome.isLost && reply !== undefined) {
-        // What is shown is still true, and the reply can be written: nothing to tell.
-        poll = setTimeout(refreshIfSeen, idlePollMs);
-        return;
-      }
       if (outcome.isLost) {
         if (displayed !== token) {
-          showHere(backButton());
+          showHere(back);
         }
-        footer.replaceChildren(notice);
-        poll = setTimeout(refresh, retryMs);
-        retryMs = Math.min(retryMs * 2, maxPollMs);
+        // Once the reply can be written, what is shown is still true: nothing to tell.
+        if (reply === undefined) {
+          footer.replaceChildren(notice);
+        }
+        if (isWaiting) {
+          poll = setTimeout(refresh, retryMs);
+          retryMs = Math.min(retryMs * 2, maxPollMs);
+        } else {
+          poll = setTimeout(refreshIfSeen, idlePollMs);
+        }
         return;
       }
       notice.remove();
       retryMs = pollMs;
       if (outcome.thread === undefined) {
-        show(
-          tabMine,
-          backButton(),
-          element("p", { class: "error", text: "Cette conversation est introuvable." }),
-        );
+        const missing = "Cette conversation est introuvable.";
+        if (reply === undefined) {
+          show(tabMine, back, element("p", { class: "error", text: missing }));
+        } else {
+          // The person can still copy what they were writing.
+          readAgain = undefined;
+          unsent.textContent = missing;
+        }
         return;
       }
       display(outcome.thread);
-      poll = outcome.thread.waiting
+      isWaiting = outcome.thread.waiting;
+      poll = isWaiting
         ? setTimeout(refresh, pollMs)
         : setTimeout(refreshIfSeen, idlePollMs);
     }

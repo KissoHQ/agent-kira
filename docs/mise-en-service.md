@@ -54,6 +54,7 @@ La boîte des demandes ne doit jamais être une boîte personnelle : KIRA répon
 - [ ] Pour Slack : un espace Slack où vous avez le droit d'installer une application.
 - [ ] Pour l'e-mail : une boîte neuve, réservée à KIRA.
 - [ ] Pour le widget : l'adresse du site, et une personne qui peut modifier ses pages.
+- [ ] Pour les sauvegardes et les articles d'aide : un accès au serveur en ligne de commande, ou une personne qui l'a.
 
 Gardez les mots de passe et les clés dans un gestionnaire de mots de passe. Ne les envoyez ni par message, ni dans une capture d'écran. La page **Environment** de Dokploy les affiche : ne la photographiez pas.
 
@@ -65,15 +66,15 @@ Chaque ligne s'écrit `NOM=valeur`, sans espace autour du `=`. Une ligne qui com
 
 ### Lignes à remplir
 
-| Ligne               | Ce qu'il faut mettre                                                                                 | Exemple inventé             |
-| ------------------- | ---------------------------------------------------------------------------------------------------- | --------------------------- |
-| `WEB_ADMIN_EMAIL`   | L'adresse de l'administrateur. Elle seule pourra créer le premier compte, puis la ligne ne sert plus | `dana.support@team.example` |
-| `WEB_SMTP_HOST`     | Le serveur de la boîte d'envoi                                                                       | `smtp.gmail.com`            |
-| `WEB_SMTP_PORT`     | Son port. Vide, c'est `587`, qui convient à Gmail                                                    | _(vide)_                    |
-| `WEB_SMTP_USER`     | L'adresse de la boîte d'envoi                                                                        | `kira-comptes@gmail.com`    |
-| `WEB_SMTP_PASSWORD` | Avec Gmail, un **mot de passe d'application** (voir ci-dessous), écrit sans espaces                  | `abcdefghijklmnop`          |
-| `WEB_SMTP_FROM`     | L'adresse affichée comme expéditeur. Vide, c'est celle de `WEB_SMTP_USER`                            | _(vide)_                    |
-| `SETTINGS_SECRET`   | Une suite de 64 caractères tirée au hasard. **Si la ligne est déjà remplie, n'y touchez pas**        | _(voir ci-dessous)_         |
+| Ligne               | Ce qu'il faut mettre                                                                                 | Exemple inventé                 |
+| ------------------- | ---------------------------------------------------------------------------------------------------- | ------------------------------- |
+| `WEB_ADMIN_EMAIL`   | L'adresse de l'administrateur. Elle seule pourra créer le premier compte, puis la ligne ne sert plus | `dana.support@team.example`     |
+| `WEB_SMTP_HOST`     | Le serveur de la boîte d'envoi                                                                       | `smtp.gmail.com`                |
+| `WEB_SMTP_PORT`     | Son port. Vide, c'est `587`, qui convient à Gmail                                                    | _(vide)_                        |
+| `WEB_SMTP_USER`     | L'adresse de la boîte d'envoi                                                                        | `the-sending-address@gmail.com` |
+| `WEB_SMTP_PASSWORD` | Avec Gmail, un **mot de passe d'application** (voir ci-dessous), écrit sans espaces                  | `abcdefghijklmnop`              |
+| `WEB_SMTP_FROM`     | L'adresse affichée comme expéditeur. Vide, c'est celle de `WEB_SMTP_USER`                            | _(vide)_                        |
+| `SETTINGS_SECRET`   | Une suite de 64 caractères tirée au hasard. **Si la ligne est déjà remplie, n'y touchez pas**        | _(voir ci-dessous)_             |
 
 > **Tout ou rien.** Remplissez ensemble `WEB_SMTP_HOST`, `WEB_SMTP_USER` et `WEB_SMTP_PASSWORD`, ou laissez **toutes** les lignes `WEB_SMTP_…` vides. Avec une partie seulement, le site de KIRA ne démarre pas.
 
@@ -113,7 +114,7 @@ Ne changez pas les lignes `OPENAI_MODEL` et `EMBEDDING_MODEL` : tous les modèle
 
 ### Lignes à laisser vides
 
-`SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN` et toutes les lignes `EMAIL_…`. Ces canaux se branchent sur le site de KIRA, étapes 6 et 7.
+`SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, toutes les lignes `EMAIL_…`, `WIDGET_ALLOWED_ORIGINS` et `WIDGET_IDENTITY_SECRETS`. Les canaux se branchent sur le site de KIRA, étapes 6 à 8.
 
 ### Lignes à ne pas toucher
 
@@ -136,6 +137,8 @@ Le rôle de chaque ligne est décrit dans [Configuration](../README.md#configura
 
 **Vous devez voir :** la page de connexion, avec le lien « Créer le compte administrateur ».
 
+> **Ce que fait Deploy.** Il applique les réglages, mais installe aussi la dernière version de KIRA, et coupe le site et le widget environ une minute. Si KIRA contient de vraies données, [faites d'abord une copie](#faire-une-copie) et choisissez un moment calme.
+
 **« Done » ne suffit pas** : Dokploy l'affiche même quand le site ne démarre pas ensuite. Vérifiez toujours en ouvrant le site. S'il répond `404 page not found`, allez à [Pannes](#pannes).
 
 ## 3. Créer le premier administrateur
@@ -149,6 +152,8 @@ Le rôle de chaque ligne est décrit dans [Configuration](../README.md#configura
 5. Connectez-vous.
 
 **Vous devez voir :** un menu avec « Demandes », « À revoir », « Administration » et « Mon compte ».
+
+La page dit que « KIRA n'arrive pas à envoyer d'e-mails en ce moment » ? La boîte d'envoi est mal réglée, le plus souvent son mot de passe. Corrigez les lignes `WEB_SMTP_…` dans Dokploy, puis **Save** et **Deploy**.
 
 Rien reçu ? Regardez dans les courriers indésirables. Pour toute autre adresse que celle de `WEB_ADMIN_EMAIL`, la page affiche la même réponse mais n'envoie rien : vérifiez l'orthographe.
 
@@ -178,7 +183,7 @@ Un **client** est une entreprise. Un **projet** est ce dont parlent les demandes
 
 **Vous devez voir :** le projet dans la liste, avec l'état « Actif ».
 
-Il n'est pas nécessaire de créer les contacts à la main : KIRA ajoute une personne à sa première demande, quand le canal prouve qui elle est. Pour lui ouvrir les demandes d'un projet, ouvrez ensuite sa fiche dans « Administration » → « Contacts », cochez le projet, puis « Enregistrer ».
+Il n'est pas nécessaire de créer les contacts à la main : KIRA ajoute une personne à sa première demande, quand le canal prouve qui elle est. Pour lui ouvrir les demandes d'un projet, ouvrez ensuite sa fiche dans « Administration » → « Contacts », cochez le projet, puis « Enregistrer ». Si elle écrit depuis un site, cochez aussi le projet de ce site : sinon, le widget ne la reconnaît plus.
 
 ## 5. Inviter l'équipe
 
@@ -194,6 +199,8 @@ Sans boîte d'envoi, la page propose « Nouveau compte » : vous choisissez le p
 Prévoyez deux administrateurs : si l'un est absent, l'autre peut réparer.
 
 ## 6. Brancher Slack
+
+Brancher ou débrancher un canal redémarre la partie de KIRA qui reçoit les messages : les autres canaux s'arrêtent aussi, moins d'une minute.
 
 **Où :** « Administration » → « Canaux » → ligne Slack → « Brancher ». Gardez cette page ouverte pendant que vous travaillez sur le site de Slack.
 
@@ -239,7 +246,7 @@ Si la page parle d'e-mails non lus, marquez-les comme lus et recommencez. Ne coc
 2. « Copier le code », puis envoyez ce code à la personne qui s'occupe du site. Elle le colle dans les pages où la bulle doit apparaître.
 3. **Reconnaître les clients (conseillé).** Si les visiteurs se connectent à votre site, cliquez sur « Créer la clé et la notice pour le développeur ». Copiez la notice **tout de suite** : la clé ne sera plus jamais affichée. Donnez-la au développeur par un moyen sûr. Sans cette étape, KIRA ne sait pas qui écrit et chaque demande attend votre équipe.
 
-**Vous devez voir :** « Bulle d'aide sur vos sites : Branché » en moins d'une minute, et la bulle en bas à droite des pages du site.
+**Vous devez voir :** une fois la notice copiée, revenez à « Canaux ». La ligne Widget passe à « Branché » en moins d'une minute, et la bulle apparaît en bas à droite des pages du site.
 
 Le widget n'a pas de bouton « Débrancher » : retirez ses sites un par un avec « Retirer ». Le détail pour les développeurs est dans [widget.md](widget.md), en anglais.
 
@@ -267,25 +274,26 @@ Puis, sur le site de KIRA :
 
 Fermez ensuite vos demandes d'essai : ouvrez-les, choisissez le statut « Fermée » et « Enregistrer ».
 
-**Dernière chose : les sauvegardes.** KIRA n'en fait pas toute seule. Les commandes sont dans [Maintenance](../README.md#maintenance), en anglais.
+**Dernière chose : les sauvegardes.** KIRA n'en fait pas toute seule. Voir [Faire une copie](#faire-une-copie), à programmer par exemple chaque jour.
 
 ## Pannes
 
 Commencez par lire les journaux : Dokploy → onglet **Logs** → choisissez le conteneur dans la liste. Un réglage faux y est nommé, sans sa valeur, sous `Invalid environment configuration`.
 
-| Ce que vous voyez                                                   | Cause probable                                                                   | Quoi faire                                                                                                                                                                                             |
-| ------------------------------------------------------------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Le site affiche `404 page not found`                                | Le conteneur `web` ne démarre pas, ou démarre encore                             | Attendre une minute, puis lire les journaux de `web`. Vérifier d'abord que les lignes `WEB_SMTP_…` sont toutes remplies ou toutes vides, et que `SETTINGS_SECRET` a au moins 32 caractères ou est vide |
-| Le déploiement est en erreur                                        | Une ligne obligatoire manque, ou la base n'a pas pu être préparée                | Lire le message avec **View** dans **Deployments**, puis les journaux de `migrate`                                                                                                                     |
-| L'adresse du widget affiche une erreur `502`                        | Aucun site n'est ajouté : le widget est éteint                                   | Rien si c'est voulu, sinon l'étape 8. Avec un site ajouté, lire les journaux de `server`                                                                                                               |
-| « le réglage `SETTINGS_SECRET` manque »                             | La ligne est vide dans Dokploy                                                   | [Étape 2](#2-remplir-les-réglages-dans-dokploy), puis **Save** et **Deploy**                                                                                                                           |
-| « KIRA ne peut plus lire les clés enregistrées »                    | `SETTINGS_SECRET` a changé                                                       | Remettre l'ancienne valeur, ou redonner les clés à chaque canal                                                                                                                                        |
-| « Slack refuse la première clé » ou « la deuxième clé »             | Clé mal copiée, annulée, ou sans le droit `connections:write`                    | Recopier les deux clés depuis la **même** application Slack                                                                                                                                            |
-| « La boîte refuse le mot de passe »                                 | Le mot de passe d'application a été supprimé, ou celui du compte Google a changé | En créer un nouveau et le coller sur la page du canal                                                                                                                                                  |
-| « KIRA n'arrive plus à envoyer d'e-mails »                          | Le mot de passe de la boîte d'envoi ne marche plus                               | « Canaux » → « E-mails envoyés à votre équipe » → « Changer »                                                                                                                                          |
-| KIRA est branchée sur Slack mais ne répond pas dans un canal        | Elle n'y est pas invitée, ou n'est pas mentionnée                                | `/invite @KIRA`, puis écrire en commençant par `@KIRA`                                                                                                                                                 |
-| La bulle n'apparaît pas sur le site                                 | Le code n'est pas dans la page, ou l'adresse ajoutée n'est pas celle du site     | Comparer l'adresse du navigateur avec celle de « Sites où le widget est autorisé », `https://` compris                                                                                                 |
-| Les messages arrivent mais KIRA n'y répond pas, sur tous les canaux | L'IA ne répond pas : clé OpenAI refusée ou compte sans crédit                    | Lire les journaux de `server` et de `agent`, puis vérifier la clé et la facturation chez OpenAI                                                                                                        |
+| Ce que vous voyez                                                                       | Cause probable                                                                   | Quoi faire                                                                                                                                                                                                                                                                         |
+| --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Le site affiche `404 page not found`                                                    | Le conteneur `web` ne démarre pas, ou démarre encore                             | Attendre une minute, puis lire les journaux de `web`. Vérifier d'abord : les lignes `WEB_SMTP_…` (la règle « tout ou rien » de l'étape 2), l'adresse de `WEB_ADMIN_EMAIL`, `WEB_PUBLIC_ORIGIN` qui commence par `https://`, et `SETTINGS_SECRET`, vide ou d'au moins 32 caractères |
+| Le déploiement est en erreur                                                            | Une ligne obligatoire manque, ou la base n'a pas pu être préparée                | Lire le message avec **View** dans **Deployments**, puis les journaux de `migrate`                                                                                                                                                                                                 |
+| L'adresse du widget affiche une erreur `502`                                            | Aucun site n'est ajouté : le widget est éteint                                   | Rien si c'est voulu, sinon l'étape 8. Avec un site ajouté, lire les journaux de `server`                                                                                                                                                                                           |
+| « KIRA ne peut pas encore garder de mot de passe ni de clé ici »                        | La ligne est vide dans Dokploy                                                   | [Étape 2](#2-remplir-les-réglages-dans-dokploy), puis **Save** et **Deploy**                                                                                                                                                                                                       |
+| « KIRA ne peut plus lire… » les clés, le mot de passe ou la clé d'un projet             | `SETTINGS_SECRET` a changé                                                       | Remettre l'ancienne valeur, ou redonner les clés à chaque canal                                                                                                                                                                                                                    |
+| « Slack refuse la première clé » ou « la deuxième clé »                                 | Clé mal copiée, annulée, ou sans le droit `connections:write`                    | Recopier les deux clés depuis la **même** application Slack                                                                                                                                                                                                                        |
+| « La boîte refuse le mot de passe »                                                     | Le mot de passe d'application a été supprimé, ou celui du compte Google a changé | En créer un nouveau et le coller sur la page du canal                                                                                                                                                                                                                              |
+| « KIRA n'arrive pas à envoyer d'e-mails en ce moment », à la création du premier compte | Les lignes `WEB_SMTP_…` sont fausses                                             | Les corriger dans Dokploy, puis **Save** et **Deploy**                                                                                                                                                                                                                             |
+| « KIRA n'arrive plus à envoyer d'e-mails », une fois connecté                           | Le mot de passe de la boîte d'envoi ne marche plus                               | « Canaux » → « E-mails envoyés à votre équipe » → « Changer »                                                                                                                                                                                                                      |
+| KIRA est branchée sur Slack mais ne répond pas dans un canal                            | Elle n'y est pas invitée, ou n'est pas mentionnée                                | `/invite @KIRA`, puis écrire en commençant par `@KIRA`                                                                                                                                                                                                                             |
+| La bulle n'apparaît pas sur le site                                                     | Le code n'est pas dans la page, ou l'adresse ajoutée n'est pas celle du site     | Comparer l'adresse du navigateur avec celle de « Sites où le widget est autorisé », `https://` compris                                                                                                                                                                             |
+| Les messages arrivent mais KIRA n'y répond pas, sur tous les canaux                     | L'IA ne répond pas : clé OpenAI refusée ou compte sans crédit                    | Lire les journaux de `server` et de `agent`, puis vérifier la clé et la facturation chez OpenAI                                                                                                                                                                                    |
 
 Après un changement dans **Environment**, il faut toujours **Save** puis **Deploy**. Un déploiement qui ne corrige pas la cause redonne la même panne.
 
@@ -293,12 +301,37 @@ Après un changement dans **Environment**, il faut toujours **Save** puis **Depl
 
 Dokploy → onglet **Containers** → les trois points au bout de la ligne du conteneur → **Terminal**.
 
+## Faire une copie
+
+Il faut un terminal **sur le serveur**, pas celui d'un conteneur. Remplacez `NOM` par le nom technique que Dokploy affiche sous le titre du service, par exemple `kira-production-abc123` :
+
+```bash
+APP=NOM
+cd "/etc/dokploy/compose/$APP/code"
+docker volume inspect "${APP}_attachments" --format '{{.Name}}'
+docker compose -p "$APP" -f compose.production.yaml exec -T postgres pg_dump -U request_agent request_agent > ~/kira.sql
+docker run --rm -v "${APP}_attachments":/data:ro -v "$HOME":/backup node:26.12.1-bookworm-slim@sha256:88e480776c6149ff1d098cd304f44bf18057fb5d284a3329b78162d29821e28c tar czf /backup/kira-fichiers.tgz -C /data .
+```
+
+La troisième ligne doit afficher le nom du volume. Si elle répond `no such volume`, arrêtez-vous : `NOM` est faux, et la copie des fichiers serait vide sans erreur.
+
+Vérifiez ensuite les deux copies. La première commande doit afficher `PostgreSQL database dump complete`, la seconde la liste des fichiers joints :
+
+```bash
+grep "dump complete" ~/kira.sql
+tar tzf ~/kira-fichiers.tgz
+```
+
+Gardez les deux fichiers sur une autre machine : ils contiennent des données personnelles. Gardez aussi, dans votre gestionnaire de mots de passe, les réglages de la page **Environment**. Sans le même `SETTINGS_SECRET`, les clés des canaux contenues dans la copie sont illisibles.
+
+Pour remettre une copie en place, voir [Restoring a backup](../README.md#restoring-a-backup), en anglais.
+
 ## Tout débrancher et tout effacer
 
-Pour rendre KIRA vide, par exemple après des essais. **C'est définitif** : toutes les demandes, tous les messages, contacts, clients, projets, articles d'aide, réglages des canaux et comptes disparaissent, le vôtre compris. S'il y a de vraies données, [faites d'abord une copie](../README.md#maintenance).
+Pour rendre KIRA vide, par exemple après des essais. **C'est définitif** : toutes les demandes, tous les messages, contacts, clients, projets, articles d'aide, réglages des canaux et comptes disparaissent, le vôtre compris. S'il y a de vraies données, [faites d'abord une copie](#faire-une-copie).
 
-1. **Débrancher.** « Administration » → « Canaux » : « Débrancher » sur Slack et sur l'e-mail, « Retirer » sur chaque site du widget.
-2. **Vider les réglages.** Dokploy → **Environment** : effacez ce qui suit le `=` sur `WEB_ADMIN_EMAIL` et **toutes** les lignes `WEB_SMTP_…`, `SLACK_…` et `EMAIL_…`. Remplacez la valeur de `SETTINGS_SECRET` par une nouvelle. Puis **Save**, **Deploy**, et vérifiez que le site s'ouvre.
+1. **Débrancher.** « Administration » → « Canaux » : « Débrancher » sur Slack et sur l'e-mail, « Retirer » sur chaque site du widget. Attendez quelques minutes que les réponses en cours se terminent.
+2. **Vider les réglages.** Dokploy → **Environment** : effacez ce qui suit le `=` sur `WEB_ADMIN_EMAIL` et **toutes** les lignes `WEB_SMTP_…`, `SLACK_…` et `EMAIL_…`. Faites de même, les deux ensemble, pour `WIDGET_ALLOWED_ORIGINS` et `WIDGET_IDENTITY_SECRETS` : sinon, d'anciens sites resteraient autorisés. Gardez `WIDGET_PUBLIC_ORIGIN` et `WIDGET_TRUST_PROXY`. Remplacez la valeur de `SETTINGS_SECRET` par une nouvelle. Puis **Save**, **Deploy**, et vérifiez que le site s'ouvre.
 3. **Effacer les données.** Dans le terminal du conteneur `postgres` :
 
    ```bash
@@ -316,10 +349,13 @@ Pour rendre KIRA vide, par exemple après des essais. **C'est définitif** : tou
    psql -U request_agent -d request_agent -P pager=off -c "select (select count(*) from files_to_delete) as fichiers, (select count(*) from requests) as demandes, (select count(*) from messages) as messages, (select count(*) from contacts) as personnes, (select count(*) from staff_accounts) as comptes, (select count(*) from projects) as projets, (select count(*) from channel_settings) as reglages"
    ```
 
+   Un fichier joint que la base ne connaît pas n'est pas compté ici. KIRA l'efface seule après son délai de conservation, 7 jours sauf autre réglage.
+
 6. **Couper les accès, hors de KIRA.**
    - Google : supprimez les mots de passe d'application sur <https://myaccount.google.com/apppasswords>, pour chaque boîte.
    - Slack : <https://api.slack.com/apps> → l'application → **OAuth & Permissions** → **Revoke All OAuth Tokens**, puis **Basic Information** → **App-Level Tokens** → la clé → **Revoke**.
-   - OpenAI : supprimez la clé si son propriétaire ne doit plus payer. KIRA ne répond plus tant qu'une autre n'est pas donnée.
-7. **Ce que KIRA n'efface pas.** Les messages restent dans Slack et dans les boîtes e-mail : supprimez-les là-bas. Pensez aussi aux copies de la base, dont les onglets **Backups** et **Volume Backups** de Dokploy.
+   - Autre fournisseur d'e-mail : changez le mot de passe de chaque boîte.
+   - OpenAI : supprimez la clé si son propriétaire ne doit plus payer, et celle de `EMBEDDING_API_KEY` si elle est différente. KIRA ne répond plus tant qu'une autre n'est pas donnée.
+7. **Ce que KIRA n'efface pas.** Les messages restent dans Slack et dans les boîtes e-mail : supprimez-les là-bas. Pensez aussi aux copies de la base, dont les onglets **Backups** et **Volume Backups** de Dokploy, et à la base `request_agent_replaced`, qui existe si une copie a déjà été remise en place.
 
 Pour effacer une seule personne, et non tout, voir [Erasing a person](../README.md#erasing-a-person), en anglais.

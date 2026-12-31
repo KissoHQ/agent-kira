@@ -204,8 +204,8 @@ catalogs:
       specifier: 2.15.2
       version: 2.15.2
     mailauth:
-      specifier: 8.2.4
-      version: 8.2.4
+      specifier: 8.2.5
+      version: 8.2.5
     nodemailer:
       specifier: 11.4.1
       version: 11.4.1
@@ -324,7 +324,7 @@ importers:
         version: 2.15.2
       mailauth:
         specifier: 'catalog:'
-        version: 8.2.4
+        version: 8.2.5
       nodemailer:
         specifier: 'catalog:'
         version: 11.4.1
@@ -1877,8 +1877,8 @@ packages:
   magic-string@0.30.21:
     resolution: {integrity: sha512-vd2F4YUyEXKGcLHoq+TEyCjxueSeHnFxyyjNp80yg0XV4vUhnDer/lvvlqM/arB5bXQN5K2/3oinyCRyx8T2CQ==}
 
-  mailauth@8.2.4:
-    resolution: {integrity: sha512-kvo1vdfLaFtkAayKXgXxgnEFxs/e45UkC4ESFfCraqS/djx8m9sesVNuPpGU25G70riV5GSNrUeuhlVLBF+Ruw==}
+  mailauth@8.2.5:
+    resolution: {integrity: sha512-OOkcDXOIn7cxGpE6NPOl0NfbyFwaUmlVcNf6DiP75zzHn0U8eGUA141CJ7WVYAUA93au8AemEG665P4bU1nQMQ==}
     engines: {node: '>=20.18.1'}
     hasBin: true
 
@@ -3440,7 +3440,7 @@ snapshots:
     dependencies:
       '@jridgewell/sourcemap-codec': 1.6.0
 
-  mailauth@8.2.4:
+  mailauth@8.2.5:
     dependencies:
       '@postalsys/vmc': 1.2.1
       commander: 14.0.3

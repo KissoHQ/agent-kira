@@ -198,8 +198,8 @@ catalogs:
       specifier: 1.5.0
       version: 1.5.0
     hono:
-      specifier: 4.13.28
-      version: 4.13.28
+      specifier: 5.0.6
+      version: 5.0.6
     imapflow:
       specifier: 2.15.2
       version: 2.15.2
@@ -303,7 +303,7 @@ importers:
     dependencies:
       '@hono/node-server':
         specifier: 'catalog:'
-        version: 2.2.0(hono@4.13.28)
+        version: 2.2.0(hono@5.0.6)
       '@request-agent/core':
         specifier: workspace:*
         version: link:../../packages/core
@@ -318,7 +318,7 @@ importers:
         version: 3.0.1
       hono:
         specifier: 'catalog:'
-        version: 4.13.28
+        version: 5.0.6
       imapflow:
         specifier: 'catalog:'
         version: 2.15.2
@@ -352,13 +352,13 @@ importers:
     dependencies:
       '@hono/node-server':
         specifier: 'catalog:'
-        version: 2.2.0(hono@4.13.28)
+        version: 2.2.0(hono@5.0.6)
       '@request-agent/core':
         specifier: workspace:*
         version: link:../../packages/core
       hono:
         specifier: 'catalog:'
-        version: 4.13.28
+        version: 5.0.6
       imapflow:
         specifier: 'catalog:'
         version: 2.15.2
@@ -1751,9 +1751,9 @@ packages:
       ocache:
         optional: true
 
-  hono@4.13.28:
-    resolution: {integrity: sha512-LasKPaq2ZPkVTAOZj374th7lD1UXJx3Pl6dBmGzMi1KAoLd9JIiRABP8mlA3oKKF5JQmVD3EtBMUjVY6CtCwtw==}
-    engines: {node: '>=16.9.0'}
+  hono@5.0.6:
+    resolution: {integrity: sha512-1mYlei4WmYX7vg/+hN1Ok4MLmC2U6quQBOG4xBfwVIuAzmfWMckdF8N7oNqRNZrsGLF7iuhMvvxt660gf/C5SQ==}
+    engines: {node: '>=22.12.0'}
 
   iconv-lite@0.7.3:
     resolution: {integrity: sha512-IKXpvIzjnC9XTAUbVBcMfGS0EPaIXtW6v+zr+RRp+hqULEpo0owZax6wyRwPOJbWbzjYspQwusTsfVr0ifh4uQ==}
@@ -2696,9 +2696,9 @@ snapshots:
     dependencies:
       '@hapi/hoek': 11.0.8
 
-  '@hono/node-server@2.2.0(hono@4.13.28)':
+  '@hono/node-server@2.2.0(hono@5.0.6)':
     dependencies:
-      hono: 4.13.28
+      hono: 5.0.6
 
   '@jridgewell/sourcemap-codec@1.6.0': {}
 
@@ -3335,7 +3335,7 @@ snapshots:
       crossws: 0.4.17(srvx@1.0.8)
       ocache: 0.3.2
 
-  hono@4.13.28: {}
+  hono@5.0.6: {}
 
   iconv-lite@0.7.3:
     dependencies:
